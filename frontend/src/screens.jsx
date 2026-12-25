@@ -583,7 +583,9 @@ const MmPermissionModal = ({ strategy, eligibility, onConfirm, onReject }) => {
                       <>
                         <span className="elig-mainnet">{row.mainnetLine}</span>
                         <span className="elig-testnet">{row.testnetLine}</span>
-                        <span className="elig-chip">DeFiLlama, as of {row.asOf}</span>
+                        <span className="elig-chip">
+                          {row.sourceLabel || 'Testnet pool read'}, as of {row.asOf}
+                        </span>
                       </>
                     )}
                   </li>

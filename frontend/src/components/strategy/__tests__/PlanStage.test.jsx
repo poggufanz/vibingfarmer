@@ -27,9 +27,6 @@ import { StrategyRoute } from '../StrategyRoute.jsx'
 import { FIRST_DEPOSIT_MIN_UNITS } from '../../../strategy/amountValidation.js'
 import { canonicalizeStrategy } from '../../../strategy/canonicalStrategy.js'
 import * as planModel from '../../../strategy/planModel.js'
-import { CAPTURED_AT } from '../../../strategy/vaultFactsSnapshot.js'
-import { MAX_FACT_AGE_MS, evaluate } from '../../../strategy/eligibilityGate.js'
-import { resolve } from '../../../strategy/vaultFacts.js'
 import { computeBasket } from '../../../strategy/basketFilter.js'
 import { buildEligibilityReview } from '../../../strategy/eligibilityReview.js'
 
@@ -1089,24 +1086,38 @@ describe('PlanStage — C2: the reviewed amount must reconcile with the typed am
   })
 })
 
-describe('PlanStage — B2: all destinations rejected shows the real reason', () => {
-  const FRESH_AT = CAPTURED_AT + 1000
-  const EXPIRED_AT = CAPTURED_AT + MAX_FACT_AGE_MS + 1
-  const EXPIRED_USER_MESSAGE =
-    'Pool safety data has expired since 2026-10-01. New deposits are on hold, and retrying will not help until the pool safety data is refreshed.'
-  const INTERNAL_FIELD_NAMES = /collateralLiquidityDepthUsd|annualizedDistributed|protocolRevenue/
-
-  const reviewFromAgents = (agents, nowMs) => {
-    const basket = computeBasket(agents, nowMs)
+describe('PlanStage — testnet pool gate rejection messages', () => {
+  const NOW = 1_900_000_000_000
+  const ADMIN = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+  const readResult = (over = {}) => ({
+    ok: true,
+    readAt: NOW,
+    state: {
+      vaultPaused: false,
+      lifeboatDerisked: false,
+      poolStatus: 0,
+      usdcEnabled: true,
+      utilizationBps: 5000,
+      poolCash: 100n,
+      strategyBalance: 90n,
+      poolAdmin: ADMIN,
+      adminKeyType: 'unknown',
+      ...over,
+    },
+  })
+  const stellarAgent = () => ({
+    allocation: 1,
+    vault: { protocol: 'blend-usdc', chain: 'stellar', addr: 'CVAULT' },
+  })
+  const reviewFromAgents = (agents, read) => {
+    const basket = computeBasket(agents, NOW, { network: 'testnet', testnetPoolRead: read })
     return {
       candidates: buildEligibilityReview({
         survivors: basket.survivors,
         dropped: basket.dropped,
-        nowMs,
       }),
     }
   }
-
   const renderRejectedReview = async (review, alertMatcher) => {
     const onGenerate = vi.fn().mockResolvedValue({
       source: 'deepseek',
@@ -1123,111 +1134,58 @@ describe('PlanStage — B2: all destinations rejected shows the real reason', ()
     return screen.getByText(alertMatcher)
   }
 
-  it('all destinations expired: exact plain-English paused-deposits message, no internal fields', async () => {
-    const review = reviewFromAgents(
-      [{ allocation: 1, vault: { protocol: 'blend-usdc', chain: 'stellar', addr: 'CVAULT' } }],
-      EXPIRED_AT
-    )
-    const notice = await renderRejectedReview(review, EXPIRED_USER_MESSAGE)
-    expect(notice.textContent).toBe(EXPIRED_USER_MESSAGE)
-    expect(notice.textContent).not.toMatch(INTERNAL_FIELD_NAMES)
+  it('all destinations rejected by POOL_FULL shows the exact pool message, never mismatch/try again', async () => {
+    const review = reviewFromAgents([stellarAgent()], readResult({ utilizationBps: 8500 }))
+    const message =
+      'No destination passed the safety check. The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.'
+    const notice = await renderRejectedReview(review, message)
+    expect(notice.textContent).toBe(message)
     expect(notice.textContent).not.toMatch(/did not match the amount/i)
-    expect(screen.queryByText(/Try again/i)).toBeNull()
+    expect(notice.textContent).not.toMatch(/Try again/i)
     expect(screen.queryByRole('button', { name: 'Accept plan' })).toBeNull()
   })
 
-  it('missing required facts: states data is missing, never expired or field names', async () => {
-    const facts = {
-      ...resolve('blend-usdc').facts,
-      protocolRevenue: { value: null, source: 'snapshot', asOf: FRESH_AT },
-    }
-    const verdict = evaluate({ protocol: 'blend-usdc', facts }, FRESH_AT)
-    const review = {
-      candidates: buildEligibilityReview({
-        survivors: [],
-        dropped: [{ agent: { vault: { protocol: 'blend-usdc', chain: 'stellar' } }, verdict }],
-        nowMs: FRESH_AT,
-      }),
-    }
+  it('all destinations rejected by READ_FAILED shows the exact readable message', async () => {
+    const review = reviewFromAgents([stellarAgent()], {
+      ok: false,
+      missing: ['pool.get_config'],
+      readAt: NOW,
+    })
     const message =
-      'No destination passed the safety check. Required pool safety data is missing. Yield and revenue could not be verified.'
+      'No destination passed the safety check. Pool condition cannot be checked right now. Please try again shortly.'
     const notice = await renderRejectedReview(review, message)
     expect(notice.textContent).toBe(message)
-    expect(notice.textContent).not.toMatch(/expired/i)
-    expect(notice.textContent).not.toMatch(INTERNAL_FIELD_NAMES)
+    expect(screen.queryByRole('button', { name: 'Accept plan' })).toBeNull()
   })
 
-  it('other rejection reason (unsupported venue) is shown and not called expired', async () => {
+  it('all destinations rejected by VAULT_STOPPED shows the exact readable message', async () => {
+    const review = reviewFromAgents([stellarAgent()], readResult({ vaultPaused: true }))
+    const message = 'No destination passed the safety check. Deposits are temporarily paused.'
+    const notice = await renderRejectedReview(review, message)
+    expect(notice.textContent).toBe(message)
+  })
+
+  it('unsupported venue on testnet keeps the actual unsupported-venue reason', async () => {
     const review = reviewFromAgents(
       [{ allocation: 1, vault: { protocol: 'not-a-venue', chain: 'stellar' } }],
-      FRESH_AT
+      readResult()
     )
     const message =
       'No destination passed the safety check. Eligibility data is unavailable: no eligibility facts for protocol: not-a-venue'
     const notice = await renderRejectedReview(review, message)
     expect(notice.textContent).toBe(message)
-    expect(notice.textContent).not.toMatch(/expired/i)
-    expect(screen.queryByText(/did not match the amount/i)).toBeNull()
-  })
-
-  it('expired plus non-staleness reason: shows both without field names', async () => {
-    const facts = {
-      ...resolve('blend-usdc').facts,
-      poolClass: { value: 'community', source: 'snapshot', asOf: CAPTURED_AT },
-    }
-    const verdict = evaluate({ protocol: 'blend-usdc', facts }, EXPIRED_AT)
-    const review = {
-      candidates: buildEligibilityReview({
-        survivors: [],
-        dropped: [{ agent: { vault: { protocol: 'blend-usdc', chain: 'stellar' } }, verdict }],
-        nowMs: EXPIRED_AT,
-      }),
-    }
-    const message = `${EXPIRED_USER_MESSAGE} The pool is community managed.`
-    const notice = await renderRejectedReview(review, message)
-    expect(notice.textContent).toBe(message)
-    expect(notice.textContent).toContain(EXPIRED_USER_MESSAGE)
-    expect(notice.textContent).toContain('The pool is community managed.')
-    expect(notice.textContent).not.toMatch(INTERNAL_FIELD_NAMES)
-    expect(notice.textContent).not.toMatch(/did not match the amount/i)
-  })
-
-  it('non-staleness rejection reason is passed through and not called expired', async () => {
-    const facts = {
-      ...resolve('blend-usdc').facts,
-      poolClass: { value: 'community', source: 'snapshot', asOf: CAPTURED_AT },
-    }
-    const verdict = evaluate({ protocol: 'blend-usdc', facts }, FRESH_AT)
-    const review = {
-      candidates: buildEligibilityReview({
-        survivors: [],
-        dropped: [{ agent: { vault: { protocol: 'blend-usdc', chain: 'stellar' } }, verdict }],
-        nowMs: FRESH_AT,
-      }),
-    }
-    const message = 'No destination passed the safety check. The pool is community managed.'
-    const notice = await renderRejectedReview(review, message)
-    expect(notice.textContent).toBe(message)
-    expect(notice.textContent).not.toMatch(/expired/i)
-    expect(notice.textContent).not.toMatch(INTERNAL_FIELD_NAMES)
   })
 
   it('some destinations pass and some are rejected: the surviving plan still renders', async () => {
-    const basket = computeBasket(
+    const review = reviewFromAgents(
       [
         { allocation: 50, vault: { protocol: 'blend-usdc', chain: 'stellar' } },
         { allocation: 50, vault: { protocol: 'not-a-venue', chain: 'stellar' } },
       ],
-      FRESH_AT
+      readResult()
     )
-    expect(basket.allFailed).toBe(false)
-    const review = {
-      candidates: buildEligibilityReview({
-        survivors: basket.survivors,
-        dropped: basket.dropped,
-        nowMs: FRESH_AT,
-      }),
-    }
+    expect(review.candidates.some((c) => c.eligible)).toBe(true)
+    expect(review.candidates.some((c) => !c.eligible)).toBe(true)
     const onGenerate = vi.fn().mockResolvedValue({
       source: 'deepseek',
       sourceState: 'live-ai',
@@ -1249,7 +1207,7 @@ describe('PlanStage — B2: all destinations rejected shows the real reason', ()
 
     await screen.findByRole('button', { name: 'Accept plan' })
     expect(screen.queryByText(/did not match the amount/i)).toBeNull()
-    expect(screen.queryByText(/Pool safety data has expired/i)).toBeNull()
+    expect(screen.queryByText(/Could not build a plan/i)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Accept plan' }))
     expect(onAcceptPlan.mock.calls[0][0].plan.review).toEqual(review)
   })

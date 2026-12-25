@@ -1,33 +1,22 @@
 // frontend/src/strategy/poolSafety.js
-// P0 G3 pool-safety panel data layer (Blend checklist: docs.blend.capital/users/choosing-pools.md).
-// The F8 eligibility gate already checks most of this behind the scenes (eligibilityGate.js) but
-// never SHOWS it when the user decides to deposit — this module projects the same evidence into
-// display rows ProtectStage renders verbatim (same "renders rows verbatim" contract as
-// eligibilityReview.js: this file never re-evaluates eligibility, it only shapes facts).
-//
-// Every row carries its own `{ value, source, asOf }`: a row whose data cannot be proved renders
-// `value: null` ("Unavailable" in the panel), never a guessed number. In particular the backstop
-// row is ALWAYS unavailable today — no backstop-size/withdrawal-queue read exists anywhere in
-// this repo (verified: the only Blend pool reads are `get_reserve`/`get_config`, see
-// stellar/vaultReads.js) — and says so, with a pointer to check the Blend pool page instead.
-//
-// Sources:
-// - TVL + qualitative facts (audit/admin/oracle/pool-class/collateral/concentration): vaultFacts
-//   resolve() — DeFiLlama-live when vaultFactsLive's overlay primed, else the curated snapshot
-//   (vaultFactsSnapshot.js; its header documents which fields are carried forward).
-// - Utilization: live `get_reserve` via utilizationBps (keeper/src/apr.js — the same
-//   cross-package import vaultReads.js already uses for estimateSupplyAprBps).
+// Pool-safety panel data layer. Projects ACTUAL testnet pool readings (read-only RPC + Horizon
+// key type) into display rows, while keeping Blend mainnet reputation facts in a separate,
+// clearly labelled reference-only section — never presented as this testnet pool's own metrics.
 import { resolve } from './vaultFacts.js'
 import { utilizationBps } from '../../../keeper/src/apr.js'
 import { readContract as _readContract } from '../stellar/client.js'
 import { SOROBAN_BLEND_POOL_ADDRESS, SOROBAN_TOKEN_ADDRESS } from '../stellar/config.js'
+import {
+  evaluateTestnetPool,
+  readTestnetPoolState,
+  TESTNET_POOL_PROTOCOL,
+} from './testnetPoolGate.js'
 
-export const POOL_SAFETY_PROTOCOL = 'blend-usdc'
-export const POOL_SAFETY_LABEL = 'Blend USDC (Stellar)'
+export const POOL_SAFETY_PROTOCOL = TESTNET_POOL_PROTOCOL
+export const POOL_SAFETY_LABEL = 'Blend USDC (Stellar testnet)'
+export const MAINNET_REPUTATION_LABEL =
+  'Blend mainnet reputation — reference only, not this testnet pool'
 
-// A row the panel renders: `value` null means "Unavailable" (with `note` saying why when the
-// reason is actionable). `source` names WHERE the value came from; `asOf` (epoch ms, null when
-// unknown) is the fact's own timestamp, never Date.now() at render.
 // @typedef {{ id:string, label:string, value:string|null, source:string, asOf:number|null, note:string|null }} PoolSafetyRow
 
 function fieldOf(facts, key) {
@@ -38,14 +27,6 @@ function fieldOf(facts, key) {
 
 function factValue(facts, key) {
   return fieldOf(facts, key)?.value ?? null
-}
-
-/** Provenance label for a vaultFacts field — the field's own source, never upgraded. */
-function factSource(facts, key) {
-  const source = fieldOf(facts, key)?.source
-  if (source === 'live') return 'DeFiLlama · live'
-  if (source === 'snapshot') return 'Snapshot'
-  return 'Unknown'
 }
 
 function factAsOf(facts, key) {
@@ -63,6 +44,13 @@ const ADMIN_LABELS = {
   multisig: 'Multisig',
   timelock: 'Timelock',
   eoa: 'Single key (EOA)',
+}
+
+const ADMIN_KEY_TYPE_LABELS = {
+  single_key: 'Single key (Horizon)',
+  multisig: 'Multisig (Horizon)',
+  contract: 'Contract (Horizon)',
+  unknown: 'Unknown (Horizon unavailable)',
 }
 
 const AUDIT_LABELS = {
@@ -91,99 +79,190 @@ export function formatUtilizationBps(bps) {
   return `${(bps / 100).toFixed(2)}%`
 }
 
+/** 7dp USDC base units (BigInt) -> '$100.00'. null for malformed input. */
+export function formatUsdcUnits(units) {
+  if (typeof units !== 'bigint' || units < 0n) return null
+  const whole = units / 10_000_000n
+  const frac = (units % 10_000_000n) / 100_000n
+  const wholeText = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  return `$${wholeText}.${frac.toString().padStart(2, '0')}`
+}
+
+function testnetRows(testnetPoolRead, evaluation) {
+  const state = testnetPoolRead?.ok === true ? testnetPoolRead.state : null
+  const readAt =
+    typeof evaluation?.readAt === 'number'
+      ? evaluation.readAt
+      : typeof testnetPoolRead?.readAt === 'number'
+        ? testnetPoolRead.readAt
+        : null
+  const statusText =
+    state == null
+      ? null
+      : state.poolStatus === 0 || state.poolStatus === 1
+        ? `Active (status ${state.poolStatus})`
+        : `Inactive (status ${state.poolStatus})`
+  const adminKeyType = state?.adminKeyType
+  const adminKeyLabel = adminKeyType
+    ? ADMIN_KEY_TYPE_LABELS[adminKeyType] || `Unknown (${adminKeyType})`
+    : null
+  const gateText =
+    evaluation == null
+      ? null
+      : evaluation.eligible
+        ? 'OK'
+        : `${evaluation.code}: ${evaluation.message}`
+  return [
+    {
+      id: 'pool-status',
+      label: 'Testnet pool status',
+      value: statusText,
+      source: 'Blend testnet pool · get_config',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'usdc-reserve',
+      label: 'USDC reserve',
+      value: state == null ? null : state.usdcEnabled ? 'Enabled' : 'Disabled',
+      source: 'Blend testnet pool · get_reserve',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'utilization',
+      label: 'Pool utilization (live)',
+      value: state == null ? null : formatUtilizationBps(state.utilizationBps),
+      source: 'Blend testnet pool · get_reserve',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'pool-cash',
+      label: 'Pool USDC cash',
+      value: state == null ? null : formatUsdcUnits(state.poolCash),
+      source: 'USDC balance of testnet pool',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'strategy-balance',
+      label: 'Vault strategy balance',
+      value: state == null ? null : formatUsdcUnits(state.strategyBalance),
+      source: 'Blend testnet strategy · balance()',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'vault-paused',
+      label: 'Vault paused',
+      value: state == null ? null : state.vaultPaused ? 'Yes' : 'No',
+      source: 'Autofarm vault · paused()',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'lifeboat-state',
+      label: 'Lifeboat rescue state',
+      value: state == null ? null : state.lifeboatDerisked ? 'Engaged' : 'Not engaged',
+      source: 'Autofarm vault · lifeboat_state()',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'pool-admin',
+      label: 'Testnet pool admin',
+      value: state == null ? null : `${state.poolAdmin} · ${adminKeyLabel}`,
+      source: 'Blend testnet pool get_admin · Horizon key type',
+      asOf: readAt,
+      note: null,
+    },
+    {
+      id: 'gate-decision',
+      label: 'Deposit gate',
+      value: gateText,
+      source: 'Testnet pool gate',
+      asOf: evaluation?.readAt ?? readAt,
+      note: null,
+    },
+  ]
+}
+
+function reputationRows(facts) {
+  const source = 'Curated Blend mainnet snapshot · reference only'
+  const note = 'Reference only — not this testnet pool.'
+  const auditValue =
+    factValue(facts, 'audit') == null
+      ? null
+      : factValue(facts, 'audit') === 'audited'
+        ? 'Audited (mainnet Blend only, not this testnet pool)'
+        : `${labeled(AUDIT_LABELS, factValue(facts, 'audit'))} (mainnet only, not this testnet pool)`
+  const oracle = labeled(ORACLE_LABELS, factValue(facts, 'oracleType'))
+  const admin = labeled(ADMIN_LABELS, factValue(facts, 'adminKey'))
+  const poolClass =
+    factValue(facts, 'poolClass') == null
+      ? null
+      : `${factValue(facts, 'poolClass')} (mainnet reference, not this pool)`
+  return [
+    {
+      id: 'reputation-audit',
+      label: 'Mainnet Blend audit reference',
+      value: auditValue,
+      source,
+      asOf: factAsOf(facts, 'audit'),
+      note,
+    },
+    {
+      id: 'reputation-oracle',
+      label: 'Mainnet oracle design reference',
+      value: oracle == null ? null : `${oracle} (mainnet reference, not this pool)`,
+      source,
+      asOf: factAsOf(facts, 'oracleType'),
+      note,
+    },
+    {
+      id: 'reputation-admin',
+      label: 'Mainnet admin model reference',
+      value: admin == null ? null : `${admin} (mainnet reference, not this pool)`,
+      source,
+      asOf: factAsOf(facts, 'adminKey'),
+      note,
+    },
+    {
+      id: 'reputation-pool-class',
+      label: 'Mainnet pool class reference',
+      value: poolClass,
+      source,
+      asOf: factAsOf(facts, 'poolClass'),
+      note,
+    },
+  ]
+}
+
 /**
- * Pure projection: resolved gate facts + live utilization -> panel rows. Never throws on
- * misshapen input (null facts / null utilization degrade row-by-row to unavailable).
- * @param {{ facts?: object|null, poolLabel?: string, utilization?: { bps:number, asOf:number|null }|null }} input
- * @returns {{ poolLabel:string, rows:PoolSafetyRow[] }}
+ * Pure projection: actual testnet pool read + evaluation -> testnet rows, plus a separately
+ * labelled mainnet reputation reference section. Never throws on malformed/null input.
+ * @param {{ facts?: object|null, poolLabel?: string, testnetPoolRead?: object|null, evaluation?: object|null }} input
  */
 export function buildPoolSafetyView({
   facts = null,
   poolLabel = POOL_SAFETY_LABEL,
-  utilization = null,
+  testnetPoolRead = null,
+  evaluation,
 } = {}) {
-  const tvl = typeof facts?.tvl?.value === 'number' ? formatUsdCompact(facts.tvl.value) : null
-  const utilizationText =
-    utilization && typeof utilization.bps === 'number'
-      ? formatUtilizationBps(utilization.bps)
-      : null
-  const collateral =
-    typeof facts?.collateralLiquidityDepthUsd?.value === 'number'
-      ? formatUsdCompact(facts.collateralLiquidityDepthUsd.value)
-      : null
-  const concentration =
-    typeof facts?.supplierConcentrationPct?.value === 'number' &&
-    Number.isFinite(facts.supplierConcentrationPct.value)
-      ? `${facts.supplierConcentrationPct.value}%`
-      : null
+  const evalResult =
+    evaluation !== undefined
+      ? evaluation
+      : testnetPoolRead
+        ? evaluateTestnetPool(testnetPoolRead)
+        : null
   return {
     poolLabel,
-    rows: [
-      {
-        id: 'tvl',
-        label: 'Total value locked',
-        value: tvl,
-        source: factSource(facts, 'tvl'),
-        asOf: factAsOf(facts, 'tvl'),
-        note: null,
-      },
-      {
-        id: 'utilization',
-        label: 'Pool utilization (live)',
-        value: utilizationText,
-        source: 'Blend pool · live RPC',
-        asOf: utilization && typeof utilization.asOf === 'number' ? utilization.asOf : null,
-        note: null,
-      },
-      {
-        id: 'backstop',
-        label: 'Backstop + withdrawal queue',
-        value: null,
-        source: 'No verified source',
-        asOf: null,
-        note: 'No on-chain backstop read is wired yet — check the Blend pool page before large deposits.',
-      },
-      {
-        id: 'oracle',
-        label: 'Price oracle',
-        value: labeled(ORACLE_LABELS, factValue(facts, 'oracleType')),
-        source: factSource(facts, 'oracleType'),
-        asOf: factAsOf(facts, 'oracleType'),
-        note: null,
-      },
-      {
-        id: 'admin',
-        label: 'Pool admin',
-        value: labeled(ADMIN_LABELS, factValue(facts, 'adminKey')),
-        source: factSource(facts, 'adminKey'),
-        asOf: factAsOf(facts, 'adminKey'),
-        note: null,
-      },
-      {
-        id: 'audit',
-        label: 'Audit status',
-        value: labeled(AUDIT_LABELS, factValue(facts, 'audit')),
-        source: factSource(facts, 'audit'),
-        asOf: factAsOf(facts, 'audit'),
-        note: null,
-      },
-      {
-        id: 'collateral',
-        label: 'Collateral depth',
-        value: collateral,
-        source: factSource(facts, 'collateralLiquidityDepthUsd'),
-        asOf: factAsOf(facts, 'collateralLiquidityDepthUsd'),
-        note: null,
-      },
-      {
-        id: 'concentration',
-        label: 'Top-supplier concentration',
-        value: concentration,
-        source: factSource(facts, 'supplierConcentrationPct'),
-        asOf: factAsOf(facts, 'supplierConcentrationPct'),
-        note: null,
-      },
-    ],
+    rows: testnetRows(testnetPoolRead, evalResult),
+    reputation: {
+      label: MAINNET_REPUTATION_LABEL,
+      rows: reputationRows(facts),
+    },
   }
 }
 
@@ -213,50 +292,69 @@ export async function readPoolUtilization({
   }
 }
 
-function safeResolve(protocol) {
+function safeResolve(protocol, resolveImpl) {
   try {
-    return resolve(protocol)
+    return resolveImpl(protocol)
   } catch {
     return null
   }
 }
 
-/** Snapshot-only first paint for the panel: zero I/O, so mounting never hits the network. */
+/** Snapshot-only first paint for the panel: zero I/O, actual testnet readings still unavailable. */
 export function initialPoolSafetyView({
   protocol = POOL_SAFETY_PROTOCOL,
   poolLabel = POOL_SAFETY_LABEL,
+  resolveImpl = resolve,
 } = {}) {
-  const resolved = safeResolve(protocol)
-  return buildPoolSafetyView({ facts: resolved?.facts ?? null, poolLabel, utilization: null })
+  const resolved = safeResolve(protocol, resolveImpl)
+  return buildPoolSafetyView({
+    facts: resolved?.facts ?? null,
+    poolLabel,
+    testnetPoolRead: null,
+    evaluation: null,
+  })
 }
 
 /**
- * Full load: resolved facts (live TVL overlay when primed) + live utilization, projected to
- * panel rows. Fail-soft end to end — a total failure still returns an all-unavailable view,
- * never throws.
+ * Full load: fresh read-only testnet pool state + evaluation, with Blend mainnet reputation
+ * kept separate. Fail-soft end to end — a total failure yields unavailable rows, never throws.
  */
 export async function loadPoolSafety({
   protocol = POOL_SAFETY_PROTOCOL,
   poolLabel = POOL_SAFETY_LABEL,
-  poolAddress = SOROBAN_BLEND_POOL_ADDRESS,
-  tokenAddress = SOROBAN_TOKEN_ADDRESS,
-  server,
+  server: _server,
+  readContract,
   readContractImpl,
+  fetchImpl,
+  horizonUrl,
+  vaultAddress,
+  poolAddress,
+  tokenAddress,
+  strategyAddress,
   resolveImpl = resolve,
   nowMs = Date.now(),
 } = {}) {
-  let facts = null
+  const resolved = safeResolve(protocol, resolveImpl)
+  let testnetPoolRead
   try {
-    facts = resolveImpl(protocol)?.facts ?? null
+    testnetPoolRead = await readTestnetPoolState({
+      readContract: readContract ?? readContractImpl ?? _readContract,
+      nowMs,
+      ...(fetchImpl ? { fetchImpl } : {}),
+      ...(horizonUrl ? { horizonUrl } : {}),
+      ...(vaultAddress ? { vaultAddress } : {}),
+      ...(poolAddress ? { poolAddress } : {}),
+      ...(tokenAddress ? { tokenAddress } : {}),
+      ...(strategyAddress ? { strategyAddress } : {}),
+    })
   } catch {
-    facts = null
+    testnetPoolRead = { ok: false, missing: ['readTestnetPoolState'], readAt: nowMs }
   }
-  const utilization = await readPoolUtilization({
-    poolAddress,
-    tokenAddress,
-    server,
-    ...(readContractImpl ? { readContractImpl } : {}),
-    nowMs,
+  const evaluation = evaluateTestnetPool(testnetPoolRead)
+  return buildPoolSafetyView({
+    facts: resolved?.facts ?? null,
+    poolLabel,
+    testnetPoolRead,
+    evaluation,
   })
-  return buildPoolSafetyView({ facts, poolLabel, utilization })
 }

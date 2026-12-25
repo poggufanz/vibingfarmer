@@ -22,7 +22,7 @@ import {
   expandAgentSlots,
   normalizeStrategyPlan,
 } from '../../strategy/planModel.js'
-import { eligibilityRejectionMessage } from '../../strategy/factExpiry.js'
+import { eligibilityRejectionMessage } from '../../strategy/eligibilityReview.js'
 import {
   validateAmountInput,
   validateExecutionAllocations,
