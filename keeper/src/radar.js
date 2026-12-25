@@ -5,6 +5,11 @@
 // than one tick per ledger is wasted RPC.
 import { decideLifeboat, isNormal } from './lifeboat.js';
 
+// Ledgers to wait after a retry submission that made no progress (e.g. an old vault whose
+// second `emergency_derisk` call returns Ok(0) without touching strategies). One radar tick is
+// one ledger, so this prevents a no-op transaction from being submitted every ~6s.
+export const RETRY_NO_PROGRESS_COOLDOWN_LEDGERS = 100;
+
 /** Pool price vs the median of reference prices, in bps. null when either side is missing —
  * the oracle detector is simply OFF, never a trigger. */
 export function divergenceBps(poolPrice, refPrices) {
@@ -55,12 +60,36 @@ export async function radarTick(ctx) {
 
   logPendingUpgrade(deps, chain.pendingUpgrade ?? null);
 
+  // Compare the fresh strategy position with the pre-retry snapshot: progress resets the
+  // backoff so the next partial chunk is pulled immediately; an unchanged position means the
+  // retry moved nothing (old vault / temporary no-op), so back off instead of spamming txs.
+  if (
+    chain.remaining !== null &&
+    chain.remaining !== undefined &&
+    memo.pendingRetry
+  ) {
+    if (chain.remaining < memo.pendingRetry.remainingBefore) {
+      memo.pendingRetry = null;
+      memo.retryBackoff = 0;
+    } else {
+      memo.pendingRetry = null;
+      memo.retryBackoff = RETRY_NO_PROGRESS_COOLDOWN_LEDGERS;
+      deps.log.warn(
+        '[radar] derisk retry moved nothing (old vault or pool unchanged) — backing off before next retry',
+      );
+    }
+  }
+  const retryReady = (memo.retryBackoff ?? 0) === 0;
+  if ((memo.retryBackoff ?? 0) > 0) memo.retryBackoff -= 1;
+
   const signals = {
     utilizationBps: chain.utilizationBps,
     liqDropBps: liqDropBpsFrom(memo.prevLiq, chain.availableLiquidity),
     oracleDivergenceBps: divergenceBps(chain.poolPrice, ctx.refPrices ?? null),
   };
   memo.prevLiq = chain.availableLiquidity;
+  // Exactly origin/main: the all-clear streak depends only on live pool signals, never on
+  // strategy/free-liquidity reads.
   memo.normalStreak = chain.derisked && isNormal(signals, config) ? memo.normalStreak + 1 : 0;
 
   const action = decideLifeboat(
@@ -70,6 +99,11 @@ export async function radarTick(ctx) {
       nowTs: chain.nowTs,
       ...signals,
       normalStreak: memo.normalStreak,
+      remaining: chain.remaining,
+      freeLiquidity: chain.freeLiquidity,
+      withdrawable: chain.withdrawable,
+      retryReady,
+      retryReason: memo.retryReason ?? null,
     },
     config,
   );
@@ -83,12 +117,31 @@ export async function radarTick(ctx) {
 
   if ((action?.type === 'derisk' || action?.type === 'resume') && !memo.inFlight) {
     memo.inFlight = true;
+    const wasDerisked = chain.derisked;
     try {
       const hash = await deps.submit(env, action);
       deps.log.info(`[radar] ${action.type} submitted: ${hash}`);
+      if (action.type === 'derisk') {
+        // Remember the valid existing reason (also after a restart picked it from active
+        // danger/fallback) so later retries prefer the memoized label.
+        memo.retryReason = action.reason;
+        if (!wasDerisked) {
+          memo.pendingRetry = null;
+        } else {
+          memo.pendingRetry =
+            chain.remaining !== null && chain.remaining !== undefined
+              ? { remainingBefore: chain.remaining }
+              : null;
+        }
+      } else if (action.type === 'resume') {
+        memo.retryReason = null;
+        memo.pendingRetry = null;
+        memo.retryBackoff = 0;
+      }
     } catch (err) {
-      // Cross-ledger retry: the next tick re-decides from fresh state; the on-chain derisked
-      // flag is idempotent, so a retry after an actually-landed tx is a harmless Ok(0).
+      // Cross-ledger retry: the next tick re-decides from fresh state. A landed retry on the
+      // old vault may be a harmless Ok(0); on the new vault it may have already moved funds.
+      // Do not assume every retry returns Ok(0) — fresh reads and progress/backoff handle both.
       deps.log.error(`[radar] ${action.type} submit failed (retry next ledger): ${String(err?.message || err)}`);
     } finally {
       memo.inFlight = false;

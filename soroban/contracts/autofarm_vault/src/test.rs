@@ -29,6 +29,7 @@ mod mock_strategy {
         DepositBricked, // Task R1: once true, `deposit` unconditionally traps
         BalanceBricked, // hardening: once true, `balance` unconditionally traps
         ReportExtra, // hardening: `withdraw` over-reports its return by this much
+        WithdrawCap, // lifeboat partial-exit: max underlying a single withdraw may return
     }
 
     #[contract]
@@ -86,7 +87,13 @@ mod mock_strategy {
             let me = e.current_contract_address();
             let tk = TokenClient::new(&e, &token);
             let held = tk.balance(&me);
-            let out = if amount > held { held } else { amount };
+            let cap: i128 = e
+                .storage()
+                .instance()
+                .get(&DataKey::WithdrawCap)
+                .unwrap_or(i128::MAX);
+            let allowed = if amount > cap { cap } else { amount };
+            let out = if allowed > held { held } else { allowed };
             if out > 0 {
                 tk.transfer(&me, &vault, &out);
             }
@@ -192,6 +199,12 @@ mod mock_strategy {
         /// what it returned (delta accounting must catch this).
         pub fn set_withdraw_report_extra(e: Env, v: i128) {
             e.storage().instance().set(&DataKey::ReportExtra, &v);
+        }
+
+        /// Test-only hook: cap how much a single `withdraw` may return (0 = temporary pool
+        /// illiquidity; raising it later models the pool's cash recovering).
+        pub fn set_withdraw_cap(e: Env, v: i128) {
+            e.storage().instance().set(&DataKey::WithdrawCap, &v);
         }
     }
 }
@@ -1497,6 +1510,175 @@ fn test_derisk_survives_bricked_strategy() {
     let drained = ctx.vault.emergency_derisk(&2u32);
     assert_eq!(drained, 100 * U7); // best-effort: good drained, bad no-oped
     assert!(ctx.vault.lifeboat_state().derisked); // rescue engages even with a stuck strategy
+}
+
+#[test]
+fn emergency_derisk_retry_pulls_remaining_and_emits_only_on_movement() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    arm_lifeboat(&env, &ctx);
+    let strat = deploy_mock_strategy(&env, &ctx);
+    ctx.vault.add_strategy(&strat);
+    fund_strategy(&env, &ctx, &strat, 100 * U7);
+    let s = MockStrategyClient::new(&env, &strat);
+
+    // First call: pool only has 40 available -> drains 40, engages, emits once.
+    s.set_withdraw_cap(&(40 * U7));
+    assert_eq!(ctx.vault.emergency_derisk(&1u32), 40 * U7);
+    let first_events = env.events().all().filter_by_contract(&ctx.vault.address);
+    assert_eq!(first_events.events().len(), 1);
+    assert_eq!(
+        first_events.events().last().unwrap(),
+        &LifeboatEngaged {
+            reason_code: 1,
+            drained_total: 40 * U7,
+        }
+        .to_xdr(&env, &ctx.vault.address)
+    );
+    assert!(ctx.vault.lifeboat_state().derisked);
+    assert_eq!(s.balance(), 60 * U7);
+
+    // Pool cash recovers: retry pulls the remaining 60 and emits for the movement.
+    s.set_withdraw_cap(&(100 * U7));
+    assert_eq!(ctx.vault.emergency_derisk(&2u32), 60 * U7);
+    let second_events = env.events().all().filter_by_contract(&ctx.vault.address);
+    assert_eq!(second_events.events().len(), 1);
+    assert_eq!(
+        second_events.events().last().unwrap(),
+        &LifeboatEngaged {
+            reason_code: 2,
+            drained_total: 60 * U7,
+        }
+        .to_xdr(&env, &ctx.vault.address)
+    );
+    assert_eq!(s.balance(), 0);
+    assert_eq!(
+        TokenClient::new(&env, &ctx.token).balance(&ctx.vault.address),
+        100 * U7
+    );
+
+    // Nothing left: retry returns 0 and publishes NOTHING.
+    assert_eq!(ctx.vault.emergency_derisk(&3u32), 0);
+    assert!(env
+        .events()
+        .all()
+        .filter_by_contract(&ctx.vault.address)
+        .events()
+        .is_empty());
+}
+
+#[test]
+fn emergency_derisk_retry_zero_liquidity_stays_derisked_without_event() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    arm_lifeboat(&env, &ctx);
+    let strat = deploy_mock_strategy(&env, &ctx);
+    ctx.vault.add_strategy(&strat);
+    fund_strategy(&env, &ctx, &strat, 50 * U7);
+    let s = MockStrategyClient::new(&env, &strat);
+    s.set_withdraw_cap(&0);
+
+    assert_eq!(ctx.vault.emergency_derisk(&1u32), 0); // first call: engages, event even at 0
+    assert!(ctx.vault.lifeboat_state().derisked);
+    assert_eq!(ctx.vault.emergency_derisk(&2u32), 0); // retry with no free liquidity
+    assert!(ctx.vault.lifeboat_state().derisked);
+    assert!(env
+        .events()
+        .all()
+        .filter_by_contract(&ctx.vault.address)
+        .events()
+        .is_empty());
+    assert_eq!(s.balance(), 50 * U7);
+}
+
+#[test]
+fn emergency_derisk_retry_requires_live_mandate_and_keeper_auth() {
+    // Expired mandate on retry -> rejected, funds stay put.
+    let env = Env::default();
+    let ctx = setup(&env);
+    arm_lifeboat(&env, &ctx);
+    let strat = deploy_mock_strategy(&env, &ctx);
+    ctx.vault.add_strategy(&strat);
+    fund_strategy(&env, &ctx, &strat, 50 * U7);
+    let s = MockStrategyClient::new(&env, &strat);
+    s.set_withdraw_cap(&0);
+    assert_eq!(ctx.vault.emergency_derisk(&1u32), 0);
+    assert!(ctx.vault.lifeboat_state().derisked);
+    s.set_withdraw_cap(&(500 * U7));
+    ctx.vault.set_mandate(&0u64);
+    assert_eq!(
+        ctx.vault.try_emergency_derisk(&2u32),
+        Err(Ok(VaultError::MandateExpired))
+    );
+    assert_eq!(s.balance(), 50 * U7);
+
+    // Keeper auth is still required on the retry path.
+    let env2 = Env::default();
+    let ctx2 = setup(&env2);
+    arm_lifeboat(&env2, &ctx2);
+    let strat2 = deploy_mock_strategy(&env2, &ctx2);
+    ctx2.vault.add_strategy(&strat2);
+    fund_strategy(&env2, &ctx2, &strat2, 50 * U7);
+    MockStrategyClient::new(&env2, &strat2).set_withdraw_cap(&0);
+    assert_eq!(ctx2.vault.emergency_derisk(&1u32), 0);
+    MockStrategyClient::new(&env2, &strat2).set_withdraw_cap(&(500 * U7));
+    env2.set_auths(&[]);
+    assert!(ctx2.vault.try_emergency_derisk(&2u32).is_err());
+    assert_eq!(MockStrategyClient::new(&env2, &strat2).balance(), 50 * U7);
+}
+
+#[test]
+fn emergency_derisk_retry_survives_bricked_strategy() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    arm_lifeboat(&env, &ctx);
+    let good = deploy_mock_strategy(&env, &ctx);
+    let bad = deploy_mock_strategy(&env, &ctx);
+    ctx.vault.add_strategy(&good);
+    ctx.vault.add_strategy(&bad);
+    fund_strategy(&env, &ctx, &good, 100 * U7);
+    fund_strategy(&env, &ctx, &bad, 50 * U7);
+    let g = MockStrategyClient::new(&env, &good);
+    let b = MockStrategyClient::new(&env, &bad);
+    g.set_withdraw_cap(&(20 * U7));
+    b.set_withdraw_cap(&(10 * U7));
+    assert_eq!(ctx.vault.emergency_derisk(&1u32), 30 * U7); // engages, leaves 120 behind
+
+    b.set_bricked(&true); // bad strategy now traps on withdraw
+    g.set_withdraw_cap(&(100 * U7));
+    assert_eq!(ctx.vault.emergency_derisk(&2u32), 80 * U7); // good drained; bad skipped
+    assert_eq!(g.balance(), 0);
+    assert_eq!(b.balance(), 40 * U7);
+    assert!(ctx.vault.lifeboat_state().derisked);
+}
+
+#[test]
+fn redeem_partial_strategy_liquidity_errors_without_burning_shares() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    let alice = Address::generate(&env);
+    fund_and_approve(&env, &ctx, &alice, 10 * U7);
+    ctx.vault.deposit(&alice, &(10 * U7)); // idle = 10*U7, supply = 10*U7
+    let strat = deploy_mock_strategy(&env, &ctx);
+    ctx.vault.add_strategy(&strat);
+    fund_strategy(&env, &ctx, &strat, 50 * U7); // total_assets = 60*U7, price 6x
+    // Strategy can only return 15 of the 30 needed (idle 10 + 15 = 25 < 30).
+    MockStrategyClient::new(&env, &strat).set_withdraw_cap(&(15 * U7));
+    let shares_before = ctx.vault.total_shares();
+    let strat_before = MockStrategyClient::new(&env, &strat).balance();
+
+    assert_eq!(
+        ctx.vault.try_redeem(&alice, &(5 * U7)),
+        Err(Ok(VaultError::InsufficientLiquidity))
+    );
+    // Whole redeem is rejected: no shares burned, no partial payout, strategy rolled back.
+    assert_eq!(ctx.vault.total_shares(), shares_before);
+    assert_eq!(ctx.vault.balance(&alice), shares_before - DEAD_SHARES);
+    assert_eq!(MockStrategyClient::new(&env, &strat).balance(), strat_before);
+    assert_eq!(
+        TokenClient::new(&env, &ctx.token).balance(&ctx.vault.address),
+        10 * U7
+    );
 }
 
 // ===== security hardening Task 4: strategy isolation + balance-delta accounting =====

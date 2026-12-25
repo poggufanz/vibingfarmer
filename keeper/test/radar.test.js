@@ -1,6 +1,11 @@
 // keeper/test/radar.test.js — radar loop tests with injected deps (no network, no SDK).
 import { describe, it, expect, vi } from 'vitest';
-import { radarTick, divergenceBps, runRadar } from '../src/radar.js';
+import {
+  radarTick,
+  divergenceBps,
+  runRadar,
+  RETRY_NO_PROGRESS_COOLDOWN_LEDGERS,
+} from '../src/radar.js';
 import { defaultConfig, REASON } from '../src/lifeboat.js';
 
 const mkCtx = (read, submit = vi.fn(async () => 'txhash')) => ({
@@ -115,6 +120,70 @@ describe('radarTick', () => {
   });
 });
 
+describe('radarTick - first rescue/alarm unaffected by failed strategy reads', () => {
+  const failedReads = {
+    remaining: null,
+    freeLiquidity: null,
+    withdrawable: null,
+  };
+
+  it('danger + live mandate still submits derisk when strategy reads are null', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({ ...calm, utilizationBps: 9900, ...failedReads }),
+      submit,
+    );
+    const { action } = await radarTick(ctx);
+    expect(action).toEqual({ type: 'derisk', reason: REASON.UTIL_SPIKE });
+    expect(submit).toHaveBeenCalledWith({}, { type: 'derisk', reason: REASON.UTIL_SPIKE });
+  });
+
+  it('danger + expired mandate still alarms when strategy reads are null', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({
+        ...calm,
+        utilizationBps: 9900,
+        mandateExpiry: 0,
+        ...failedReads,
+      }),
+      submit,
+    );
+    const { action } = await radarTick(ctx);
+    expect(action).toEqual({ type: 'alarm', reason: REASON.UTIL_SPIKE });
+    expect(submit).not.toHaveBeenCalled();
+    expect(ctx.deps.log.error).toHaveBeenCalled();
+  });
+});
+
+describe('radarTick - normalStreak restored (origin/main) independent of strategy reads', () => {
+  it('increments and resumes on normal ledgers even when strategy readings are null', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({
+        ...calm,
+        derisked: true,
+        utilizationBps: 4000,
+        remaining: null,
+        freeLiquidity: null,
+        withdrawable: null,
+      }),
+      submit,
+    );
+    const r1 = await radarTick(ctx);
+    expect(ctx.memo.normalStreak).toBe(1);
+    expect(r1.action).toBeNull();
+    const r2 = await radarTick(ctx);
+    expect(ctx.memo.normalStreak).toBe(2);
+    expect(r2.action).toBeNull();
+    const r3 = await radarTick(ctx);
+    expect(ctx.memo.normalStreak).toBe(3);
+    expect(r3.action).toEqual({ type: 'resume' });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({}, { type: 'resume' });
+  });
+});
+
 describe('radarTick - pending vault upgrade (surface-only, dedupe log)', () => {
   it('logs a WARN once when an upgrade is first seen, not again on an unchanged repeat tick', async () => {
     const pendingUpgrade = { wasmHashHex: 'ab'.repeat(32), eta: 2_000_000_000 };
@@ -149,6 +218,196 @@ describe('radarTick - pending vault upgrade (surface-only, dedupe log)', () => {
     await radarTick(ctx); // still clear -> no new log
     expect(ctx.deps.log.warn).toHaveBeenCalledTimes(1);
     expect(ctx.deps.log.info).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('radarTick - derisk retry + old-vault no-progress backoff', () => {
+  const U7 = 10_000_000n;
+  const engaged = (over = {}) => ({
+    ...calm,
+    derisked: true,
+    utilizationBps: 9900,
+    remaining: 100n * U7,
+    freeLiquidity: 30n * U7,
+    withdrawable: 30n * U7,
+    ...over,
+  });
+
+  it('retries derisk while leftovers + free liquidity remain, and keeps retrying after progress', async () => {
+    const reads = [
+      engaged(), // retry #1 (remaining 100)
+      engaged({ remaining: 70n * U7 }), // progress observed -> retry #2 immediately
+      engaged({ remaining: 40n * U7 }), // progress -> retry #3
+      engaged({ remaining: 0n, freeLiquidity: 0n, withdrawable: 0n }), // done: no tx
+    ];
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(async () => reads.shift(), submit);
+    ctx.memo.retryReason = REASON.UTIL_SPIKE;
+
+    await radarTick(ctx);
+    await radarTick(ctx);
+    await radarTick(ctx);
+    const final = await radarTick(ctx);
+
+    expect(submit).toHaveBeenCalledTimes(3);
+    expect(submit).toHaveBeenCalledWith({}, { type: 'derisk', reason: REASON.UTIL_SPIKE });
+    expect(final.action).toBeNull();
+  });
+
+  it('retry reason path 1: valid memo reason reaches deps.submit even over active danger', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(async () => engaged(), submit);
+    ctx.memo.retryReason = REASON.LIQ_DROP;
+    await radarTick(ctx);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({}, { type: 'derisk', reason: REASON.LIQ_DROP });
+  });
+
+  it('retry reason path 2: empty memo after restart uses active danger signal priority', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({
+        ...engaged({ utilizationBps: 4000, availableLiquidity: 1_000_0000000n }),
+      }),
+      submit,
+    );
+    ctx.memo.prevLiq = 2_000_0000000n; // 50% liquidity drop -> active LIQ_DROP danger
+    expect('retryReason' in ctx.memo).toBe(false);
+    await radarTick(ctx);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({}, { type: 'derisk', reason: REASON.LIQ_DROP });
+  });
+
+  it('retry reason path 3: empty memo after restart with no active danger falls back to UTIL_SPIKE', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({
+        ...engaged({ utilizationBps: 4000, availableLiquidity: 1_000_0000000n }),
+      }),
+      submit,
+    );
+    expect('retryReason' in ctx.memo).toBe(false);
+    await radarTick(ctx);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({}, { type: 'derisk', reason: REASON.UTIL_SPIKE });
+  });
+
+  it('old vault returning 0: at most one retry per 100 ledgers, then retry allowed after cooldown', async () => {
+    // Position never decreases after a retry, mimicking an old vault whose second
+    // emergency_derisk returns Ok(0) without touching the strategy.
+    const submitTicks = [];
+    let tick = 0;
+    const submit = vi.fn(async () => {
+      submitTicks.push(tick);
+      return 'tx';
+    });
+    const ctx = mkCtx(async () => engaged({ utilizationBps: 4000 }), submit);
+    ctx.config.allClearLedgers = 1000; // keep normal-streak resume out of this test
+    ctx.memo.retryReason = REASON.UTIL_SPIKE;
+    const totalTicks = RETRY_NO_PROGRESS_COOLDOWN_LEDGERS + 10;
+    for (tick = 0; tick < totalTicks; tick++) await radarTick(ctx);
+    expect(RETRY_NO_PROGRESS_COOLDOWN_LEDGERS).toBe(100);
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submitTicks[0]).toBe(0);
+    expect(submitTicks[1] - submitTicks[0]).toBeGreaterThanOrEqual(100);
+    expect(ctx.deps.log.warn).toHaveBeenCalled();
+  });
+
+  it('resume is not blocked while old-vault cooldown suppresses retry', async () => {
+    const actions = [];
+    const submit = vi.fn(async (_env, action) => {
+      actions.push(action);
+      return 'tx';
+    });
+    const ctx = mkCtx(async () => engaged({ utilizationBps: 4000 }), submit);
+    ctx.memo.retryReason = REASON.UTIL_SPIKE;
+    const r1 = await radarTick(ctx); // tick0: retry submitted
+    expect(r1.action).toEqual({ type: 'derisk', reason: REASON.UTIL_SPIKE });
+    const r2 = await radarTick(ctx); // tick1: no progress -> backoff, no resume yet (streak 2)
+    expect(r2.action).toBeNull();
+    expect(ctx.memo.retryBackoff).toBeGreaterThan(0);
+    const r3 = await radarTick(ctx); // tick2: normalStreak 3 -> resume despite cooldown
+    expect(r3.action).toEqual({ type: 'resume' });
+    expect(actions).toEqual([
+      { type: 'derisk', reason: REASON.UTIL_SPIKE },
+      { type: 'resume' },
+    ]);
+  });
+
+  it('resumes on a sufficient normal streak with 1-unit / sub-1-USDC leftovers (no retry)', async () => {
+    for (const leftovers of [
+      { remaining: 1n, freeLiquidity: 1n, withdrawable: 1n },
+      {
+        remaining: 2n * U7,
+        freeLiquidity: U7 - 1n,
+        withdrawable: U7 - 1n,
+      },
+      {
+        remaining: 9_999_999n,
+        freeLiquidity: 5n * U7,
+        withdrawable: 9_999_999n,
+      },
+    ]) {
+      const submit = vi.fn(async () => 'tx');
+      const ctx = mkCtx(
+        async () => ({
+          ...calm,
+          derisked: true,
+          utilizationBps: 4000,
+          ...leftovers,
+        }),
+        submit,
+      );
+      await radarTick(ctx); // streak 1
+      await radarTick(ctx); // streak 2
+      const r3 = await radarTick(ctx); // streak 3 -> resume
+      expect(r3.action).toEqual({ type: 'resume' });
+      expect(submit).toHaveBeenCalledTimes(1);
+      expect(submit).toHaveBeenCalledWith({}, { type: 'resume' });
+    }
+  });
+
+  it('retry wins over resume when both are eligible on the same ledger', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(async () => engaged({ utilizationBps: 4000 }), submit);
+    ctx.memo.normalStreak = 2; // next normal tick makes streak 3 == allClearLedgers
+    ctx.memo.retryReason = REASON.LIQ_DROP;
+    const { action } = await radarTick(ctx);
+    expect(action).toEqual({ type: 'derisk', reason: REASON.LIQ_DROP });
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith({}, { type: 'derisk', reason: REASON.LIQ_DROP });
+  });
+
+  it('does not retry when remaining is 0, free liquidity is 0, or amount < 1 USDC', async () => {
+    for (const state of [
+      engaged({ remaining: 0n, freeLiquidity: 30n * U7, withdrawable: 0n }),
+      engaged({ remaining: 100n * U7, freeLiquidity: 0n, withdrawable: 0n }),
+      engaged({
+        remaining: 2n * U7,
+        freeLiquidity: U7 - 1n,
+        withdrawable: U7 - 1n,
+      }),
+    ]) {
+      const submit = vi.fn(async () => 'tx');
+      const ctx = mkCtx(async () => state, submit);
+      const { action } = await radarTick(ctx);
+      expect(action).toBeNull();
+      expect(submit).not.toHaveBeenCalled();
+    }
+  });
+
+  it('in-flight lock still allows only one retry transaction at a time', async () => {
+    let release;
+    const submit = vi.fn(() => new Promise((res) => { release = res; }));
+    const ctx = mkCtx(async () => engaged(), submit);
+    ctx.memo.retryReason = REASON.UTIL_SPIKE;
+    const first = radarTick(ctx);
+    await new Promise((r) => setTimeout(r, 0));
+    await radarTick(ctx);
+    expect(submit).toHaveBeenCalledTimes(1);
+    release('tx');
+    await first;
+    expect(ctx.memo.inFlight).toBe(false);
   });
 });
 

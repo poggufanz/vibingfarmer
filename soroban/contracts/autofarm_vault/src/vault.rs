@@ -606,19 +606,21 @@ fn require_mandate(e: &Env) -> Result<(), VaultError> {
 /// THE lifeboat. Keeper-called under a live user mandate. Drains every strategy best-effort
 /// (`try_withdraw(i128::MAX)` — the same MAX-drain + best-effort convention as
 /// `emergency_withdraw`: a bricked strategy no-ops instead of failing the rescue), engages the
-/// Derisked flag (blocks compound/rebalance), and reports what moved. Idempotent: already-
-/// derisked returns Ok(0) so a cross-ledger retry can never double-fire. Deliberately NOT bound
-/// by the rebalance cooldown / max_move_bps — this is the emergency path those limits exist to
-/// protect in normal operation.
+/// Derisked flag (blocks compound/rebalance), and reports what moved. Repeat calls while
+/// already derisked are allowed for the same keeper under a live mandate: they pull whatever
+/// became withdrawable since (e.g. after pool cash recovered). The event is published on the
+/// first call or only when funds actually moved. Deliberately NOT bound by the rebalance
+/// cooldown / max_move_bps — this is the emergency path those limits exist to protect in
+/// normal operation.
 pub fn emergency_derisk(e: &Env, reason_code: u32) -> Result<i128, VaultError> {
     require_keeper(e)?;
-    if get_derisked(e) {
-        return Ok(0);
-    }
     require_mandate(e)?;
-    // Engage the flag BEFORE any strategy interaction (defense in depth — rollback keeps
-    // atomicity, but no callback may ever observe "rescuing yet not derisked").
-    set_derisked(e, true);
+    let already_derisked = get_derisked(e);
+    if !already_derisked {
+        // Engage the flag BEFORE any strategy interaction (defense in depth — rollback keeps
+        // atomicity, but no callback may ever observe "rescuing yet not derisked").
+        set_derisked(e, true);
+    }
     let tk = TokenClient::new(e, &get_token(e));
     let me = e.current_contract_address();
     let before = tk.balance(&me);
@@ -628,11 +630,13 @@ pub fn emergency_derisk(e: &Env, reason_code: u32) -> Result<i128, VaultError> {
     // Observed token delta — never the strategies' untrusted reports (whose sum a
     // hostile strategy could overflow to brick the rescue).
     let drained_total = (tk.balance(&me) - before).max(0);
-    LifeboatEngaged {
-        reason_code,
-        drained_total,
+    if !already_derisked || drained_total > 0 {
+        LifeboatEngaged {
+            reason_code,
+            drained_total,
+        }
+        .publish(e);
     }
-    .publish(e);
     extend_instance(e);
     Ok(drained_total)
 }
