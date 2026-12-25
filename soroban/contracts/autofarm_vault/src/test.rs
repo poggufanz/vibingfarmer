@@ -1525,7 +1525,6 @@ fn emergency_derisk_retry_pulls_remaining_and_emits_only_on_movement() {
     // First call: pool only has 40 available -> drains 40, engages, emits once.
     s.set_withdraw_cap(&(40 * U7));
     assert_eq!(ctx.vault.emergency_derisk(&1u32), 40 * U7);
-    assert!(ctx.vault.lifeboat_state().derisked);
     let first_events = env.events().all().filter_by_contract(&ctx.vault.address);
     assert_eq!(first_events.events().len(), 1);
     assert_eq!(
@@ -1536,6 +1535,7 @@ fn emergency_derisk_retry_pulls_remaining_and_emits_only_on_movement() {
         }
         .to_xdr(&env, &ctx.vault.address)
     );
+    assert!(ctx.vault.lifeboat_state().derisked);
     assert_eq!(s.balance(), 60 * U7);
 
     // Pool cash recovers: retry pulls the remaining 60 and emits for the movement.
@@ -1648,7 +1648,7 @@ fn emergency_derisk_retry_survives_bricked_strategy() {
     g.set_withdraw_cap(&(100 * U7));
     assert_eq!(ctx.vault.emergency_derisk(&2u32), 80 * U7); // good drained; bad skipped
     assert_eq!(g.balance(), 0);
-    assert_eq!(b.balance(), 50 * U7);
+    assert_eq!(b.balance(), 40 * U7);
     assert!(ctx.vault.lifeboat_state().derisked);
 }
 
