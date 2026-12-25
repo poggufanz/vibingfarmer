@@ -72,6 +72,7 @@ import { MoneyFigure, StatusNotice, TechnicalDetails, VenueTruth } from '../pock
 import { AgentMark } from '../pocket/AgentMark.jsx'
 import { NetworkBadge, NetworkRoute } from '../pocket/NetworkIdentity.jsx'
 import { PermissionPhaseError } from '../../strategy/permissionError.js'
+import { TESTNET_POOL_CODES } from '../../strategy/testnetPoolGate.js'
 import { toPermissionDecisionView } from '../../strategy/reusePreflight.js'
 import { maxAtRisk } from '../../strategy/permissionScope.js'
 import { buildAmountDisplayMap } from '../../strategy/planModel.js'
@@ -87,6 +88,25 @@ import {
 } from '../../core/coreRouteAdapters.js'
 
 const DEFAULT_WALLETS = ['VF Wallet', 'Freighter', 'xBull', 'Albedo']
+
+const TESTNET_POOL_REJECTION_CODES = new Set([
+  TESTNET_POOL_CODES.READ_FAILED,
+  TESTNET_POOL_CODES.VAULT_STOPPED,
+  TESTNET_POOL_CODES.POOL_INACTIVE,
+  TESTNET_POOL_CODES.POOL_FULL,
+  TESTNET_POOL_CODES.EXIT_NOT_COVERED,
+])
+
+function permissionPhaseFailureMessage(err) {
+  if (
+    TESTNET_POOL_REJECTION_CODES.has(err?.code) &&
+    typeof err?.message === 'string' &&
+    err.message.trim().length > 0
+  ) {
+    return `${err.message} Nothing moved.`
+  }
+  return 'The permission is no longer current. Nothing moved.'
+}
 
 function addressPersona(personaByAddress, address) {
   if (typeof address !== 'string' || address.length === 0) return null
@@ -731,7 +751,7 @@ export function ProtectStage({
         // The world moved since this was reviewed -- the held decision is proven stale.
         setFailureKind('preflight')
         setDecision(null)
-        setFailureMessage('The permission is no longer current. Nothing moved.')
+        setFailureMessage(permissionPhaseFailureMessage(err))
       } else {
         // A plain wallet rejection/failure invalidates only the signature attempt, not the
         // permission review itself.

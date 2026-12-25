@@ -15,6 +15,7 @@ const mountedHarness = vi.hoisted(() => ({
   stopAccessDialogProps: null,
   recoveryPanelProps: null,
   renderRealMoneyRoute: false,
+  renderRealStrategyRoute: false,
   baseWithdrawScreenMount: null,
   orchestratorConfig: null,
   dispatch: null,
@@ -57,11 +58,15 @@ vi.mock('../../cctp/resumeTransfers.js', () => ({
   resumePendingCctpTransfers: (...args) => cctpRecovery.resume(...args),
 }))
 
-vi.mock('../../components/strategy/StrategyRoute.jsx', async () => {
+vi.mock('../../components/strategy/StrategyRoute.jsx', async (importOriginal) => {
+  const actual = await importOriginal()
   const { createElement } = await import('react')
   return {
     StrategyRoute: (props) => {
       mountedHarness.routeProps = props
+      if (mountedHarness.renderRealStrategyRoute) {
+        return createElement(actual.StrategyRoute, props)
+      }
       return createElement(
         'output',
         { 'data-testid': 'mounted-app-state' },
@@ -556,6 +561,7 @@ beforeEach(() => {
   mountedHarness.stopAccessDialogProps = null
   mountedHarness.recoveryPanelProps = null
   mountedHarness.renderRealMoneyRoute = false
+  mountedHarness.renderRealStrategyRoute = false
   mountedHarness.baseWithdrawScreenMount = vi.fn()
   mountedHarness.orchestratorConfig = null
   mountedHarness.dispatch = deferred()
@@ -1707,6 +1713,81 @@ describe('active account application state', () => {
           'The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.',
       })
     })
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(2)
+    expect(mountedHarness.orchestratorConfig).toBeNull()
+    expect(mountedHarness.movement.grant).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.pull).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.burn).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.farmPost).not.toHaveBeenCalled()
+  })
+
+  it('pool becomes full after plan generation: Protect shows the pool message and wallet is never called', async () => {
+    mountedHarness.renderRealStrategyRoute = true
+    render(
+      <MemoryRouter
+        initialEntries={['/strategy']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <App />
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(mountedHarness.routeProps?.protectProps?.owner).toBe(G.address))
+    saveRisksAck({ owner: G.address })
+    testnetPoolHarness.read.mockResolvedValueOnce(testnetPoolRead())
+    let result
+    await act(async () => {
+      result = await mountedHarness.routeProps.onGenerate(
+        { amountUnits: 100_0000000n, risk: 'low', baseEligible: false },
+        vi.fn()
+      )
+    })
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(1)
+    const plan = normalizeStrategyPlan({
+      runId: 'run-pool-full-ui',
+      risk: 'low',
+      source: result.source,
+      sourceState: result.sourceState,
+      stellarUnits: result.stellarUnits,
+      baseAllocations: result.baseAllocations,
+      review: result.review,
+    })
+    await act(async () => {
+      mountedHarness.routeProps.onAcceptPlan({ plan, fingerprint: 'PLAN-POOL-FULL-UI' })
+    })
+    await waitFor(() => expect(mountedHarness.routeProps?.stage).toBe('protect'))
+    expect(screen.getByRole('button', { name: 'Check my permission' })).toBeTruthy()
+    preflightPermission.mockImplementationOnce(async (input) => ({
+      version: 1,
+      runId: input.runId,
+      owner: input.owner,
+      planFingerprint: input.planFingerprint,
+      checkedAt: input.nowSec,
+      reviewedBudgets: input.reviewedBudgets,
+      reviewedAgentInits: input.agentInits.map((agent) => ({
+        ...agent,
+        signerFingerprint: '0xsig1',
+        saltFingerprint: '0xsalt1',
+      })),
+      durationSeconds: input.durationSeconds,
+      mode: 'fresh',
+      confirmationCount: 1,
+      agents: [],
+    }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Check my permission' }))
+    })
+    const authorize = await screen.findByRole('button', { name: 'Authorize with wallet' })
+    mountedHarness.orchestratorConfig = null
+    Object.values(mountedHarness.movement).forEach((movement) => movement.mockClear())
+    testnetPoolHarness.read.mockResolvedValueOnce(testnetPoolRead({ utilizationBps: 8500 }))
+
+    await act(async () => {
+      fireEvent.click(authorize)
+    })
+
+    const message =
+      'The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.'
+    expect(await screen.findByText(`${message} Nothing moved.`)).toBeTruthy()
     expect(testnetPoolHarness.read).toHaveBeenCalledTimes(2)
     expect(mountedHarness.orchestratorConfig).toBeNull()
     expect(mountedHarness.movement.grant).not.toHaveBeenCalled()

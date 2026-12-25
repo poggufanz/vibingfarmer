@@ -69,7 +69,7 @@ describe('PoolSafetyPanel — testnet readings', () => {
     expect(screen.getByText('No')).toBeTruthy()
     expect(screen.getByText('Not engaged')).toBeTruthy()
     expect(screen.getByText(/Single key \(Horizon\)/)).toBeTruthy()
-    expect(screen.getByText('OK')).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
     const text = document.body.textContent
     expect(text).toContain(MAINNET_REPUTATION_LABEL)
     expect(text).toMatch(/Audited \(mainnet Blend only, not this testnet pool\)/)
@@ -100,7 +100,10 @@ describe('PoolSafetyPanel — partial data', () => {
       />
     )
     expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0)
-    expect(screen.getByText(/READ_FAILED/)).toBeTruthy()
+    expect(
+      screen.getByText('Pool condition cannot be checked right now. Please try again shortly.')
+    ).toBeTruthy()
+    expect(screen.queryByText(/READ_FAILED/)).toBeNull()
   })
 
   it('renders nothing when safety itself is absent', () => {
@@ -124,7 +127,7 @@ describe('PoolSafetySection — explicit live refresh', () => {
     fireEvent.click(screen.getByRole('button', { name: /Refresh live figures/ }))
     expect(loadSafety).toHaveBeenCalledTimes(1)
     expect(await screen.findByText('65.32%')).toBeTruthy()
-    expect(screen.getByText('OK')).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
   })
 
   it('a failed live fetch keeps the previous rows — the review never crashes', async () => {

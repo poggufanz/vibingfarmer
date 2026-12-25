@@ -4,9 +4,10 @@
 // (withSecret) and submit via Horizon. Classic pays its OWN gas — the VF relayer is NOT used here
 // and never receives a classic secret.
 import { TransactionBuilder, Operation, Asset, Memo, BASE_FEE } from '@stellar/stellar-sdk'
-import { NETWORK_PASSPHRASE, SOROBAN_DECIMALS } from '../stellar/config.js'
+import { NETWORK_PASSPHRASE, SOROBAN_DECIMALS, STELLAR_NETWORK } from '../stellar/config.js'
 import { VAULT_CATALOG } from '../config.js'
 import { eligibility } from '../vfapi/client.js'
+import { isTestnetNetwork, readTestnetPoolState } from '../strategy/testnetPoolGate.js'
 import { makeVfClient } from '../vfapi/httpClient.js'
 import { getVfApiKey } from './vfKey.js'
 import { decodeForConfirm } from './clearSign.js'
@@ -41,7 +42,26 @@ async function vaultVerdict(to, amount) {
       return { ...base, allow: false, reasons: [`eligibility API: ${err.message}`], source: 'api' }
     }
   }
-  const e = await eligibility({ vault: known.vault.protocol, amount })
+  const network = STELLAR_NETWORK
+  const testnet = isTestnetNetwork(network)
+  let testnetPoolRead
+  if (testnet) {
+    const nowMs = Date.now()
+    try {
+      testnetPoolRead = await readTestnetPoolState({ nowMs })
+    } catch {
+      testnetPoolRead = { ok: false, missing: ['readTestnetPoolState'], readAt: nowMs }
+    }
+    if (!testnetPoolRead || typeof testnetPoolRead !== 'object') {
+      testnetPoolRead = { ok: false, missing: ['readTestnetPoolState'], readAt: nowMs }
+    }
+  }
+  const e = await eligibility({
+    vault: known.vault.protocol,
+    amount,
+    network,
+    ...(testnet ? { testnetPoolRead } : {}),
+  })
   return { ...base, allow: e.allow, reasons: e.reasons, source: 'local' }
 }
 

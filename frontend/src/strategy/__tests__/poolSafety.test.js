@@ -6,12 +6,12 @@ import {
   buildPoolSafetyView,
   loadPoolSafety,
   initialPoolSafetyView,
-  formatUsdCompact,
   formatUtilizationBps,
   formatUsdcUnits,
   POOL_SAFETY_LABEL,
   MAINNET_REPUTATION_LABEL,
 } from '../poolSafety.js'
+import * as poolSafetyModule from '../poolSafety.js'
 import { evaluateTestnetPool } from '../testnetPoolGate.js'
 
 const AS_OF = 1_900_000_000_000
@@ -80,16 +80,17 @@ describe('buildPoolSafetyView — actual testnet readings', () => {
     expect(rowById(view, 'vault-paused').value).toBe('No')
     expect(rowById(view, 'lifeboat-state').value).toBe('Not engaged')
     expect(rowById(view, 'pool-admin').value).toBe(`${ADMIN} · Single key (Horizon)`)
-    expect(rowById(view, 'gate-decision').value).toBe('OK')
+    expect(rowById(view, 'gate-decision').value).toBe('Open')
     expect(rowById(view, 'gate-decision').asOf).toBe(AS_OF)
   })
 
-  it('shows a rejecting gate decision and never invents missing values', () => {
+  it('shows message-only rejecting gate decisions and never invents missing values', () => {
     const fullRead = okRead({ utilizationBps: 8500 })
     const view = viewFor(fullRead)
     expect(rowById(view, 'gate-decision').value).toBe(
-      'POOL_FULL: The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.'
+      'The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.'
     )
+    expect(rowById(view, 'gate-decision').value).not.toMatch(/POOL_FULL/)
     const failed = buildPoolSafetyView({
       facts: MAINNET_FACTS,
       testnetPoolRead: { ok: false, missing: ['pool.get_config'], readAt: AS_OF },
@@ -98,8 +99,9 @@ describe('buildPoolSafetyView — actual testnet readings', () => {
     expect(rowById(failed, 'pool-cash').value).toBeNull()
     expect(rowById(failed, 'vault-paused').value).toBeNull()
     expect(rowById(failed, 'gate-decision').value).toBe(
-      'READ_FAILED: Pool condition cannot be checked right now. Please try again shortly.'
+      'Pool condition cannot be checked right now. Please try again shortly.'
     )
+    expect(rowById(failed, 'gate-decision').value).not.toMatch(/READ_FAILED/)
   })
 
   it('keeps mainnet Blend reputation separate and clearly labels it as not this testnet pool', () => {
@@ -131,14 +133,9 @@ describe('buildPoolSafetyView — actual testnet readings', () => {
 })
 
 describe('formatters', () => {
-  it('formatUsdCompact compacts and rejects non-positive/non-numeric input', () => {
-    expect(formatUsdCompact(127_174_055)).toBe('$127.2M')
-    expect(formatUsdCompact(2_500_000_000)).toBe('$2.5B')
-    expect(formatUsdCompact(999)).toBe('$999')
-    expect(formatUsdCompact(0)).toBeNull()
-    expect(formatUsdCompact(-5)).toBeNull()
-    expect(formatUsdCompact(NaN)).toBeNull()
-    expect(formatUsdCompact('100')).toBeNull()
+  it('removes unused legacy helpers', () => {
+    expect(poolSafetyModule.formatUsdCompact).toBeUndefined()
+    expect(poolSafetyModule.readPoolUtilization).toBeUndefined()
   })
 
   it('formatUtilizationBps bounds to 0..10000 bps', () => {
@@ -201,7 +198,7 @@ describe('loadPoolSafety (composer)', () => {
     })
     expect(rowById(view, 'utilization').value).toBe('50.00%')
     expect(rowById(view, 'pool-cash').value).toBe('$100.00')
-    expect(rowById(view, 'gate-decision').value).toBe('OK')
+    expect(rowById(view, 'gate-decision').value).toBe('Open')
     expect(view.reputation.label).toMatch(/not this testnet pool/i)
   })
 
@@ -216,7 +213,10 @@ describe('loadPoolSafety (composer)', () => {
       nowMs: AS_OF,
     })
     expect(rowById(view, 'pool-cash').value).toBeNull()
-    expect(rowById(view, 'gate-decision').value).toMatch(/^READ_FAILED:/)
+    expect(rowById(view, 'gate-decision').value).toBe(
+      'Pool condition cannot be checked right now. Please try again shortly.'
+    )
+    expect(rowById(view, 'gate-decision').value).not.toMatch(/READ_FAILED/)
     for (const row of view.reputation.rows) expect(row.value).toBeNull()
   })
 })

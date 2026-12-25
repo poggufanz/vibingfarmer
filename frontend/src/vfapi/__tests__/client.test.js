@@ -3,11 +3,29 @@
 import { describe, it, expect, vi } from 'vitest'
 import { eligibility, buildUnsignedTx } from '../client.js'
 import { CAPTURED_AT } from '../../strategy/vaultFactsSnapshot.js'
+import { STELLAR_NETWORK } from '../../stellar/config.js'
 
 // nowMs derived from the snapshot capture date so the snapshot stays inside both
 // MAX_FACT_AGE_MS and the clock-skew guard regardless of when CAPTURED_AT is bumped
 // (same convention as vaultFacts.test.js; a fixed literal rots every recapture).
 const NOW = CAPTURED_AT + 3 * 86_400_000
+
+const ADMIN = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+const OK_READ = {
+  ok: true,
+  readAt: NOW,
+  state: {
+    vaultPaused: false,
+    lifeboatDerisked: false,
+    poolStatus: 0,
+    usdcEnabled: true,
+    utilizationBps: 5000,
+    poolCash: 100_0000000n,
+    strategyBalance: 90_0000000n,
+    poolAdmin: ADMIN,
+    adminKeyType: 'single_key',
+  },
+}
 
 // Known-rejected fixture: annualizedDistributed / protocolRevenue = 3.0 >= PONZI_RATIO_MAX (1.5)
 // → yieldReality.verdict = 'ponzi' → eligible = false → allow = false.
@@ -34,6 +52,7 @@ describe('vfapi thin client', () => {
       amount: 100n,
       facts: PONZI_FIXTURE,
       nowMs: 1_000_000,
+      network: 'mainnet',
     })
     expect(out).toHaveProperty('allow')
     expect(out).toHaveProperty('reasons')
@@ -48,6 +67,7 @@ describe('vfapi thin client', () => {
       vault: 'blend-usdc',
       amount: 100n,
       nowMs: NOW,
+      network: 'mainnet',
     })
     expect(out.allow).toBe(true)
     expect(out.verdict.protocol).toBe('blend-usdc')
@@ -58,9 +78,54 @@ describe('vfapi thin client', () => {
       vault: 'CUNKNOWNVAULTADDRESS',
       amount: 100n,
       nowMs: Date.parse('2026-07-01T00:00:00Z'),
+      network: 'mainnet',
     })
     expect(out.allow).toBe(false)
     expect(out.reasons[0]).toMatch(/facts unavailable/)
+  })
+
+  it('defaults to STELLAR_NETWORK and uses the testnet gate when network is omitted', async () => {
+    expect(STELLAR_NETWORK).toBe('testnet')
+    const out = await eligibility({
+      vault: 'blend-usdc',
+      amount: 100n,
+      testnetPoolRead: OK_READ,
+      nowMs: NOW,
+    })
+    expect(out.allow).toBe(true)
+    expect(out.verdict).toMatchObject({
+      protocol: 'blend-usdc',
+      eligible: true,
+      code: 'OK',
+      message: '',
+      readAt: NOW,
+    })
+  })
+
+  it('returns READ_FAILED when the default testnet path has no testnet pool read', async () => {
+    const out = await eligibility({ vault: 'blend-usdc', amount: 100n })
+    expect(out.allow).toBe(false)
+    expect(out.verdict).toMatchObject({
+      protocol: 'blend-usdc',
+      eligible: false,
+      code: 'READ_FAILED',
+      message: 'Pool condition cannot be checked right now. Please try again shortly.',
+    })
+  })
+
+  it('keeps explicit network mainnet on the old gate even with a testnetPoolRead', async () => {
+    const fullRead = { ...OK_READ, state: { ...OK_READ.state, utilizationBps: 8500 } }
+    const out = await eligibility({
+      vault: 'blend-usdc',
+      amount: 100n,
+      network: 'mainnet',
+      testnetPoolRead: fullRead,
+      nowMs: NOW,
+    })
+    expect(out.allow).toBe(true)
+    expect(out.verdict.eligible).toBe(true)
+    expect(out.verdict.protocol).toBe('blend-usdc')
+    expect(out.verdict.code).toBeUndefined()
   })
 
   it('buildUnsignedTx returns { xdr } and never a signature/secret', async () => {

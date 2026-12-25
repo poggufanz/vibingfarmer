@@ -2239,8 +2239,8 @@ const App = () => {
           label: verdict?.eligible
             ? 'Eligibility checks passed'
             : (verdict?.reasons ?? ['Eligibility rejected']).join('; '),
-          mainnetLine: 'Old network eligibility rules applied.',
-          testnetLine: 'Not a testnet pool deposit.',
+          mainnetLine: 'This network uses the standard eligibility checks.',
+          testnetLine: 'This run is not a deposit into the Stellar testnet pool.',
           asOf: 'Unavailable',
           sourceLabel: 'Eligibility gate',
         }

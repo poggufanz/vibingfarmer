@@ -1497,6 +1497,46 @@ describe('ProtectStage — PermissionPhaseError rebuilds a fresh review, never a
   })
 })
 
+describe('ProtectStage — testnet pool pre-sign rejection shows the pool message', () => {
+  it.each([
+    ['READ_FAILED', 'Pool condition cannot be checked right now. Please try again shortly.'],
+    ['VAULT_STOPPED', 'Deposits are temporarily paused.'],
+    ['POOL_INACTIVE', 'The pool is not accepting deposits safely right now.'],
+    [
+      'POOL_FULL',
+      'The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.',
+    ],
+    ['EXIT_NOT_COVERED', 'The pool cash cannot cover the vault position for withdrawal.'],
+  ])('shows the %s pool message plus Nothing moved.', async (code, message) => {
+    const onRequestGrant = vi
+      .fn()
+      .mockRejectedValue(new PermissionPhaseError({ phase: 'preflight', code, message }))
+    render(<ProtectStage {...baseProps({ onRequestGrant })} />)
+    await checkPermission()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize with wallet' }))
+    await screen.findByText(`${message} Nothing moved.`)
+    expect(screen.queryByText('The permission is no longer current. Nothing moved.')).toBeNull()
+    expect(onRequestGrant).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the old generic preflight message for non-pool preflight codes', async () => {
+    const onRequestGrant = vi.fn().mockRejectedValue(
+      new PermissionPhaseError({
+        phase: 'preflight',
+        code: 'VF_PERMISSION_STALE',
+        message: 'internal stale detail',
+      })
+    )
+    render(<ProtectStage {...baseProps({ onRequestGrant })} />)
+    await checkPermission()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Authorize with wallet' }))
+    await screen.findByText('The permission is no longer current. Nothing moved.')
+    expect(screen.queryByText(/internal stale detail/)).toBeNull()
+  })
+})
+
 describe('ProtectStage — no fake modal, no timeout, no simulated ceremony', () => {
   it('source contains no Dialog usage, no setTimeout, and no "Sign authorization" ceremony copy', () => {
     const source = fs.readFileSync(path.resolve(here, '../ProtectStage.jsx'), 'utf8')

@@ -3,9 +3,7 @@
 // key type) into display rows, while keeping Blend mainnet reputation facts in a separate,
 // clearly labelled reference-only section — never presented as this testnet pool's own metrics.
 import { resolve } from './vaultFacts.js'
-import { utilizationBps } from '../../../keeper/src/apr.js'
 import { readContract as _readContract } from '../stellar/client.js'
-import { SOROBAN_BLEND_POOL_ADDRESS, SOROBAN_TOKEN_ADDRESS } from '../stellar/config.js'
 import {
   evaluateTestnetPool,
   readTestnetPoolState,
@@ -64,15 +62,6 @@ function labeled(map, value) {
   return map[value] ?? value
 }
 
-/** 127174055 -> '$127.2M'. null for anything that is not a positive finite number. */
-export function formatUsdCompact(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return null
-  if (value >= 1_000_000_000) return `$${(value / 1_000_000_000).toFixed(1)}B`
-  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1_000) return `$${(value / 1_000).toFixed(1)}K`
-  return `$${Math.round(value)}`
-}
-
 /** 6532 (bps) -> '65.32%'. null for anything outside 0..10000 bps. */
 export function formatUtilizationBps(bps) {
   if (typeof bps !== 'number' || !Number.isFinite(bps) || bps < 0 || bps > 10_000) return null
@@ -106,12 +95,7 @@ function testnetRows(testnetPoolRead, evaluation) {
   const adminKeyLabel = adminKeyType
     ? ADMIN_KEY_TYPE_LABELS[adminKeyType] || `Unknown (${adminKeyType})`
     : null
-  const gateText =
-    evaluation == null
-      ? null
-      : evaluation.eligible
-        ? 'OK'
-        : `${evaluation.code}: ${evaluation.message}`
+  const gateText = evaluation == null ? null : evaluation.eligible ? 'Open' : evaluation.message
   return [
     {
       id: 'pool-status',
@@ -263,32 +247,6 @@ export function buildPoolSafetyView({
       label: MAINNET_REPUTATION_LABEL,
       rows: reputationRows(facts),
     },
-  }
-}
-
-/**
- * Live pool utilization from the Blend reserve books. `{ bps, asOf }`, or null on ANY failure
- * (RPC down, undecodable reserve, empty pool) — never throws, never a guessed number.
- */
-export async function readPoolUtilization({
-  poolAddress = SOROBAN_BLEND_POOL_ADDRESS,
-  tokenAddress = SOROBAN_TOKEN_ADDRESS,
-  server,
-  readContractImpl = _readContract,
-  nowMs = Date.now(),
-} = {}) {
-  try {
-    const reserve = await readContractImpl({
-      contract: poolAddress,
-      method: 'get_reserve',
-      args: [{ addr: tokenAddress }],
-      server,
-    })
-    const bps = utilizationBps(reserve)
-    if (bps == null) return null
-    return { bps, asOf: nowMs }
-  } catch {
-    return null
   }
 }
 
