@@ -3639,7 +3639,10 @@ const App = () => {
   }
 
   // ----- Plan generation (real strategist + council-eligibility, never a `speed * ...` timer) -----
-  async function generateStrategyPlan({ amountUnits, risk, baseEligible }, reportPhase) {
+  async function generateStrategyPlan(
+    { amountUnits, risk, baseEligible, nowMs = Date.now() },
+    reportPhase
+  ) {
     const riskLevel = risk === 'med' ? 'medium' : risk
     const numVaults = { low: 1, med: 2, high: 3 }[risk] || 2
     const ctrl = new AbortController()
@@ -3687,7 +3690,7 @@ const App = () => {
         __cat: cat,
       }
     })
-    const { survivors, dropped } = computeBasket(eligibilityAgents)
+    const { survivors, dropped } = computeBasket(eligibilityAgents, nowMs)
     dropped.forEach((d) =>
       addLog({
         event: 'VaultRejected',
@@ -3730,7 +3733,7 @@ const App = () => {
       sourceState,
       stellarUnits,
       baseAllocations,
-      review: { candidates: buildEligibilityReview({ survivors, dropped }) },
+      review: { candidates: buildEligibilityReview({ survivors, dropped, nowMs }) },
     }
   }
 
