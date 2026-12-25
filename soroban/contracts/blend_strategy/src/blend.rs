@@ -157,29 +157,39 @@ pub fn supply(e: &Env, pool: &Address, token: &Address, amount: i128) {
 }
 
 /// Underlying liquidity the pool can pay out right now without pushing post-withdraw
-/// utilization to 100% (Blend's `require_utilization_below_100`). Every conversion below is
-/// the exact inverse of Blend v2's withdraw path, not a constant approximation:
+/// utilization to 100% (Blend's `require_utilization_below_100`). The cap inverts the
+/// withdrawal calculations in `blend-capital/blend-contracts-v2`.
 ///
-/// Source (blend-capital/blend-contracts-v2):
-/// - `pool/src/pool/actions.rs` `apply_withdraw`:
-///     to_burn = reserve.to_b_token_up(request.amount)
-///     user.remove_supply(e, &mut reserve, to_burn)   // b_supply -= to_burn
-///     reserve.require_utilization_below_100(e)
-/// - `pool/src/pool/reserve.rs`:
-///     to_b_token_up(amount) = ceil(amount * 1e12 / b_rate)
-///     to_asset_from_b_token(b) = floor(b * b_rate / 1e12)
-///     total_liabilities = ceil(d_supply * d_rate / 1e12)
-///     total_supply = floor(b_supply * b_rate / 1e12)
-///     utilization = ceil(liabilities * 1e7 / supply), fail if >= 1e7
+/// In `pool/src/pool/actions.rs`, `apply_withdraw` burns bTokens before checking utilization.
 ///
-/// So the largest acceptable post-burn b_supply is
-///   min_b_supply = ceil(required_supply * 1e12 / b_rate)
-///   required_supply = ceil(borrowed * 1e7 / (1e7 - 1))
-/// and the largest underlying request whose ceil burn fits below it is
-///   batas_util = to_asset_from_b_token(b_supply - min_b_supply)
-/// In the design's notation this is `simpanan - required_supply - pembulatan_bToken`, where
-/// `pembulatan_bToken` is the exact conversion loss from Blend's two rounding steps above
-/// (dependent on the reserve's b_supply/required b_supply residues, not a fixed constant).
+/// ```text
+/// to_burn = reserve.to_b_token_up(request.amount)
+/// user.remove_supply(e, &mut reserve, to_burn)   // b_supply -= to_burn
+/// reserve.require_utilization_below_100(e)
+/// ```
+///
+/// `pool/src/pool/reserve.rs` defines the conversions and utilization check.
+///
+/// ```text
+/// to_b_token_up(amount) = ceil(amount * 1e12 / b_rate)
+/// to_asset_from_b_token(b) = floor(b * b_rate / 1e12)
+/// total_liabilities = ceil(d_supply * d_rate / 1e12)
+/// total_supply = floor(b_supply * b_rate / 1e12)
+/// utilization = ceil(liabilities * 1e7 / supply), fail if >= 1e7
+/// ```
+///
+/// In `blend.rs`, `free_liquidity` inverts these calculations to find the minimum
+/// supply that must remain after the burn and the largest withdrawal that preserves it.
+///
+/// ```text
+/// required_supply = ceil(borrowed * 1e7 / (1e7 - 1))
+/// min_b_supply = ceil(required_supply * 1e12 / b_rate)
+/// max_by_utilization = to_asset_from_b_token(b_supply - min_b_supply)
+/// ```
+///
+/// Equivalently, the cap is `supplied - required_supply - b_token_rounding`.
+/// `b_token_rounding` is the exact loss from the two conversions above. It depends
+/// on the rounding remainders for the current and minimum bToken supplies.
 ///
 /// With zero borrows the utilization cap is irrelevant: only the pool's cash limits the
 /// withdrawal. All arithmetic is overflow-safe; malformed (negative or overflowing) reserve
