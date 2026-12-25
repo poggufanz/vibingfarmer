@@ -56,11 +56,11 @@ impl BlendStrategy {
         Ok(())
     }
 
-    /// Withdraws up to `amount` from Blend back to the vault. A caller `amount` of
-    /// `i128::MAX` still means "drain everything" — but the request actually sent to Blend
-    /// is always FINITE, capped at the live position value, because with `b_rate < 1e12`
-    /// (socialized bad debt) the pool's to-bToken fixed-point math overflows on a MAX
-    /// request. Returns the amount actually received (observed token delta).
+    /// Withdraws up to `amount` from Blend back to the vault, capped at the live position AND
+    /// the pool's free liquidity (cash + max withdrawal that keeps utilization < 100%). A
+    /// caller `amount` of `i128::MAX` still means "drain everything available" — the request
+    /// sent to Blend is always FINITE and, when nothing is free, zero with no pool call.
+    /// Returns the amount actually received (observed token delta).
     pub fn withdraw(e: Env, amount: i128) -> Result<i128, StrategyError> {
         if amount <= 0 {
             return Err(StrategyError::InvalidAmount);
@@ -81,7 +81,12 @@ impl BlendStrategy {
             storage::extend_instance(&e);
             return Ok(0);
         }
-        let request = amount.min(live);
+        let free = blend::free_liquidity(&e, &pool, &token)?;
+        let request = amount.min(live).min(free);
+        if request <= 0 {
+            storage::extend_instance(&e);
+            return Ok(0);
+        }
 
         let before = token_client.balance(&me);
         blend::withdraw(&e, &pool, &token, request);

@@ -24,6 +24,9 @@ impl MockBlendPool {
         e.storage().instance().set(&MOCK_TOKEN, &token);
         e.storage().instance().set(&MOCK_INDEX, &reserve_index);
         e.storage().instance().set(&MOCK_BRATE, &SCALAR_12);
+        e.storage().instance().set(&MOCK_BSUPPLY, &0i128);
+        e.storage().instance().set(&MOCK_DSUPPLY, &0i128);
+        e.storage().instance().set(&MOCK_DRATE, &SCALAR_12);
     }
 
     pub fn submit_with_allowance(
@@ -45,6 +48,8 @@ impl MockBlendPool {
                 e.storage()
                     .persistent()
                     .set(&MockKey::BTokens(from.clone()), &b);
+                let b_supply = mock_bsupply(e) + minted;
+                e.storage().instance().set(&MOCK_BSUPPLY, &b_supply);
                 e.storage().instance().set(&MOCK_SUPPLIER, &from);
             } else if req.request_type == WITHDRAW {
                 if rate <= 0 {
@@ -62,12 +67,48 @@ impl MockBlendPool {
                 let held = mock_btokens(e, &from);
                 let burn = if want_b > held { held } else { want_b };
                 let out = burn * rate / SCALAR_12;
+                // Real Blend checks cash BEFORE moving tokens: a withdrawal cannot pay out
+                // more than the pool actually holds.
+                let cash = TokenClient::new(e, &token).balance(&pool);
+                if out > cash {
+                    panic!("mock pool: insufficient cash");
+                }
+                // Real Blend's `require_utilization_below_100`: AFTER the bTokens are burned,
+                // utilization = ceil(pinjaman * 1e7 / simpanan) must be < 1e7. Recompute the
+                // post-burn supply exactly like the reference model in the design.
+                let b_supply_before = mock_bsupply(e);
+                let b_supply_after = if burn > b_supply_before {
+                    0
+                } else {
+                    b_supply_before - burn
+                };
+                let d_supply = mock_dsupply(e);
+                let d_rate = mock_drate(e);
+                let pinjaman = if d_supply <= 0 || d_rate <= 0 {
+                    0
+                } else {
+                    (d_supply * d_rate + SCALAR_12 - 1) / SCALAR_12
+                };
+                if pinjaman > 0 {
+                    let simpanan_after = b_supply_after * rate / SCALAR_12;
+                    if simpanan_after <= 0 {
+                        panic!("mock pool: utilization would reach 100%");
+                    }
+                    let utilization =
+                        (pinjaman * 10_000_000 + simpanan_after - 1) / simpanan_after;
+                    if utilization >= 10_000_000 {
+                        panic!("mock pool: utilization would reach 100%");
+                    }
+                }
                 if out > 0 {
                     TokenClient::new(e, &token).transfer(&pool, &to, &out);
                 }
                 e.storage()
                     .persistent()
                     .set(&MockKey::BTokens(from.clone()), &(held - burn));
+                e.storage()
+                    .instance()
+                    .set(&MOCK_BSUPPLY, &b_supply_after);
             }
         }
         Positions {
@@ -112,16 +153,37 @@ impl MockBlendPool {
                 enabled: true,
             },
             data: ReserveData {
-                d_rate: SCALAR_12,
+                d_rate: mock_drate(e),
                 b_rate: rate,
                 ir_mod: 0,
-                b_supply: 0,
-                d_supply: 0,
+                b_supply: mock_bsupply(e),
+                d_supply: mock_dsupply(e),
                 backstop_credit: 0,
                 last_time: 0,
             },
             scalar: 10_000_000,
         }
+    }
+
+    /// Test-only: configure outstanding borrows (`d_supply` / `d_rate`) for the utilization
+    /// model. Cash must be moved separately with `take_cash` to keep the token balance in sync.
+    pub fn set_borrow(e: &Env, d_supply: i128, d_rate: i128) {
+        e.storage().instance().set(&MOCK_DSUPPLY, &d_supply);
+        e.storage().instance().set(&MOCK_DRATE, &d_rate);
+    }
+
+    /// Test-only: reduce the pool's USDC cash (simulates a borrower taking liquidity out).
+    pub fn take_cash(e: &Env, amount: i128) {
+        let token: Address = e.storage().instance().get(&MOCK_TOKEN).unwrap();
+        let pool = e.current_contract_address();
+        StellarAssetClient::new(e, &token).burn(&pool, &amount);
+    }
+
+    /// Test-only: restore the pool's USDC cash (simulates repayment / fresh supply).
+    pub fn return_cash(e: &Env, amount: i128) {
+        let token: Address = e.storage().instance().get(&MOCK_TOKEN).unwrap();
+        let pool = e.current_contract_address();
+        StellarAssetClient::new(e, &token).mint(&pool, &amount);
     }
 
     /// Test-only: force the reserve's b_rate (hostile/edge reserve data).
@@ -188,6 +250,9 @@ const MOCK_TOKEN: soroban_sdk::Symbol = soroban_sdk::symbol_short!("MTOKEN");
 const MOCK_SUPPLIER: soroban_sdk::Symbol = soroban_sdk::symbol_short!("MSUPPL");
 const MOCK_INDEX: soroban_sdk::Symbol = soroban_sdk::symbol_short!("MINDEX");
 const MOCK_BRATE: soroban_sdk::Symbol = soroban_sdk::symbol_short!("MBRATE");
+const MOCK_BSUPPLY: soroban_sdk::Symbol = soroban_sdk::symbol_short!("MBSUPPLY");
+const MOCK_DSUPPLY: soroban_sdk::Symbol = soroban_sdk::symbol_short!("MDSUPPLY");
+const MOCK_DRATE: soroban_sdk::Symbol = soroban_sdk::symbol_short!("MDRATE");
 const MOCK_EMIT_ON: soroban_sdk::Symbol = soroban_sdk::symbol_short!("EMITON");
 const MOCK_EMIT_BLND: soroban_sdk::Symbol = soroban_sdk::symbol_short!("EMITBL");
 const MOCK_EMIT_AMOUNT: soroban_sdk::Symbol = soroban_sdk::symbol_short!("EMITAMT");
@@ -202,6 +267,21 @@ fn mock_btokens(e: &Env, who: &Address) -> i128 {
         .persistent()
         .get(&MockKey::BTokens(who.clone()))
         .unwrap_or(0)
+}
+
+fn mock_bsupply(e: &Env) -> i128 {
+    e.storage().instance().get(&MOCK_BSUPPLY).unwrap_or(0)
+}
+
+fn mock_dsupply(e: &Env) -> i128 {
+    e.storage().instance().get(&MOCK_DSUPPLY).unwrap_or(0)
+}
+
+fn mock_drate(e: &Env) -> i128 {
+    e.storage()
+        .instance()
+        .get(&MOCK_DRATE)
+        .unwrap_or(SCALAR_12)
 }
 
 // Minimal in-test stand-in for a Soroswap router. Uses a fixed BLND -> token rate by default;
@@ -838,6 +918,262 @@ fn malformed_reserve_data_fails_closed() {
     pool.set_b_rate(&i128::MAX);
     assert_eq!(
         ctx.strategy.try_balance(),
+        Err(Ok(StrategyError::InvalidReserveData))
+    );
+}
+
+// ===== Lifeboat partial withdraw: free-liquidity cap =====
+
+#[test]
+fn mock_pool_rejects_withdraw_that_reaches_100_percent_utilization() {
+    let e = Env::default();
+    let ctx = setup(&e);
+    ctx.strategy.deposit(&(100 * U7));
+    let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+    let me = ctx.strategy.address.clone();
+    // 100 borrowed against 100 supplied: ANY positive withdrawal would push post-burn
+    // utilization to >= 100%, exactly like Blend's `require_utilization_below_100`.
+    pool.set_borrow(&(100 * U7), &SCALAR_12);
+
+    let reqs = Vec::from_array(
+        &e,
+        [Request {
+            request_type: WITHDRAW,
+            address: ctx.token.clone(),
+            amount: U7,
+        }],
+    );
+    assert!(pool
+        .try_submit_with_allowance(&me, &me, &me, &reqs)
+        .is_err());
+}
+
+#[test]
+fn mock_pool_rejects_withdraw_when_cash_insufficient() {
+    let e = Env::default();
+    let ctx = setup(&e);
+    ctx.strategy.deposit(&(100 * U7));
+    let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+    pool.take_cash(&(100 * U7)); // pool has zero USDC cash left
+    let me = ctx.strategy.address.clone();
+    let reqs = Vec::from_array(
+        &e,
+        [Request {
+            request_type: WITHDRAW,
+            address: ctx.token.clone(),
+            amount: U7,
+        }],
+    );
+    assert!(pool
+        .try_submit_with_allowance(&me, &me, &me, &reqs)
+        .is_err());
+}
+
+#[test]
+fn withdraw_partial_when_free_liquidity_below_position() {
+    let e = Env::default();
+    let ctx = setup(&e);
+    ctx.strategy.deposit(&(100 * U7));
+    let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+
+    // 95 borrowed, 5 cash left. Source: blend-capital/blend-contracts-v2
+    // pool/src/pool/actions.rs apply_withdraw + pool/src/pool/reserve.rs conversions/utilization:
+    // to_b_token_up(a)=ceil(a*1e12/b_rate), to_asset_from_b_token(b)=floor(b*b_rate/1e12).
+    // borrowed = ceil(95e7 * 1e12 / 1e12) = 95e7;
+    // required_supply = ceil(95e7 * 1e7 / 9999999) = 95_000_096;
+    // min_b_supply = ceil(95_000_096 * 1e12 / 1e12) = 95_000_096;
+    // batas_util = to_asset_from_b_token(100e7 - 95_000_096) = 49_999_904;
+    // cash = 50_000_000 -> free = 49_999_904.
+    pool.set_borrow(&(95 * U7), &SCALAR_12);
+    pool.take_cash(&(95 * U7));
+
+    let got = ctx.strategy.withdraw(&i128::MAX);
+    assert_eq!(got, 49_999_904);
+    // The mock pool accepted it: post-burn utilization stayed < 100%.
+    assert_eq!(ctx.strategy.balance(), 100 * U7 - got);
+    assert_eq!(
+        TokenClient::new(&e, &ctx.token).balance(&ctx.vault),
+        900 * U7 + got
+    );
+    assert_eq!(
+        TokenClient::new(&e, &ctx.token).balance(&ctx.pool),
+        5 * U7 - got
+    );
+}
+
+#[test]
+fn withdraw_zero_when_free_liquidity_zero() {
+    // Case 1: outstanding borrows leave zero headroom below 100% utilization.
+    let e = Env::default();
+    let ctx = setup(&e);
+    ctx.strategy.deposit(&(100 * U7));
+    let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+    pool.set_borrow(&(100 * U7), &SCALAR_12);
+    pool.take_cash(&(100 * U7));
+    assert_eq!(ctx.strategy.withdraw(&(10 * U7)), 0);
+    assert_eq!(ctx.strategy.balance(), 100 * U7);
+    assert_eq!(
+        TokenClient::new(&e, &ctx.token).balance(&ctx.vault),
+        900 * U7
+    );
+
+    // Case 2: zero borrows -> only pool cash / position matter; empty cash gives 0.
+    let e2 = Env::default();
+    let ctx2 = setup(&e2);
+    ctx2.strategy.deposit(&(100 * U7));
+    MockBlendPoolClient::new(&e2, &ctx2.pool).take_cash(&(100 * U7));
+    assert_eq!(ctx2.strategy.withdraw(&(10 * U7)), 0);
+    assert_eq!(ctx2.strategy.balance(), 100 * U7);
+}
+
+#[test]
+fn withdraw_free_liquidity_boundaries_with_rates_around_par() {
+    // Formula source: blend-capital/blend-contracts-v2 pool/src/pool/actions.rs apply_withdraw
+    // (to_b_token_up burn, then require_utilization_below_100) and pool/src/pool/reserve.rs
+    // (to_b_token_up=ceil(amount*1e12/b_rate), to_asset_from_b_token=floor(b*b_rate/1e12),
+    // utilization=ceil(liabilities*1e7/supply) fail at >=1e7). `pembulatan bToken` is the exact
+    // difference between structural cap and these two conversion roundings, not a constant.
+    // At par: b_rate = 1e12; borrow 95e7 -> required 95_000_096;
+    // min_b_supply = 95_000_096; batas_util = floor((100e7 - 95_000_096) * 1) = 49_999_904.
+    // cash 5e7 > batas.
+    for offset in [-1i128, 0, 1] {
+        let e = Env::default();
+        let ctx = setup(&e);
+        ctx.strategy.deposit(&(100 * U7));
+        let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+        pool.set_borrow(&(95 * U7), &SCALAR_12);
+        pool.take_cash(&(95 * U7));
+        let batas = 49_999_904;
+        let request = batas + offset;
+        if offset == 1 {
+            // Prove the boundary is tight against Blend's require_utilization_below_100:
+            // batas + 1 burns one bToken too many -> post-burn utilization == 1e7 -> reject.
+            let me = ctx.strategy.address.clone();
+            let reqs = Vec::from_array(
+                &e,
+                [Request {
+                    request_type: WITHDRAW,
+                    address: ctx.token.clone(),
+                    amount: request,
+                }],
+            );
+            assert!(pool
+                .try_submit_with_allowance(&me, &me, &me, &reqs)
+                .is_err());
+        }
+        let expected_got = if offset > 0 { batas } else { request };
+        assert_eq!(ctx.strategy.withdraw(&request), expected_got);
+    }
+
+    // Below par: b_rate = 0.9e12 after a 10 USDC haircut.
+    // b_tokens = 100e7, supply = 90e7, borrow = 85e7 ->
+    // required_supply = ceil(85e7 * 1e7 / 9999999) = 850_000_086;
+    // min_b_supply = ceil(850_000_086 * 1e12 / 0.9e12) = 944_444_540;
+    // batas_util = to_asset_from_b_token(100e7 - 944_444_540) = 49_999_914; cash 15e7.
+    for offset in [-1i128, 0, 1] {
+        let e = Env::default();
+        let ctx = setup(&e);
+        ctx.strategy.deposit(&(100 * U7));
+        let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+        pool.haircut_position(&(10 * U7));
+        pool.set_borrow(&(85 * U7), &SCALAR_12);
+        pool.take_cash(&(85 * U7));
+        let batas = 49_999_914;
+        let request = batas + offset;
+        if offset == 1 {
+            let me = ctx.strategy.address.clone();
+            let reqs = Vec::from_array(
+                &e,
+                [Request {
+                    request_type: WITHDRAW,
+                    address: ctx.token.clone(),
+                    amount: request,
+                }],
+            );
+            assert!(pool
+                .try_submit_with_allowance(&me, &me, &me, &reqs)
+                .is_err());
+        }
+        let expected_got = if offset > 0 { batas } else { request };
+        assert_eq!(ctx.strategy.withdraw(&request), expected_got);
+    }
+
+    // Above par: b_rate = 1.1e12 after 10 USDC yield.
+    // b_tokens = 100e7, supply = 110e7, borrow = 100e7 ->
+    // required_supply = ceil(100e7 * 1e7 / 9999999) = 1_000_000_101;
+    // min_b_supply = ceil(1_000_000_101 * 1e12 / 1.1e12) = 909_091_001;
+    // batas_util = to_asset_from_b_token(100e7 - 909_091_001) = 99_999_898; cash 10e7.
+    for offset in [-1i128, 0, 1] {
+        let e = Env::default();
+        let ctx = setup(&e);
+        ctx.strategy.deposit(&(100 * U7));
+        let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+        pool.credit_yield(&(10 * U7));
+        pool.set_borrow(&(100 * U7), &SCALAR_12);
+        pool.take_cash(&(100 * U7));
+        let batas = 99_999_898;
+        let request = batas + offset;
+        if offset == 1 {
+            let me = ctx.strategy.address.clone();
+            let reqs = Vec::from_array(
+                &e,
+                [Request {
+                    request_type: WITHDRAW,
+                    address: ctx.token.clone(),
+                    amount: request,
+                }],
+            );
+            assert!(pool
+                .try_submit_with_allowance(&me, &me, &me, &reqs)
+                .is_err());
+        }
+        let expected_got = if offset > 0 { batas } else { request };
+        assert_eq!(ctx.strategy.withdraw(&request), expected_got);
+    }
+}
+
+#[test]
+fn withdraw_after_pool_cash_recovers_pulls_remaining() {
+    let e = Env::default();
+    let ctx = setup(&e);
+    ctx.strategy.deposit(&(100 * U7));
+    let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+    pool.set_borrow(&(95 * U7), &SCALAR_12);
+    pool.take_cash(&(95 * U7));
+
+    let first = ctx.strategy.withdraw(&i128::MAX);
+    assert_eq!(first, 49_999_904);
+    let remaining = 100 * U7 - first;
+    assert_eq!(ctx.strategy.balance(), remaining);
+
+    // Borrower repays and pool cash recovers: the next drain pulls the rest.
+    pool.set_borrow(&0, &SCALAR_12);
+    pool.return_cash(&(95 * U7));
+    let second = ctx.strategy.withdraw(&i128::MAX);
+    assert_eq!(second, remaining);
+    assert_eq!(ctx.strategy.balance(), 0);
+    assert_eq!(
+        TokenClient::new(&e, &ctx.token).balance(&ctx.vault),
+        1000 * U7
+    );
+}
+
+#[test]
+fn withdraw_malformed_reserve_data_fails_closed() {
+    let e = Env::default();
+    let ctx = setup(&e);
+    ctx.strategy.deposit(&(100 * U7));
+    let pool = MockBlendPoolClient::new(&e, &ctx.pool);
+
+    pool.set_borrow(&(-1), &SCALAR_12);
+    assert_eq!(
+        ctx.strategy.try_withdraw(&U7),
+        Err(Ok(StrategyError::InvalidReserveData))
+    );
+
+    pool.set_borrow(&i128::MAX, &i128::MAX);
+    assert_eq!(
+        ctx.strategy.try_withdraw(&U7),
         Err(Ok(StrategyError::InvalidReserveData))
     );
 }

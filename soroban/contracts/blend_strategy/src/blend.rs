@@ -28,6 +28,8 @@ pub struct Positions {
 
 /// Blend v2 fixed-point scale for `b_rate`/`d_rate` (the pool's SCALAR_12).
 pub const SCALAR_12: i128 = 1_000_000_000_000;
+/// Blend v2 utilization scale (1e7 == 100%).
+pub const SCALAR_7: i128 = 10_000_000;
 
 /// Exact mirror of Blend v2 `ReserveConfig` (pool/src/storage.rs) — field list must match
 /// for the map-keyed contracttype decode to succeed.
@@ -152,6 +154,86 @@ pub fn supply(e: &Env, pool: &Address, token: &Address, amount: i128) {
         },
     ];
     BlendPoolClient::new(e, pool).submit_with_allowance(&me, &me, &me, &reqs);
+}
+
+/// Underlying liquidity the pool can pay out right now without pushing post-withdraw
+/// utilization to 100% (Blend's `require_utilization_below_100`). Every conversion below is
+/// the exact inverse of Blend v2's withdraw path, not a constant approximation:
+///
+/// Source (blend-capital/blend-contracts-v2):
+/// - `pool/src/pool/actions.rs` `apply_withdraw`:
+///     to_burn = reserve.to_b_token_up(request.amount)
+///     user.remove_supply(e, &mut reserve, to_burn)   // b_supply -= to_burn
+///     reserve.require_utilization_below_100(e)
+/// - `pool/src/pool/reserve.rs`:
+///     to_b_token_up(amount) = ceil(amount * 1e12 / b_rate)
+///     to_asset_from_b_token(b) = floor(b * b_rate / 1e12)
+///     total_liabilities = ceil(d_supply * d_rate / 1e12)
+///     total_supply = floor(b_supply * b_rate / 1e12)
+///     utilization = ceil(liabilities * 1e7 / supply), fail if >= 1e7
+///
+/// So the largest acceptable post-burn b_supply is
+///   min_b_supply = ceil(required_supply * 1e12 / b_rate)
+///   required_supply = ceil(borrowed * 1e7 / (1e7 - 1))
+/// and the largest underlying request whose ceil burn fits below it is
+///   batas_util = to_asset_from_b_token(b_supply - min_b_supply)
+/// In the design's notation this is `simpanan - required_supply - pembulatan_bToken`, where
+/// `pembulatan_bToken` is the exact conversion loss from Blend's two rounding steps above
+/// (dependent on the reserve's b_supply/required b_supply residues, not a fixed constant).
+///
+/// With zero borrows the utilization cap is irrelevant: only the pool's cash limits the
+/// withdrawal. All arithmetic is overflow-safe; malformed (negative or overflowing) reserve
+/// data fails closed with `InvalidReserveData`, never a trap or a guess.
+pub fn free_liquidity(e: &Env, pool: &Address, token: &Address) -> Result<i128, StrategyError> {
+    let reserve = BlendPoolClient::new(e, pool).get_reserve(token);
+    let data = reserve.data;
+    if data.b_rate < 0 || data.d_rate < 0 || data.b_supply < 0 || data.d_supply < 0 {
+        return Err(StrategyError::InvalidReserveData);
+    }
+    let pool_cash = TokenClient::new(e, token).balance(pool);
+    let borrowed = i128_fixed_point::checked_mul_div_ceil(
+        e,
+        &data.d_supply,
+        &data.d_rate,
+        &SCALAR_12,
+    )
+    .ok_or(StrategyError::InvalidReserveData)?;
+    if borrowed <= 0 {
+        return Ok(pool_cash.max(0));
+    }
+    // Positive borrows with a zero b_rate have zero supply valuation: no safe withdrawal.
+    if data.b_rate == 0 {
+        return Ok(0);
+    }
+    let supplied = i128_fixed_point::checked_mul_div_floor(
+        e,
+        &data.b_supply,
+        &data.b_rate,
+        &SCALAR_12,
+    )
+    .ok_or(StrategyError::InvalidReserveData)?;
+    let required_supplied = i128_fixed_point::checked_mul_div_ceil(
+        e,
+        &borrowed,
+        &SCALAR_7,
+        &(SCALAR_7 - 1),
+    )
+    .ok_or(StrategyError::InvalidReserveData)?;
+    if supplied <= required_supplied {
+        return Ok(0);
+    }
+    let min_b_supply = i128_fixed_point::checked_mul_div_ceil(
+        e,
+        &required_supplied,
+        &SCALAR_12,
+        &data.b_rate,
+    )
+    .ok_or(StrategyError::InvalidReserveData)?;
+    let burnable_b = data.b_supply.saturating_sub(min_b_supply);
+    let utilization_cap =
+        i128_fixed_point::checked_mul_div_floor(e, &burnable_b, &data.b_rate, &SCALAR_12)
+            .ok_or(StrategyError::InvalidReserveData)?;
+    Ok(pool_cash.min(utilization_cap).max(0))
 }
 
 /// Strategy withdraws `amount` of `token` from the Blend `pool` back to itself.
