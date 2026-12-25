@@ -29,6 +29,82 @@ const TX_TIMEOUT_S = 30;
 // 2026-07-03-vf-autofarm-design.md §3). The 1e7 config-fraction scale + bps denominator
 // `estimateSupplyAprBps` also needs now live in ./apr.js with that function (T2 Fix 3 dedup).
 const SCALAR_12 = 1_000_000_000_000n;
+// Blend v2 utilization scale (1e7 == 100%), same as blend_strategy/src/blend.rs SCALAR_7.
+const SCALAR_7 = 10_000_000n;
+
+function ceilDivBigInt(a, b) {
+  return (a + b - 1n) / b;
+}
+
+/**
+ * Pure mirror of blend_strategy's free-liquidity rule (keep the two in lockstep) and of
+ * Blend v2's withdraw math (blend-capital/blend-contracts-v2):
+ * - pool/src/pool/actions.rs `apply_withdraw`: to_burn = to_b_token_up(amount),
+ *   supply -= to_burn, require_utilization_below_100()
+ * - pool/src/pool/reserve.rs: to_b_token_up(a) = ceil(a*1e12/b_rate),
+ *   to_asset_from_b_token(b) = floor(b*b_rate/1e12),
+ *   total_liabilities = ceil(d_supply*d_rate/1e12),
+ *   supply = floor(b_supply*b_rate/1e12),
+ *   utilization = ceil(liabilities*1e7/supply), fail if >= 1e7
+ *
+ * Exact inverse:
+ *   borrowed = ceil(d_supply * d_rate / 1e12)
+ *   required = ceil(borrowed * 1e7 / (1e7 - 1))
+ *   min_b_supply = ceil(required * 1e12 / b_rate)
+ *   batas_util = floor((b_supply - min_b_supply) * b_rate / 1e12)
+ *   free = borrowed == 0 ? poolCash : min(poolCash, batas_util)
+ *
+ * This is `simpanan - required - pembulatan_bToken` where the bToken rounding loss is the
+ * exact difference produced by those two Blend conversions (not a fixed rate-based constant).
+ * Returns `null` for malformed (negative / overflowing-parse) pool data so the caller treats
+ * it as a failed read and takes no action this ledger. Token amounts stay BigInt.
+ * @returns {{position: bigint, free: bigint, withdrawable: bigint} | null}
+ */
+export function computeStrategyLiquidity(reserve, bTokens, poolCash) {
+  try {
+    if (!reserve || !reserve.data) return null;
+    const data = reserve.data;
+    const bRate = BigInt(data.b_rate);
+    const dRate = BigInt(data.d_rate);
+    const bSupply = BigInt(data.b_supply);
+    const dSupply = BigInt(data.d_supply);
+    const bTok = BigInt(bTokens ?? 0);
+    const cash = BigInt(poolCash ?? 0);
+    if (
+      bRate < 0n ||
+      dRate < 0n ||
+      bSupply < 0n ||
+      dSupply < 0n ||
+      bTok < 0n ||
+      cash < 0n
+    ) {
+      return null;
+    }
+    const position = (bTok * bRate) / SCALAR_12;
+    const borrowed = dSupply <= 0n || dRate <= 0n ? 0n : ceilDivBigInt(dSupply * dRate, SCALAR_12);
+    let free;
+    if (borrowed <= 0n) {
+      free = cash;
+    } else if (bRate === 0n) {
+      free = 0n;
+    } else {
+      const supplied = (bSupply * bRate) / SCALAR_12;
+      const required = ceilDivBigInt(borrowed * SCALAR_7, SCALAR_7 - 1n);
+      if (supplied <= required) {
+        free = 0n;
+      } else {
+        const minBSupply = ceilDivBigInt(required * SCALAR_12, bRate);
+        const burnable = bSupply - minBSupply;
+        const cap = burnable <= 0n ? 0n : (burnable * bRate) / SCALAR_12;
+        free = cash < cap ? cash : cap;
+      }
+    }
+    const withdrawable = position < free ? position : free;
+    return { position, free, withdrawable };
+  } catch {
+    return null;
+  }
+}
 
 // ----- SDK plumbing -----
 
@@ -210,6 +286,67 @@ async function readPendingInterest(server, env, simSource, poolAddress, strategy
   return computePendingInterest(positions, reserveIndex, BigInt(reserve.data.b_rate), principal);
 }
 
+/** Read every registered strategy's live position and currently-withdrawable amount from the
+ * Blend pool(s), using `computeStrategyLiquidity`'s exact partial-liquidity formula. Throws on
+ * any malformed/failed read so `readLifeboatChainState`'s bestEffort turns it into explicit
+ * nulls and the radar takes no action that ledger. */
+async function readStrategyLiquidity(server, env, simSource) {
+  // Registered strategies come from the existing vault public view `strategies()`
+  // (soroban/contracts/autofarm_vault/src/lib.rs `pub fn strategies`, delegating to
+  // vault.rs `strategies`, returning the registered strategy Address list). Each strategy's
+  // pool comes from the existing STRATEGY_1/POOL_1 (and STRATEGY_2/POOL_2) env pairs already
+  // used by readState above and declared in wrangler.jsonc. BlendStrategy exposes no public
+  // pool getter, so an unconfigured registered strategy fails closed instead of guessing
+  // POOL_1 (no implicit fallback pool mapping).
+  const rawStrategies = await simCall(server, env, simSource, env.VAULT_ADDRESS, 'strategies', []);
+  const strategies = Array.isArray(rawStrategies) ? rawStrategies.map((s) => String(s)) : [];
+  if (strategies.length === 0) {
+    return { remaining: 0n, freeLiquidity: 0n, withdrawable: 0n };
+  }
+  const configuredPairs = [
+    { strategy: env.STRATEGY_1 ? String(env.STRATEGY_1) : null, pool: env.POOL_1 },
+    { strategy: env.STRATEGY_2 ? String(env.STRATEGY_2) : null, pool: env.POOL_2 },
+  ].filter((p) => p.strategy && p.pool);
+  const reserveIndexByPool = new Map();
+  const cashByPool = new Map();
+  let remaining = 0n;
+  let freeLiquidity = 0n;
+  let withdrawable = 0n;
+  for (const strategy of strategies) {
+    const pair = configuredPairs.find((p) => p.strategy === strategy);
+    if (!pair) {
+      throw new Error(
+        `lifeboat: registered strategy ${strategy} has no configured STRATEGY_i/POOL_i env pair`,
+      );
+    }
+    const pool = pair.pool;
+    let reserveIndex = reserveIndexByPool.get(pool);
+    if (reserveIndex === undefined) {
+      reserveIndex = await deriveReserveIndex(server, env, simSource, pool, env.USDC);
+      reserveIndexByPool.set(pool, reserveIndex);
+    }
+    const positions = await simCall(server, env, simSource, pool, 'get_positions', [
+      addrScVal(strategy),
+    ]);
+    const reserve = await simCall(server, env, simSource, pool, 'get_reserve', [
+      addrScVal(env.USDC),
+    ]);
+    let cash = cashByPool.get(pool);
+    if (cash === undefined) {
+      const val = await simCall(server, env, simSource, env.USDC, 'balance', [addrScVal(pool)]);
+      cash = BigInt(val ?? 0);
+      cashByPool.set(pool, cash);
+    }
+    const bTokens = BigInt(positions?.supply?.[reserveIndex] ?? 0);
+    const liq = computeStrategyLiquidity(reserve, bTokens, cash);
+    if (liq === null) throw new Error(`lifeboat: malformed reserve data for ${strategy}`);
+    remaining += liq.position;
+    freeLiquidity += liq.free;
+    withdrawable += liq.withdrawable;
+  }
+  return { remaining, freeLiquidity, withdrawable };
+}
+
 async function readLastRebalanceTs(server, env) {
   const raw = await readInstanceStorageEntry(server, env.VAULT_ADDRESS, 'LastRebalance');
   return raw == null ? 0 : Number(raw);
@@ -311,6 +448,7 @@ export async function readState(env) {
  * logs and skips rather than acting on a guess.
  * @param {object} env same env object `readState` takes (+ optional POOL_ORACLE)
  * @returns {Promise<{utilizationBps: number|null, availableLiquidity: bigint|null,
+ *   remaining: bigint|null, freeLiquidity: bigint|null, withdrawable: bigint|null,
  *   poolPrice: number|null, derisked: boolean, mandateExpiry: number, nowTs: number,
  *   pendingUpgrade: {wasmHashHex: string, eta: number}|null}>}
  */
@@ -333,6 +471,14 @@ export async function readLifeboatChainState(env) {
       const val = await simCall(server, env, simSource, env.USDC, 'balance', [addrScVal(env.POOL_1)]);
       return BigInt(val ?? 0);
     },
+    null,
+  );
+
+  // Strategy positions + free liquidity for the derisk retry path. Explicit null on any read
+  // failure (bestEffort) tells the radar/decision to take no action this ledger.
+  const strategyLiquidity = await bestEffort(
+    'lifeboat:strategyLiquidity',
+    () => readStrategyLiquidity(server, env, simSource),
     null,
   );
 
@@ -375,6 +521,9 @@ export async function readLifeboatChainState(env) {
   return {
     utilizationBps: utilization,
     availableLiquidity,
+    remaining: strategyLiquidity ? strategyLiquidity.remaining : null,
+    freeLiquidity: strategyLiquidity ? strategyLiquidity.freeLiquidity : null,
+    withdrawable: strategyLiquidity ? strategyLiquidity.withdrawable : null,
     poolPrice,
     derisked: Boolean(ls.derisked),
     mandateExpiry: Number(ls.mandate_expiry),

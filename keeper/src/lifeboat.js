@@ -5,6 +5,10 @@ import { POOL_UTILIZATION_LIMIT_BPS } from './poolLimits.js';
 
 export const REASON = { UTIL_SPIKE: 1, LIQ_DROP: 2, ORACLE_DIVERGENCE: 3 };
 
+// Minimum amount (1 USDC at 7 decimals) worth a retry transaction once the vault is already
+// derisked; smaller leftover dust must not burn fees every ledger.
+export const MIN_RETRY_AMOUNT = 10_000_000n;
+
 export function defaultConfig(env = {}) {
   const num = (key, fallback) => {
     const parsed = Number(env[key]);
@@ -50,12 +54,51 @@ function engageReason(state, config) {
 
 export function decideLifeboat(state, config) {
   const mandateOk = state.mandateExpiry > 0 && state.nowTs < state.mandateExpiry;
+  // Explicit null from the chain reader means the strategy/free-liquidity read failed this
+  // ledger: fail closed and take no action at all rather than guess (undefined is accepted
+  // only for callers/tests using the pre-lifeboat-retry state shape).
+  if (state.remaining === null || state.freeLiquidity === null || state.withdrawable === null) {
+    return null;
+  }
   if (!state.derisked) {
     const reason = engageReason(state, config);
     if (reason === null) return null;
     // Fail-closed: danger without a live mandate cannot act — surface it loudly instead.
     return mandateOk ? { type: 'derisk', reason } : { type: 'alarm', reason };
   }
+
+  const liquidityKnown = state.remaining !== undefined && state.freeLiquidity !== undefined;
+  if (liquidityKnown) {
+    const remaining = BigInt(state.remaining);
+    const free = BigInt(state.freeLiquidity);
+    if (remaining > 0n) {
+      const withdrawable =
+        state.withdrawable !== undefined
+          ? BigInt(state.withdrawable)
+          : remaining < free
+            ? remaining
+            : free;
+      // Retry only while funds remain, free pool liquidity exists, the mandate is live, the
+      // radar's no-progress backoff is not active, and the pull is worth >= 1 USDC.
+      const knownReasons = Object.values(REASON);
+      if (
+        mandateOk &&
+        free > 0n &&
+        withdrawable >= MIN_RETRY_AMOUNT &&
+        state.retryReady !== false &&
+        knownReasons.includes(state.retryReason)
+      ) {
+        // Reuse the existing reason from the initial derisk (radar memo) — never invent an
+        // undocumented retry reason code. If the radar restarted while derisked there is no
+        // on-chain reason getter, so this fails closed (no retry) until owner defines one.
+        return { type: 'derisk', reason: state.retryReason };
+      }
+      // Still leftovers: never resume (which would let compound re-supply into the pool)
+      // until the vault's strategies are actually emptied.
+      return null;
+    }
+  }
+
   if (mandateOk && state.normalStreak >= config.allClearLedgers) return { type: 'resume' };
   return null;
 }
