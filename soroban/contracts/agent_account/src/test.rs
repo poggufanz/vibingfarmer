@@ -605,7 +605,7 @@ fn very_long_scope_saturates_without_overflow_and_deposits() {
     let expected_windows = i128::from(u64::MAX - now) + 1;
     let s = deposit_scope(&env, &owner, &vault, &token, cap, 1, u64::MAX);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
     assert_eq!(token_client.allowance(&agent, &vault), cap * expected_windows);
 
