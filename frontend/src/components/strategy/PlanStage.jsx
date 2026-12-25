@@ -22,6 +22,7 @@ import {
   expandAgentSlots,
   normalizeStrategyPlan,
 } from '../../strategy/planModel.js'
+import { eligibilityRejectionMessage } from '../../strategy/eligibilityReview.js'
 import {
   validateAmountInput,
   validateExecutionAllocations,
@@ -464,6 +465,15 @@ export function PlanStage({
         if (index !== -1) setGenerationPhase(index)
       }
       const result = await generate({ amountUnits, risk: submittedRisk, baseEligible }, reportPhase)
+      // All destinations rejected is not an amount mismatch: the normalized plan would have
+      // zero agents, so surface the eligibility gate's actual reasons instead of the mismatch
+      // message reserved for a non-zero plan whose total differs from what the user typed.
+      const candidates = Array.isArray(result?.review?.candidates) ? result.review.candidates : []
+      if (candidates.length > 0 && candidates.every((candidate) => candidate?.eligible === false)) {
+        setGenerationError(eligibilityRejectionMessage(candidates))
+        setPhase('error')
+        return
+      }
       const nextPlan = normalizeStrategyPlan({
         runId,
         risk: submittedRisk,

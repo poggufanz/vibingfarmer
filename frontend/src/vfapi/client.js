@@ -5,7 +5,15 @@
 
 import { evaluate } from '../strategy/eligibilityGate.js'
 import { resolve as resolveVaultFacts } from '../strategy/vaultFacts.js'
+import { isBaseVault, BASE_REJECTED_REASON } from '../strategy/basketFilter.js'
+import {
+  evaluateTestnetPool,
+  isTestnetNetwork,
+  testnetPoolVerdict,
+  TESTNET_POOL_PROTOCOL,
+} from '../strategy/testnetPoolGate.js'
 import { submitViaRelay } from '../stellar/relay.js'
+import { STELLAR_NETWORK } from '../stellar/config.js'
 
 /**
  * App-layer, fail-closed F8 gate.
@@ -14,11 +22,49 @@ import { submitViaRelay } from '../stellar/relay.js'
  * to `vault` for callers that pass the slug there). Unknown slug/address = no facts = reject —
  * fail-closed, never a silent default.
  *
- * @param {{ vault: string, protocol?: string, amount: bigint, facts?: object, nowMs?: number }} params
+ * @param {{ vault: string, protocol?: string, amount: bigint, facts?: object, nowMs?: number, network?: string, testnetPoolRead?: object }} params
  * @returns {Promise<{ allow: boolean, verdict: object|null, reasons: string[] }>}
  */
-export async function eligibility({ vault, protocol, amount, facts, nowMs }) {
+export async function eligibility({
+  vault,
+  protocol,
+  amount,
+  facts,
+  nowMs,
+  network,
+  testnetPoolRead,
+}) {
   const slug = protocol || vault
+  const effectiveNetwork = network ?? STELLAR_NETWORK
+  if (isBaseVault({ protocol: slug, factSlug: slug, address: vault })) {
+    const verdict = {
+      protocol: slug,
+      eligible: false,
+      code: 'BASE_UNSUPPORTED',
+      message: BASE_REJECTED_REASON,
+      reasons: [BASE_REJECTED_REASON],
+      isFixture: false,
+    }
+    return { allow: false, verdict, reasons: verdict.reasons }
+  }
+  if (isTestnetNetwork(effectiveNetwork)) {
+    if (slug !== TESTNET_POOL_PROTOCOL) {
+      return {
+        allow: false,
+        verdict: null,
+        reasons: [`facts unavailable: no eligibility facts for protocol: ${slug}`],
+      }
+    }
+    const verdict = testnetPoolVerdict(evaluateTestnetPool(testnetPoolRead), slug)
+    return {
+      allow: verdict.eligible,
+      verdict,
+      reasons: verdict.reasons,
+      code: verdict.code,
+      message: verdict.message,
+      readAt: verdict.readAt,
+    }
+  }
   let resolved
   if (facts) {
     resolved = { protocol: slug, isFixture: false, facts }

@@ -15,10 +15,15 @@ const mountedHarness = vi.hoisted(() => ({
   stopAccessDialogProps: null,
   recoveryPanelProps: null,
   renderRealMoneyRoute: false,
+  renderRealStrategyRoute: false,
   baseWithdrawScreenMount: null,
   orchestratorConfig: null,
   dispatch: null,
   movement: null,
+}))
+
+const testnetPoolHarness = vi.hoisted(() => ({
+  read: null,
 }))
 
 const cctpRecovery = vi.hoisted(() => ({
@@ -53,11 +58,15 @@ vi.mock('../../cctp/resumeTransfers.js', () => ({
   resumePendingCctpTransfers: (...args) => cctpRecovery.resume(...args),
 }))
 
-vi.mock('../../components/strategy/StrategyRoute.jsx', async () => {
+vi.mock('../../components/strategy/StrategyRoute.jsx', async (importOriginal) => {
+  const actual = await importOriginal()
   const { createElement } = await import('react')
   return {
     StrategyRoute: (props) => {
       mountedHarness.routeProps = props
+      if (mountedHarness.renderRealStrategyRoute) {
+        return createElement(actual.StrategyRoute, props)
+      }
       return createElement(
         'output',
         { 'data-testid': 'mounted-app-state' },
@@ -183,6 +192,20 @@ vi.mock('../../stellar/lifeboat.js', async (importOriginal) => ({
   grantMandate: vi.fn(async () => ({ hash: 'HMANDATE', status: 'SUCCESS' })),
 }))
 vi.mock('../../strategy/vaultFactsLive.js', () => ({ primeVaultFacts: vi.fn(async () => {}) }))
+vi.mock('../../strategy/strategist.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  generateStrategy: vi.fn(async () => ({
+    generatedBy: 'fallback',
+    selected_vaults: [{ allocation: 1, chain: 'stellar', address: 'CVAULT' }],
+  })),
+}))
+vi.mock('../../strategy/testnetPoolGate.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    readTestnetPoolState: (...args) => testnetPoolHarness.read(...args),
+  }
+})
 vi.mock('../../strategy/councilReview.js', () => ({
   buildCouncilInput: vi.fn(() => ({})),
   councilReview: vi.fn(async () => ({ verdict: 'keep', resolvedBy: 'test', citedRules: [] })),
@@ -297,6 +320,24 @@ const G = Object.freeze({
   networkPassphrase: 'Test SDF Network ; September 2015',
   connectorId: 'freighter',
   epoch: 1,
+})
+
+const TESTNET_ADMIN = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+const testnetPoolRead = (over = {}) => ({
+  ok: true,
+  readAt: 1_900_000_000_000,
+  state: {
+    vaultPaused: false,
+    lifeboatDerisked: false,
+    poolStatus: 0,
+    usdcEnabled: true,
+    utilizationBps: 5000,
+    poolCash: 100_0000000n,
+    strategyBalance: 90_0000000n,
+    poolAdmin: TESTNET_ADMIN,
+    adminKeyType: 'single_key',
+    ...over,
+  },
 })
 const C = Object.freeze({ ...G, kind: 'C', address: 'COWNER', connectorId: 'vf-wallet', epoch: 2 })
 const BASE_KERNEL = `0x${'11'.repeat(20)}`
@@ -520,6 +561,7 @@ beforeEach(() => {
   mountedHarness.stopAccessDialogProps = null
   mountedHarness.recoveryPanelProps = null
   mountedHarness.renderRealMoneyRoute = false
+  mountedHarness.renderRealStrategyRoute = false
   mountedHarness.baseWithdrawScreenMount = vi.fn()
   mountedHarness.orchestratorConfig = null
   mountedHarness.dispatch = deferred()
@@ -541,6 +583,7 @@ beforeEach(() => {
   revokeAgentOnChain.mockReset().mockResolvedValue({ status: 'SUCCESS', hash: 'HREVOKE' })
   getMandateStatus.mockReset().mockResolvedValue(null)
   readLifeboatState.mockReset().mockResolvedValue(null)
+  testnetPoolHarness.read = vi.fn(async () => testnetPoolRead())
   grantMandate.mockClear()
   loadDeviceBasePositions.mockReset().mockResolvedValue([])
   loadIndexedBasePositions.mockReset().mockResolvedValue({ status: 'empty', accounts: [] })
@@ -1582,6 +1625,220 @@ describe('active account application state', () => {
       hasReceipt: false,
       owner: G.address,
     })
+  })
+
+  it('testnet plan generation reads pool state fresh and rejects with the exact gate message on read failure', async () => {
+    render(
+      <MemoryRouter
+        initialEntries={['/strategy']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <App />
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(mountedState().owner).toBe(G.address))
+    testnetPoolHarness.read.mockResolvedValueOnce({
+      ok: false,
+      missing: ['pool.get_config'],
+      readAt: 1_900_000_000_000,
+    })
+    let result
+    await act(async () => {
+      result = await mountedHarness.routeProps.onGenerate(
+        { amountUnits: 100_0000000n, risk: 'low', baseEligible: false },
+        vi.fn()
+      )
+    })
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(1)
+    const readArgs = testnetPoolHarness.read.mock.calls[0][0]
+    expect(typeof readArgs.readContract).toBe('function')
+    expect(typeof readArgs.nowMs).toBe('number')
+    expect(result.stellarUnits).toBe('0')
+    expect(result.review.candidates[0]).toMatchObject({
+      protocol: 'blend-usdc',
+      chain: 'stellar',
+      eligible: false,
+      reasons: ['Pool condition cannot be checked right now. Please try again shortly.'],
+    })
+  })
+
+  it('pre-sign re-reads fresh; a pool that becomes full after plan generation rejects without requesting a signature', async () => {
+    render(
+      <MemoryRouter
+        initialEntries={['/strategy']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <App />
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(mountedState().owner).toBe(G.address))
+    saveRisksAck({ owner: G.address })
+    testnetPoolHarness.read.mockResolvedValueOnce(testnetPoolRead())
+    let result
+    await act(async () => {
+      result = await mountedHarness.routeProps.onGenerate(
+        { amountUnits: 100_0000000n, risk: 'low', baseEligible: false },
+        vi.fn()
+      )
+    })
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(1)
+    expect(result.review.candidates[0]).toMatchObject({ eligible: true, reasons: [] })
+    const plan = normalizeStrategyPlan({
+      runId: 'run-pool-full',
+      risk: 'low',
+      source: result.source,
+      sourceState: result.sourceState,
+      stellarUnits: result.stellarUnits,
+      baseAllocations: result.baseAllocations,
+      review: result.review,
+    })
+    await act(async () => {
+      mountedHarness.routeProps.onAcceptPlan({ plan, fingerprint: 'PLAN-POOL-FULL' })
+    })
+    await waitFor(() => expect(mountedState().stage).toBe('protect'))
+    await act(async () => {
+      await mountedHarness.routeProps.protectProps.onRetryPreflight({ durationSeconds: 3600 })
+    })
+    mountedHarness.orchestratorConfig = null
+    Object.values(mountedHarness.movement).forEach((movement) => movement.mockClear())
+    testnetPoolHarness.read.mockResolvedValueOnce(testnetPoolRead({ utilizationBps: 8500 }))
+
+    let confirmation
+    await act(async () => {
+      confirmation = mountedHarness.routeProps.protectProps.onRequestGrant()
+      await expect(confirmation).rejects.toMatchObject({
+        phase: 'preflight',
+        code: 'POOL_FULL',
+        message:
+          'The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.',
+      })
+    })
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(2)
+    expect(mountedHarness.orchestratorConfig).toBeNull()
+    expect(mountedHarness.movement.grant).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.pull).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.burn).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.farmPost).not.toHaveBeenCalled()
+  })
+
+  it('pool becomes full after plan generation: Protect shows the pool message and wallet is never called', async () => {
+    mountedHarness.renderRealStrategyRoute = true
+    render(
+      <MemoryRouter
+        initialEntries={['/strategy']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <App />
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(mountedHarness.routeProps?.protectProps?.owner).toBe(G.address))
+    saveRisksAck({ owner: G.address })
+    testnetPoolHarness.read.mockResolvedValueOnce(testnetPoolRead())
+    let result
+    await act(async () => {
+      result = await mountedHarness.routeProps.onGenerate(
+        { amountUnits: 100_0000000n, risk: 'low', baseEligible: false },
+        vi.fn()
+      )
+    })
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(1)
+    const plan = normalizeStrategyPlan({
+      runId: 'run-pool-full-ui',
+      risk: 'low',
+      source: result.source,
+      sourceState: result.sourceState,
+      stellarUnits: result.stellarUnits,
+      baseAllocations: result.baseAllocations,
+      review: result.review,
+    })
+    await act(async () => {
+      mountedHarness.routeProps.onAcceptPlan({ plan, fingerprint: 'PLAN-POOL-FULL-UI' })
+    })
+    await waitFor(() => expect(mountedHarness.routeProps?.stage).toBe('protect'))
+    expect(screen.getByRole('button', { name: 'Check my permission' })).toBeTruthy()
+    preflightPermission.mockImplementationOnce(async (input) => ({
+      version: 1,
+      runId: input.runId,
+      owner: input.owner,
+      planFingerprint: input.planFingerprint,
+      checkedAt: input.nowSec,
+      reviewedBudgets: input.reviewedBudgets,
+      reviewedAgentInits: input.agentInits.map((agent) => ({
+        ...agent,
+        signerFingerprint: '0xsig1',
+        saltFingerprint: '0xsalt1',
+      })),
+      durationSeconds: input.durationSeconds,
+      mode: 'fresh',
+      confirmationCount: 1,
+      agents: [],
+    }))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Check my permission' }))
+    })
+    const authorize = await screen.findByRole('button', { name: 'Authorize with wallet' })
+    mountedHarness.orchestratorConfig = null
+    Object.values(mountedHarness.movement).forEach((movement) => movement.mockClear())
+    testnetPoolHarness.read.mockResolvedValueOnce(testnetPoolRead({ utilizationBps: 8500 }))
+
+    await act(async () => {
+      fireEvent.click(authorize)
+    })
+
+    const message =
+      'The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.'
+    expect(await screen.findByText(`${message} Nothing moved.`)).toBeTruthy()
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(2)
+    expect(mountedHarness.orchestratorConfig).toBeNull()
+    expect(mountedHarness.movement.grant).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.pull).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.burn).not.toHaveBeenCalled()
+    expect(mountedHarness.movement.farmPost).not.toHaveBeenCalled()
+  })
+
+  it('pre-sign required read failure rejects READ_FAILED and never requests a signature', async () => {
+    render(
+      <MemoryRouter
+        initialEntries={['/strategy']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <App />
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(mountedState().owner).toBe(G.address))
+    saveRisksAck({ owner: G.address })
+    const plan = normalizeStrategyPlan({
+      runId: 'run-pre-sign-read-failed',
+      risk: 'low',
+      stellarUnits: 100_000_000n,
+    })
+    await act(async () => {
+      mountedHarness.routeProps.onAcceptPlan({ plan, fingerprint: 'PLAN-READ-FAILED' })
+    })
+    await waitFor(() => expect(mountedState().stage).toBe('protect'))
+    await act(async () => {
+      await mountedHarness.routeProps.protectProps.onRetryPreflight({ durationSeconds: 3600 })
+    })
+    mountedHarness.orchestratorConfig = null
+    Object.values(mountedHarness.movement).forEach((movement) => movement.mockClear())
+    testnetPoolHarness.read.mockResolvedValueOnce({
+      ok: false,
+      missing: ['vault.paused'],
+      readAt: 1_900_000_000_000,
+    })
+
+    let confirmation
+    await act(async () => {
+      confirmation = mountedHarness.routeProps.protectProps.onRequestGrant()
+      await expect(confirmation).rejects.toMatchObject({
+        phase: 'preflight',
+        code: 'READ_FAILED',
+        message: 'Pool condition cannot be checked right now. Please try again shortly.',
+      })
+    })
+    expect(testnetPoolHarness.read).toHaveBeenCalledTimes(1)
+    expect(mountedHarness.orchestratorConfig).toBeNull()
+    expect(mountedHarness.movement.grant).not.toHaveBeenCalled()
   })
 
   // Finding 2 (final whole-branch review): app.jsx's `onRetryPreflight` used to call

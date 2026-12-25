@@ -4,7 +4,7 @@ import { Keypair, Account } from '@stellar/stellar-sdk'
 import { isKnownVault, buildPaymentXdr, previewSend, sendPayment } from '../send.js'
 import { decodeForConfirm } from '../clearSign.js'
 import { VAULT_CATALOG } from '../../config.js'
-import { SOROBAN_ACTIVE_VAULT_ADDRESS } from '../../stellar/config.js'
+import { SOROBAN_ACTIVE_VAULT_ADDRESS, STELLAR_NETWORK } from '../../stellar/config.js'
 import { eligibility } from '../../vfapi/client.js'
 import { getVfApiKey } from '../vfKey.js'
 import { makeVfClient } from '../../vfapi/httpClient.js'
@@ -30,6 +30,16 @@ vi.mock('../../config.js', async (importOriginal) => {
   }
 })
 
+const poolReadHarness = vi.hoisted(() => ({ read: null }))
+
+vi.mock('../../strategy/testnetPoolGate.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    readTestnetPoolState: (...args) => poolReadHarness.read(...args),
+  }
+})
+
 vi.mock('../../vfapi/client.js', () => ({ eligibility: vi.fn() }))
 
 // Default: no stored key → the local-gate path. Gateway tests flip these per-test.
@@ -46,6 +56,23 @@ vi.mock('../classicAccount.js', async () => {
 
 const FROM = Keypair.random().publicKey()
 
+const ADMIN = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+const OK_POOL_READ = {
+  ok: true,
+  readAt: 1_900_000_000_000,
+  state: {
+    vaultPaused: false,
+    lifeboatDerisked: false,
+    poolStatus: 0,
+    usdcEnabled: true,
+    utilizationBps: 5000,
+    poolCash: 100_0000000n,
+    strategyBalance: 90_0000000n,
+    poolAdmin: ADMIN,
+    adminKeyType: 'single_key',
+  },
+}
+
 function stubHorizon(sourceAddr = FROM) {
   return {
     loadAccount: vi.fn(async () => new Account(sourceAddr, '1')),
@@ -55,6 +82,7 @@ function stubHorizon(sourceAddr = FROM) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  poolReadHarness.read = vi.fn(async () => OK_POOL_READ)
 })
 
 describe('send - vault detection', () => {
@@ -153,9 +181,88 @@ describe('previewSend', () => {
       reasons: ['x'],
       source: 'local',
     })
+    expect(poolReadHarness.read).toHaveBeenCalledTimes(1)
+    expect(poolReadHarness.read.mock.calls[0][0]).toMatchObject({ nowMs: expect.any(Number) })
     expect(eligibility).toHaveBeenCalledWith({
       vault: VAULT_CATALOG[0].protocol,
       amount: '1.0000000',
+      network: STELLAR_NETWORK,
+      testnetPoolRead: OK_POOL_READ,
+    })
+  })
+
+  it('reads the testnet pool fresh and forwards testnetPoolRead to the local gate', async () => {
+    const read = { ...OK_POOL_READ, readAt: 12345 }
+    poolReadHarness.read.mockResolvedValueOnce(read)
+    eligibility.mockResolvedValueOnce({ allow: true, reasons: [] })
+    const horizon = stubHorizon()
+
+    const result = await previewSend({
+      from: FROM,
+      to: VAULT_CATALOG[0].address,
+      asset: 'XLM',
+      amount: '1.0000000',
+      horizon,
+    })
+
+    expect(poolReadHarness.read).toHaveBeenCalledTimes(1)
+    expect(eligibility).toHaveBeenCalledWith({
+      vault: VAULT_CATALOG[0].protocol,
+      amount: '1.0000000',
+      network: STELLAR_NETWORK,
+      testnetPoolRead: read,
+    })
+    expect(result.vault.allow).toBe(true)
+  })
+
+  it('forwards a missing read result so the gate fails closed with READ_FAILED', async () => {
+    const missing = { ok: false, missing: ['pool.get_config'], readAt: 12345 }
+    poolReadHarness.read.mockResolvedValueOnce(missing)
+    eligibility.mockResolvedValueOnce({
+      allow: false,
+      reasons: ['Pool condition cannot be checked right now. Please try again shortly.'],
+    })
+    const horizon = stubHorizon()
+
+    const result = await previewSend({
+      from: FROM,
+      to: VAULT_CATALOG[0].address,
+      asset: 'XLM',
+      amount: '1.0000000',
+      horizon,
+    })
+
+    expect(eligibility).toHaveBeenCalledWith(
+      expect.objectContaining({ network: STELLAR_NETWORK, testnetPoolRead: missing })
+    )
+    expect(result.vault.allow).toBe(false)
+    expect(result.vault.reasons).toContain(
+      'Pool condition cannot be checked right now. Please try again shortly.'
+    )
+  })
+
+  it('converts a thrown testnet read into a missing read result for the gate', async () => {
+    poolReadHarness.read.mockRejectedValueOnce(new Error('rpc down'))
+    eligibility.mockResolvedValueOnce({
+      allow: false,
+      reasons: ['Pool condition cannot be checked right now. Please try again shortly.'],
+    })
+    const horizon = stubHorizon()
+
+    await previewSend({
+      from: FROM,
+      to: VAULT_CATALOG[0].address,
+      asset: 'XLM',
+      amount: '1.0000000',
+      horizon,
+    })
+
+    const forwarded = eligibility.mock.calls[0][0]
+    expect(forwarded).toMatchObject({ network: STELLAR_NETWORK })
+    expect(forwarded.testnetPoolRead).toMatchObject({
+      ok: false,
+      missing: ['readTestnetPoolState'],
+      readAt: expect.any(Number),
     })
   })
 
@@ -276,6 +383,7 @@ describe('vault verdict via VF gateway (stored API key)', () => {
       amount: '10000000',
     })
     expect(eligibility).not.toHaveBeenCalled() // local gate skipped when a key is stored
+    expect(poolReadHarness.read).not.toHaveBeenCalled()
     expect(horizon.submitTransaction).not.toHaveBeenCalled()
   })
 

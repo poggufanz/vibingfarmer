@@ -34,3 +34,15 @@ export function buildEligibilityReview({ survivors = [], dropped = [] } = {}) {
     return true
   })
 }
+
+/** Compose the user-facing error when every destination was rejected by the eligibility gate. */
+export function eligibilityRejectionMessage(candidates) {
+  const reasons = []
+  for (const candidate of candidates ?? []) {
+    for (const reason of candidate?.reasons ?? []) {
+      if (typeof reason === 'string' && reason && !reasons.includes(reason)) reasons.push(reason)
+    }
+  }
+  if (reasons.length === 0) return 'No destination passed the safety check.'
+  return `No destination passed the safety check. ${reasons.join(' ')}`
+}

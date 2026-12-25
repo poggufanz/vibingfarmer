@@ -3,6 +3,28 @@ import vfRouter from './_router.js'
 import { storeFrom } from './_db.js'
 import { issueKey } from './_keystore.js'
 
+vi.mock('../../src/strategy/testnetPoolGate.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    readTestnetPoolState: vi.fn(async () => ({
+      ok: true,
+      readAt: 1_900_000_000_000,
+      state: {
+        vaultPaused: false,
+        lifeboatDerisked: false,
+        poolStatus: 0,
+        usdcEnabled: true,
+        utilizationBps: 5000,
+        poolCash: 100_0000000n,
+        strategyBalance: 90_0000000n,
+        poolAdmin: 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56',
+        adminKeyType: 'single_key',
+      },
+    })),
+  }
+})
+
 function mockRes() {
   return {
     statusCode: 200,

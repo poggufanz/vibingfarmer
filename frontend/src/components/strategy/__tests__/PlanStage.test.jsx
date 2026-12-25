@@ -27,6 +27,8 @@ import { StrategyRoute } from '../StrategyRoute.jsx'
 import { FIRST_DEPOSIT_MIN_UNITS } from '../../../strategy/amountValidation.js'
 import { canonicalizeStrategy } from '../../../strategy/canonicalStrategy.js'
 import * as planModel from '../../../strategy/planModel.js'
+import { computeBasket } from '../../../strategy/basketFilter.js'
+import { buildEligibilityReview } from '../../../strategy/eligibilityReview.js'
 
 expect.extend(axeMatchers)
 
@@ -834,6 +836,7 @@ describe('PlanStage — reviewed plan (Stellar-only)', () => {
     // test asserts it. This also covers handleAccept's `{...plan, ...}` spread in the same stroke.
     const review = {
       candidates: [
+        { protocol: 'Blend Capital v2', chain: 'stellar', eligible: true, reasons: [] },
         { protocol: 'Aave v3 (proxy)', chain: 'base', eligible: false, reasons: ['facts stale'] },
       ],
     }
@@ -1058,6 +1061,155 @@ describe('PlanStage — C2: the reviewed amount must reconcile with the typed am
     expect(
       screen.getByText('The generated plan did not match the amount you entered. Try again.')
     ).toBeTruthy()
+  })
+
+  it('still reports an amount mismatch when a destination was eligible, never calling it expired', async () => {
+    const onGenerate = vi.fn().mockResolvedValue({
+      source: 'deepseek',
+      sourceState: 'live-ai',
+      stellarUnits: '1500000000', // 150 USDC against a typed 100
+      baseAllocations: [],
+      review: {
+        candidates: [{ protocol: 'blend-usdc', chain: 'stellar', eligible: true, reasons: [] }],
+      },
+    })
+    render(
+      <PlanStage vaultTotalShares={FUNDED_VAULT} base={disconnectedBase} onGenerate={onGenerate} />
+    )
+    await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
+
+    await screen.findByRole('alert')
+    expect(
+      screen.getByText('The generated plan did not match the amount you entered. Try again.')
+    ).toBeTruthy()
+    expect(screen.queryByText(/expired/i)).toBeNull()
+  })
+})
+
+describe('PlanStage — testnet pool gate rejection messages', () => {
+  const NOW = 1_900_000_000_000
+  const ADMIN = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+  const readResult = (over = {}) => ({
+    ok: true,
+    readAt: NOW,
+    state: {
+      vaultPaused: false,
+      lifeboatDerisked: false,
+      poolStatus: 0,
+      usdcEnabled: true,
+      utilizationBps: 5000,
+      poolCash: 100n,
+      strategyBalance: 90n,
+      poolAdmin: ADMIN,
+      adminKeyType: 'unknown',
+      ...over,
+    },
+  })
+  const stellarAgent = () => ({
+    allocation: 1,
+    vault: { protocol: 'blend-usdc', chain: 'stellar', addr: 'CVAULT' },
+  })
+  const reviewFromAgents = (agents, read) => {
+    const basket = computeBasket(agents, NOW, { network: 'testnet', testnetPoolRead: read })
+    return {
+      candidates: buildEligibilityReview({
+        survivors: basket.survivors,
+        dropped: basket.dropped,
+      }),
+    }
+  }
+  const renderRejectedReview = async (review, alertMatcher) => {
+    const onGenerate = vi.fn().mockResolvedValue({
+      source: 'deepseek',
+      sourceState: 'live-ai',
+      stellarUnits: '0',
+      baseAllocations: [],
+      review,
+    })
+    render(
+      <PlanStage vaultTotalShares={FUNDED_VAULT} base={disconnectedBase} onGenerate={onGenerate} />
+    )
+    await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
+    await screen.findByRole('alert')
+    return screen.getByText(alertMatcher)
+  }
+
+  it('all destinations rejected by POOL_FULL shows the exact pool message, never mismatch/try again', async () => {
+    const review = reviewFromAgents([stellarAgent()], readResult({ utilizationBps: 8500 }))
+    const message =
+      'No destination passed the safety check. The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.'
+    const notice = await renderRejectedReview(review, message)
+    expect(notice.textContent).toBe(message)
+    expect(notice.textContent).not.toMatch(/did not match the amount/i)
+    expect(notice.textContent).not.toMatch(/Try again/i)
+    expect(screen.queryByRole('button', { name: 'Accept plan' })).toBeNull()
+  })
+
+  it('all destinations rejected by READ_FAILED shows the exact readable message', async () => {
+    const review = reviewFromAgents([stellarAgent()], {
+      ok: false,
+      missing: ['pool.get_config'],
+      readAt: NOW,
+    })
+    const message =
+      'No destination passed the safety check. Pool condition cannot be checked right now. Please try again shortly.'
+    const notice = await renderRejectedReview(review, message)
+    expect(notice.textContent).toBe(message)
+    expect(screen.queryByRole('button', { name: 'Accept plan' })).toBeNull()
+  })
+
+  it('all destinations rejected by VAULT_STOPPED shows the exact readable message', async () => {
+    const review = reviewFromAgents([stellarAgent()], readResult({ vaultPaused: true }))
+    const message = 'No destination passed the safety check. Deposits are temporarily paused.'
+    const notice = await renderRejectedReview(review, message)
+    expect(notice.textContent).toBe(message)
+  })
+
+  it('unsupported venue on testnet keeps the actual unsupported-venue reason', async () => {
+    const review = reviewFromAgents(
+      [{ allocation: 1, vault: { protocol: 'not-a-venue', chain: 'stellar' } }],
+      readResult()
+    )
+    const message =
+      'No destination passed the safety check. Eligibility data is unavailable: no eligibility facts for protocol: not-a-venue'
+    const notice = await renderRejectedReview(review, message)
+    expect(notice.textContent).toBe(message)
+  })
+
+  it('some destinations pass and some are rejected: the surviving plan still renders', async () => {
+    const review = reviewFromAgents(
+      [
+        { allocation: 50, vault: { protocol: 'blend-usdc', chain: 'stellar' } },
+        { allocation: 50, vault: { protocol: 'not-a-venue', chain: 'stellar' } },
+      ],
+      readResult()
+    )
+    expect(review.candidates.some((c) => c.eligible)).toBe(true)
+    expect(review.candidates.some((c) => !c.eligible)).toBe(true)
+    const onGenerate = vi.fn().mockResolvedValue({
+      source: 'deepseek',
+      sourceState: 'live-ai',
+      stellarUnits: '1000000000',
+      baseAllocations: [],
+      review,
+    })
+    const onAcceptPlan = vi.fn()
+    render(
+      <PlanStage
+        vaultTotalShares={FUNDED_VAULT}
+        base={disconnectedBase}
+        onGenerate={onGenerate}
+        onAcceptPlan={onAcceptPlan}
+        hashPlan={(plan) => `0xstub${plan.agents.length}`}
+      />
+    )
+    await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
+
+    await screen.findByRole('button', { name: 'Accept plan' })
+    expect(screen.queryByText(/did not match the amount/i)).toBeNull()
+    expect(screen.queryByText(/Could not build a plan/i)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Accept plan' }))
+    expect(onAcceptPlan.mock.calls[0][0].plan.review).toEqual(review)
   })
 })
 

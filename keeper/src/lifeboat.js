@@ -1,6 +1,7 @@
 // keeper/src/lifeboat.js — pure lifeboat decision. No I/O, no SDK imports, deterministic
 // function of (state, config) — the decide.js pattern. Reason codes are shared VERBATIM with
 // the vault contract (types.rs LifeboatEngaged.reason_code) and the frontend (REASON_LABELS).
+import { POOL_UTILIZATION_LIMIT_BPS } from './poolLimits.js';
 
 export const REASON = { UTIL_SPIKE: 1, LIQ_DROP: 2, ORACLE_DIVERGENCE: 3 };
 
@@ -11,7 +12,7 @@ export function defaultConfig(env = {}) {
   };
   return {
     utilEngageBps: num('LIFEBOAT_UTIL_ENGAGE_BPS', 9500),
-    utilResumeBps: num('LIFEBOAT_UTIL_RESUME_BPS', 8500),
+    utilResumeBps: num('LIFEBOAT_UTIL_RESUME_BPS', POOL_UTILIZATION_LIMIT_BPS),
     liqDropEngageBps: num('LIFEBOAT_LIQ_DROP_ENGAGE_BPS', 3000),
     oracleDivEngageBps: num('LIFEBOAT_ORACLE_DIV_ENGAGE_BPS', 2500),
     oracleDivResumeBps: num('LIFEBOAT_ORACLE_DIV_RESUME_BPS', 500),

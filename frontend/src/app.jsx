@@ -91,6 +91,7 @@ import {
   SOROBAN_RPC_URL,
   SOROBAN_AUTOFARM_VAULT_ADDRESS,
   SOROBAN_DECIMALS,
+  STELLAR_NETWORK,
 } from './stellar/config.js'
 import { fetchKeeperEvents } from './stellar/keeperEvents.js'
 import { rehydrateScopes } from './stellar/scopeRehydrate.js'
@@ -208,10 +209,13 @@ import { councilVerdict } from './strategy/council.js'
 import { reflect } from './strategy/reflector.js'
 import { increment as playbookIncrement, weight as playbookWeight } from './strategy/playbook.js'
 import { saveCycle } from './strategy/cycleJournal.js'
-import { computeBasket, slugFor } from './strategy/basketFilter.js'
+import { computeBasket } from './strategy/basketFilter.js'
 import { buildEligibilityReview } from './strategy/eligibilityReview.js'
-import { buildEligibilitySentence, vaultEligibilityLabel } from './strategy/eligibilitySentence.js'
-import { SNAPSHOT } from './strategy/vaultFacts.js'
+import {
+  evaluateTestnetPool,
+  isTestnetNetwork,
+  readTestnetPoolState,
+} from './strategy/testnetPoolGate.js'
 import { recordDecision } from './strategy/decisionLog.js'
 import {
   resolveCouncilConflict,
@@ -1359,6 +1363,8 @@ const App = () => {
     mandateView: null,
     action: null,
   })
+  // Latest fresh testnet pool read + evaluation shared by the eligibility memo and pre-sign check.
+  const [testnetPoolRead, setTestnetPoolRead] = useS(null)
   // PlanStage's amount-validation gate (strategy/amountValidation.js) needs the vault's real total
   // share supply (null while unknown -- distinct from 0n, a genuine first-deposit state).
   const [vaultTotalShares, setVaultTotalShares] = useS(null)
@@ -2213,40 +2219,61 @@ const App = () => {
     })
   }, [strategy, amount, risk])
 
-  // F8 Enforcement-A view-model: per-protocol eligibility verdicts for the approval card. Pure +
-  // snapshot-backed (no live call). The fused sentence anchors on the first survivor.
+  // Testnet approval-card view-model backed by the SAME fresh testnet pool read/evaluation used
+  // by plan generation and pre-sign checks. Mainnet/unknown networks keep the old eligibility
+  // gate; Blend mainnet reputation is never presented as this testnet pool's audit or TVL.
   const eligibility = useM(() => {
     if (!strategy?.agents) return null
-    const { verdictBySlug, survivors } = computeBasket(strategy.agents)
-    const firstSurvivor = survivors[0]
-    // Keyed by slugFor (factSlug || protocol) — SAME function computeBasket used to populate
-    // verdictBySlug. Indexing by bare a.vault.protocol here would look up the wrong verdict (or
-    // none) for any base vault once factSlug disambiguates aave-v3/morpho-blue from their Base
-    // counterparts, crashing buildEligibilitySentence/vaultEligibilityLabel on an undefined verdict.
-    const fusedSentence = firstSurvivor
-      ? buildEligibilitySentence(verdictBySlug[slugFor(firstSurvivor)], {
-          targetMaxLossPct: 5,
-          protocolLabel:
-            SNAPSHOT[slugFor(firstSurvivor)]?.meta?.label || firstSurvivor.vault.protocol,
-        })
-      : null
-    const rows = strategy.agents.map((a) => {
-      const slug = slugFor(a)
-      const v = verdictBySlug[slug]
-      const asOf = new Date(SNAPSHOT[slug]?.facts?.tvl?.asOf || 0).toISOString().slice(0, 10)
+    if (!isTestnetNetwork(STELLAR_NETWORK)) {
+      const { verdictBySlug } = computeBasket(strategy.agents, undefined, {
+        network: STELLAR_NETWORK,
+      })
+      const rows = strategy.agents.map((a) => {
+        const slug = a.vault?.factSlug || a.vault?.protocol
+        const verdict = verdictBySlug[slug]
+        return {
+          id: a.id,
+          eligible: !!verdict?.eligible,
+          isFixture: !!verdict?.isFixture,
+          protocolLabel: a.vault?.protocol || 'Unknown venue',
+          label: verdict?.eligible
+            ? 'Eligibility checks passed'
+            : (verdict?.reasons ?? ['Eligibility rejected']).join('; '),
+          mainnetLine: 'This network uses the standard eligibility checks.',
+          testnetLine: 'This run is not a deposit into the Stellar testnet pool.',
+          asOf: 'Unavailable',
+          sourceLabel: 'Eligibility gate',
+        }
+      })
       return {
-        id: a.id,
-        eligible: !!v?.eligible,
-        isFixture: !!v?.isFixture,
-        protocolLabel: SNAPSHOT[slug]?.meta?.label || a.vault.protocol,
-        label: vaultEligibilityLabel(v),
-        mainnetLine: `Protocol credibility: ${SNAPSHOT[slug]?.meta?.label || a.vault.protocol}. Audited, TVL from snapshot`,
-        testnetLine: 'This deposit: testnet. APR illustrative; realized yield may be ~0',
-        asOf,
+        fusedSentence: rows.every((row) => row.eligible)
+          ? 'Eligibility checks passed.'
+          : 'Eligibility blocked.',
+        rows,
       }
-    })
-    return { fusedSentence, rows }
-  }, [strategy])
+    }
+    const evaluation = evaluateTestnetPool(testnetPoolRead?.readResult)
+    const rows = strategy.agents.map((a) => ({
+      id: a.id,
+      eligible: evaluation.eligible,
+      isFixture: false,
+      protocolLabel: 'Blend USDC (Stellar testnet)',
+      label: evaluation.eligible ? 'Stellar testnet pool condition OK' : evaluation.message,
+      mainnetLine: 'Blend mainnet reputation is reference only — not this testnet pool.',
+      testnetLine: 'This deposit: Stellar testnet pool. APR illustrative; realized yield may be ~0',
+      asOf:
+        typeof evaluation.readAt === 'number' && Number.isFinite(evaluation.readAt)
+          ? new Date(evaluation.readAt).toISOString().slice(0, 10)
+          : 'Unavailable',
+      sourceLabel: 'Testnet pool read',
+    }))
+    return {
+      fusedSentence: evaluation.eligible
+        ? 'Stellar testnet pool condition checks passed.'
+        : evaluation.message,
+      rows,
+    }
+  }, [strategy, testnetPoolRead])
 
   // Auto-run legacy council when strategy becomes ready (backward compat) — async (3 parallel
   // AI calls + possible synthesis call) so it runs as an effect, not a useMemo. Uses the SAME
@@ -3639,7 +3666,10 @@ const App = () => {
   }
 
   // ----- Plan generation (real strategist + council-eligibility, never a `speed * ...` timer) -----
-  async function generateStrategyPlan({ amountUnits, risk, baseEligible }, reportPhase) {
+  async function generateStrategyPlan(
+    { amountUnits, risk, baseEligible, nowMs = Date.now() },
+    reportPhase
+  ) {
     const riskLevel = risk === 'med' ? 'medium' : risk
     const numVaults = { low: 1, med: 2, high: 3 }[risk] || 2
     const ctrl = new AbortController()
@@ -3687,7 +3717,26 @@ const App = () => {
         __cat: cat,
       }
     })
-    const { survivors, dropped } = computeBasket(eligibilityAgents)
+    let testnetPoolReadResult = null
+    if (isTestnetNetwork(STELLAR_NETWORK)) {
+      try {
+        testnetPoolReadResult = await readTestnetPoolState({ readContract, nowMs })
+      } catch {
+        testnetPoolReadResult = {
+          ok: false,
+          missing: ['readTestnetPoolState'],
+          readAt: nowMs,
+        }
+      }
+      setTestnetPoolRead({
+        readResult: testnetPoolReadResult,
+        evaluation: evaluateTestnetPool(testnetPoolReadResult),
+      })
+    }
+    const { survivors, dropped } = computeBasket(eligibilityAgents, nowMs, {
+      network: STELLAR_NETWORK,
+      testnetPoolRead: testnetPoolReadResult,
+    })
     dropped.forEach((d) =>
       addLog({
         event: 'VaultRejected',
@@ -3879,7 +3928,40 @@ const App = () => {
     return { kind: rejected ? 'rejected' : 'failed', message }
   }
 
-  function requestPermissionConfirmation() {
+  async function assertTestnetPoolAllowsSignature() {
+    if (!isTestnetNetwork(STELLAR_NETWORK)) return
+    const plan = strategyFlowRef.current.plan
+    const hasStellarDeposit = (plan?.agents || []).some((agent) => agent && agent.kind !== 'bridge')
+    if (!hasStellarDeposit) return
+    const nowMs = Date.now()
+    let readResult
+    try {
+      readResult = await readTestnetPoolState({ readContract, nowMs })
+    } catch {
+      readResult = { ok: false, missing: ['readTestnetPoolState'], readAt: nowMs }
+    }
+    const evaluation = evaluateTestnetPool(readResult)
+    setTestnetPoolRead({ readResult, evaluation })
+    if (!evaluation.eligible) {
+      throw new PermissionPhaseError({
+        phase: 'preflight',
+        code: evaluation.code,
+        message: evaluation.message,
+      })
+    }
+  }
+
+  async function requestPermissionConfirmation() {
+    try {
+      await assertTestnetPoolAllowsSignature()
+    } catch (err) {
+      dispatchFlow({
+        type: 'PREFLIGHT_FAILED',
+        error:
+          err?.message || 'Pool condition cannot be checked right now. Please try again shortly.',
+      })
+      throw err
+    }
     return new Promise((resolve, reject) => {
       pendingConfirmRef.current = { resolve, reject }
       runOrchestratorDispatch(strategyFlowRef.current.permission).catch((err) => {

@@ -1,13 +1,10 @@
 // frontend/src/components/strategy/PoolSafetyPanel.jsx
-// P0 G3 pool-safety panel (Blend checklist: docs.blend.capital/users/choosing-pools.md).
-// Mounted on the Protect review screen, right after the "background check" section: the same
-// gate evidence the app already used to admit the venue, now SHOWN with per-row source +
-// freshness instead of living only behind the PASSED badge.
+// Pool-safety panel on the Protect review screen: shows ACTUAL testnet pool readings from the
+// read-only testnet gate, and keeps Blend mainnet reputation in a separate reference-only block
+// that is never presented as this testnet pool's own audit/TVL.
 //
-// Data never blocks the review: the first paint is snapshot-only (initialPoolSafetyView is
-// sync and zero-I/O, so mounting performs no fetch), and the "Refresh live figures" button
-// is an explicit read-only refresh (live utilization + any newly primed TVL overlay).
-// Every fetch failure degrades row-by-row to "Unavailable" — the panel always renders.
+// First paint is synchronous and zero-I/O; "Refresh live figures" performs the explicit
+// read-only refresh. Every fetch failure degrades row-by-row to "Unavailable".
 import { useState } from 'react'
 import {
   POOL_SAFETY_LABEL,
@@ -23,9 +20,33 @@ function formatAsOf(asOf) {
   return date.toISOString().slice(0, 10)
 }
 
+function SafetyRows({ rows }) {
+  return (
+    <dl className="pc-pool-safety-list">
+      {rows.map((row) => {
+        const asOf = formatAsOf(row.asOf)
+        return (
+          <div key={row.id} className="pc-pool-safety-row">
+            <dt>{row.label}</dt>
+            <dd>
+              {row.value ?? 'Unavailable'}
+              <span className="pc-pool-safety-source">
+                {' '}
+                · {row.source}
+                {asOf ? ` · as of ${asOf}` : ''}
+              </span>
+              {row.note ? <span className="pc-pool-safety-note"> — {row.note}</span> : null}
+            </dd>
+          </div>
+        )
+      })}
+    </dl>
+  )
+}
+
 /**
  * Pure presentational panel. `safety` is buildPoolSafetyView's output
- * ({ poolLabel, rows: [{ id, label, value|null, source, asOf|null, note|null }] }).
+ * ({ poolLabel, rows, reputation: { label, rows } }).
  */
 export function PoolSafetyPanel({ safety }) {
   if (!safety || !Array.isArray(safety.rows)) return null
@@ -35,28 +56,19 @@ export function PoolSafetyPanel({ safety }) {
         Pool safety · {safety.poolLabel}
       </h2>
       <p className="pc-section-sub">
-        What the background check verified, and where each figure came from. Anything that cannot be
-        verified shows as unavailable — never a guess.
+        Live read-only readings from the Stellar testnet pool. Anything that cannot be verified
+        shows as unavailable — never a guess.
       </p>
-      <dl className="pc-pool-safety-list">
-        {safety.rows.map((row) => {
-          const asOf = formatAsOf(row.asOf)
-          return (
-            <div key={row.id} className="pc-pool-safety-row">
-              <dt>{row.label}</dt>
-              <dd>
-                {row.value ?? 'Unavailable'}
-                <span className="pc-pool-safety-source">
-                  {' '}
-                  · {row.source}
-                  {asOf ? ` · as of ${asOf}` : ''}
-                </span>
-                {row.note ? <span className="pc-pool-safety-note"> — {row.note}</span> : null}
-              </dd>
-            </div>
-          )
-        })}
-      </dl>
+      <SafetyRows rows={safety.rows} />
+      {safety.reputation && Array.isArray(safety.reputation.rows) && (
+        <section className="pc-pool-safety-reputation" aria-label={safety.reputation.label}>
+          <h3 className="pc-aside-title">{safety.reputation.label}</h3>
+          <p className="pc-section-sub">
+            Reference only. These curated facts describe Blend mainnet, not this testnet pool.
+          </p>
+          <SafetyRows rows={safety.reputation.rows} />
+        </section>
+      )}
     </section>
   )
 }

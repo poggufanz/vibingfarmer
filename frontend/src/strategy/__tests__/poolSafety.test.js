@@ -1,112 +1,141 @@
 // frontend/src/strategy/__tests__/poolSafety.test.js
-// P0 G3 pool-safety data layer: rows are projected from proved facts only; anything
-// unprovable degrades row-by-row to unavailable, and every live read fails soft.
+// Pool-safety data layer now shows actual testnet pool reads and keeps mainnet Blend reputation
+// clearly separated as reference only (never this testnet pool's metrics).
 import { describe, it, expect, vi } from 'vitest'
 import {
   buildPoolSafetyView,
-  readPoolUtilization,
   loadPoolSafety,
   initialPoolSafetyView,
-  formatUsdCompact,
   formatUtilizationBps,
+  formatUsdcUnits,
+  POOL_SAFETY_LABEL,
+  MAINNET_REPUTATION_LABEL,
 } from '../poolSafety.js'
+import * as poolSafetyModule from '../poolSafety.js'
+import { evaluateTestnetPool } from '../testnetPoolGate.js'
 
-const AS_OF = 1_757_000_000_000
+const AS_OF = 1_900_000_000_000
+const ADMIN = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
 const field = (value, source = 'snapshot', asOf = AS_OF) => ({ value, source, asOf })
 
-const FULL_FACTS = {
-  annualizedDistributed: field(1_000_000),
-  protocolRevenue: field(1_050_000),
-  audit: field('audited'),
-  ageDays: field(365),
+const MAINNET_FACTS = {
   tvl: field(127_174_055),
-  adminKey: field('timelock_multisig'),
+  audit: field('audited'),
   oracleType: field('circuit_breaker'),
-  collateralLiquidityDepthUsd: field(1_000_000),
   poolClass: field('curated'),
+  adminKey: field('timelock_multisig'),
+  collateralLiquidityDepthUsd: field(1_000_000),
   supplierConcentrationPct: field(25),
 }
 
-const rowById = (view, id) => view.rows.find((r) => r.id === id)
-
-describe('buildPoolSafetyView (full data)', () => {
-  it('projects every checklist row with value + source + freshness', () => {
-    const view = buildPoolSafetyView({
-      facts: FULL_FACTS,
-      poolLabel: 'Blend USDC (Stellar)',
-      utilization: { bps: 6532, asOf: AS_OF },
-    })
-    expect(view.poolLabel).toBe('Blend USDC (Stellar)')
-    expect(view.rows).toHaveLength(8)
-    expect(rowById(view, 'tvl')).toEqual({
-      id: 'tvl',
-      label: 'Total value locked',
-      value: '$127.2M',
-      source: 'Snapshot',
-      asOf: AS_OF,
-      note: null,
-    })
-    expect(rowById(view, 'utilization')).toEqual({
-      id: 'utilization',
-      label: 'Pool utilization (live)',
-      value: '65.32%',
-      source: 'Blend pool · live RPC',
-      asOf: AS_OF,
-      note: null,
-    })
-    expect(rowById(view, 'oracle').value).toBe('Circuit breaker')
-    expect(rowById(view, 'admin').value).toBe('Timelock + multisig')
-    expect(rowById(view, 'audit').value).toBe('Audited')
-    expect(rowById(view, 'collateral').value).toBe('$1.0M')
-    expect(rowById(view, 'concentration').value).toBe('25%')
-  })
-
-  it('labels a live TVL overlay as DeFiLlama live, never as snapshot', () => {
-    const view = buildPoolSafetyView({
-      facts: { ...FULL_FACTS, tvl: field(130_000_000, 'live', AS_OF + 1) },
-      utilization: null,
-    })
-    const tvl = rowById(view, 'tvl')
-    expect(tvl.value).toBe('$130.0M')
-    expect(tvl.source).toBe('DeFiLlama · live')
-    expect(tvl.asOf).toBe(AS_OF + 1)
-  })
-
-  it('always carries the backstop row as unavailable with an actionable note (no read exists)', () => {
-    const view = buildPoolSafetyView({ facts: FULL_FACTS, utilization: { bps: 100, asOf: AS_OF } })
-    const backstop = rowById(view, 'backstop')
-    expect(backstop.value).toBeNull()
-    expect(backstop.source).toBe('No verified source')
-    expect(backstop.asOf).toBeNull()
-    expect(backstop.note).toMatch(/no on-chain backstop read/i)
-  })
+const okRead = (over = {}) => ({
+  ok: true,
+  readAt: AS_OF,
+  state: {
+    vaultPaused: false,
+    lifeboatDerisked: false,
+    poolStatus: 0,
+    usdcEnabled: true,
+    utilizationBps: 5000,
+    poolCash: 100_0000000n,
+    strategyBalance: 90_0000000n,
+    poolAdmin: ADMIN,
+    adminKeyType: 'single_key',
+    ...over,
+  },
 })
 
-describe('buildPoolSafetyView (partial / missing data)', () => {
-  it('degrades row-by-row to unavailable without throwing', () => {
-    const view = buildPoolSafetyView({ facts: null, utilization: null })
-    expect(view.rows).toHaveLength(8)
-    for (const row of view.rows) expect(row.value).toBeNull()
+const rowById = (view, id) => view.rows.find((row) => row.id === id)
+
+function viewFor(read = okRead(), over = {}) {
+  return buildPoolSafetyView({
+    facts: MAINNET_FACTS,
+    poolLabel: POOL_SAFETY_LABEL,
+    testnetPoolRead: read,
+    evaluation: evaluateTestnetPool(read),
+    ...over,
+  })
+}
+
+describe('buildPoolSafetyView — actual testnet readings', () => {
+  it('shows the testnet pool state, utilization, cash, strategy position, vault state, admin and gate', () => {
+    const view = viewFor()
+    expect(view.poolLabel).toBe('Blend USDC (Stellar testnet)')
+    expect(rowById(view, 'pool-status')).toMatchObject({
+      value: 'Active (status 0)',
+      source: 'Blend testnet pool · get_config',
+      asOf: AS_OF,
+    })
+    expect(rowById(view, 'usdc-reserve')).toMatchObject({
+      value: 'Enabled',
+      source: 'Blend testnet pool · get_reserve',
+    })
+    expect(rowById(view, 'utilization')).toMatchObject({
+      label: 'Pool utilization (live)',
+      value: '50.00%',
+      asOf: AS_OF,
+    })
+    expect(rowById(view, 'pool-cash').value).toBe('$100.00')
+    expect(rowById(view, 'strategy-balance').value).toBe('$90.00')
+    expect(rowById(view, 'vault-paused').value).toBe('No')
+    expect(rowById(view, 'lifeboat-state').value).toBe('Not engaged')
+    expect(rowById(view, 'pool-admin').value).toBe(`${ADMIN} · Single key (Horizon)`)
+    expect(rowById(view, 'gate-decision').value).toBe('Open')
+    expect(rowById(view, 'gate-decision').asOf).toBe(AS_OF)
   })
 
-  it('passes through unknown enum values verbatim rather than dropping the row', () => {
-    const view = buildPoolSafetyView({
-      facts: { ...FULL_FACTS, oracleType: field('stellar-reflector-v2') },
-      utilization: null,
+  it('shows message-only rejecting gate decisions and never invents missing values', () => {
+    const fullRead = okRead({ utilizationBps: 8500 })
+    const view = viewFor(fullRead)
+    expect(rowById(view, 'gate-decision').value).toBe(
+      'The pool is too full and withdrawals may be delayed. Deposits reopen when utilization falls below 85%.'
+    )
+    expect(rowById(view, 'gate-decision').value).not.toMatch(/POOL_FULL/)
+    const failed = buildPoolSafetyView({
+      facts: MAINNET_FACTS,
+      testnetPoolRead: { ok: false, missing: ['pool.get_config'], readAt: AS_OF },
+      evaluation: evaluateTestnetPool({ ok: false, missing: ['pool.get_config'], readAt: AS_OF }),
     })
-    expect(rowById(view, 'oracle').value).toBe('stellar-reflector-v2')
+    expect(rowById(failed, 'pool-cash').value).toBeNull()
+    expect(rowById(failed, 'vault-paused').value).toBeNull()
+    expect(rowById(failed, 'gate-decision').value).toBe(
+      'Pool condition cannot be checked right now. Please try again shortly.'
+    )
+    expect(rowById(failed, 'gate-decision').value).not.toMatch(/READ_FAILED/)
+  })
+
+  it('keeps mainnet Blend reputation separate and clearly labels it as not this testnet pool', () => {
+    const view = viewFor()
+    expect(view.reputation.label).toBe(MAINNET_REPUTATION_LABEL)
+    expect(view.reputation.label).toMatch(/mainnet/i)
+    expect(view.reputation.label).toMatch(/not this testnet pool/i)
+    const text = JSON.stringify(view)
+    expect(text).not.toContain('$127.2M')
+    expect(text).not.toMatch(/TVL from snapshot/i)
+    expect(text).not.toMatch(/Audited, TVL/i)
+    expect(view.reputation.rows.find((row) => row.id === 'reputation-audit').label).toMatch(
+      /mainnet/i
+    )
+    expect(view.reputation.rows.find((row) => row.id === 'reputation-audit').note).toMatch(
+      /not this testnet pool/i
+    )
+    expect(view.reputation.rows.find((row) => row.id === 'reputation-tvl')).toBeUndefined()
+  })
+
+  it('degrades to unavailable rows without throwing for empty/failed reads', () => {
+    const view = buildPoolSafetyView({ facts: null, testnetPoolRead: null, evaluation: null })
+    expect(view.rows.length).toBeGreaterThan(0)
+    expect(rowById(view, 'utilization').value).toBeNull()
+    expect(rowById(view, 'gate-decision').value).toBeNull()
+    expect(view.reputation.label).toBe(MAINNET_REPUTATION_LABEL)
+    for (const row of view.reputation.rows) expect(row.value).toBeNull()
   })
 })
 
 describe('formatters', () => {
-  it('formatUsdCompact compacts and rejects non-positive/non-numeric input', () => {
-    expect(formatUsdCompact(127_174_055)).toBe('$127.2M')
-    expect(formatUsdCompact(2_500_000_000)).toBe('$2.5B')
-    expect(formatUsdCompact(999)).toBe('$999')
-    expect(formatUsdCompact(0)).toBeNull()
-    expect(formatUsdCompact(-5)).toBeNull()
-    expect(formatUsdCompact(NaN)).toBeNull()
-    expect(formatUsdCompact('100')).toBeNull()
+  it('removes unused legacy helpers', () => {
+    expect(poolSafetyModule.formatUsdCompact).toBeUndefined()
+    expect(poolSafetyModule.readPoolUtilization).toBeUndefined()
   })
 
   it('formatUtilizationBps bounds to 0..10000 bps', () => {
@@ -117,88 +146,88 @@ describe('formatters', () => {
     expect(formatUtilizationBps(-1)).toBeNull()
     expect(formatUtilizationBps(null)).toBeNull()
   })
-})
 
-describe('readPoolUtilization (live reserve read)', () => {
-  const reserve = (bSupply, dSupply) => ({
-    data: {
-      b_supply: String(bSupply),
-      b_rate: '1000000000000',
-      d_supply: String(dSupply),
-      d_rate: '1000000000000',
-    },
-  })
-
-  it('computes utilization bps from get_reserve with a read timestamp', async () => {
-    const readContractImpl = vi.fn(async () => reserve(1_000_0000000, 653_2000000))
-    const out = await readPoolUtilization({
-      poolAddress: 'CPOOL',
-      tokenAddress: 'CTOKEN',
-      readContractImpl,
-      nowMs: AS_OF,
-    })
-    expect(out).toEqual({ bps: 6532, asOf: AS_OF })
-    expect(readContractImpl).toHaveBeenCalledWith({
-      contract: 'CPOOL',
-      method: 'get_reserve',
-      args: [{ addr: 'CTOKEN' }],
-      server: undefined,
-    })
-  })
-
-  it('fails soft to null on RPC failure or an empty pool (never a 0% guess)', async () => {
-    await expect(
-      readPoolUtilization({
-        readContractImpl: async () => {
-          throw new Error('rpc down')
-        },
-      })
-    ).resolves.toBeNull()
-    await expect(
-      readPoolUtilization({ readContractImpl: async () => reserve(0, 0) })
-    ).resolves.toBeNull()
+  it('formatUsdcUnits formats 7dp BigInt amounts and rejects malformed input', () => {
+    expect(formatUsdcUnits(100_0000000n)).toBe('$100.00')
+    expect(formatUsdcUnits(0n)).toBe('$0.00')
+    expect(formatUsdcUnits(1n)).toBe('$0.00')
+    expect(formatUsdcUnits('100')).toBeNull()
+    expect(formatUsdcUnits(-1n)).toBeNull()
+    expect(formatUsdcUnits(null)).toBeNull()
   })
 })
 
 describe('loadPoolSafety (composer)', () => {
-  it('composes resolved facts with live utilization', async () => {
-    const view = await loadPoolSafety({
-      resolveImpl: () => ({ facts: FULL_FACTS }),
-      readContractImpl: async () => ({
-        data: {
-          b_supply: '10000000000',
-          b_rate: '1000000000000',
-          d_supply: '5000000000',
-          d_rate: '1000000000000',
-        },
-      }),
-      nowMs: AS_OF,
+  it('reads live testnet pool state through the injected readContract and separates reputation', async () => {
+    const readContractImpl = vi.fn(async ({ contract, method }) => {
+      if (method === 'paused') return false
+      if (method === 'lifeboat_state')
+        return { derisked: false, mandate_expiry: 0n, authority: null }
+      if (method === 'get_config') return { status: 0, bstop_rate: 0n }
+      if (method === 'get_reserve') {
+        return {
+          config: { enabled: true },
+          data: {
+            b_supply: '10000000000',
+            b_rate: '1000000000000',
+            d_supply: '5000000000',
+            d_rate: '1000000000000',
+          },
+        }
+      }
+      if (method === 'balance') return contract === 'CSTRAT' ? 90_0000000n : 100_0000000n
+      if (method === 'get_admin') return ADMIN
+      throw new Error(`unexpected ${method}`)
     })
-    expect(rowById(view, 'tvl').value).toBe('$127.2M')
+    const view = await loadPoolSafety({
+      resolveImpl: () => ({ facts: MAINNET_FACTS }),
+      readContractImpl,
+      readContract: readContractImpl,
+      fetchImpl: vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          thresholds: { low_threshold: 0, med_threshold: 0, high_threshold: 0 },
+          signers: [{ key: ADMIN, weight: 1, type: 'ed25519_public_key' }],
+        }),
+      })),
+      nowMs: AS_OF,
+      vaultAddress: 'CVAULT',
+      poolAddress: 'CPOOL',
+      tokenAddress: 'CUSDC',
+      strategyAddress: 'CSTRAT',
+    })
     expect(rowById(view, 'utilization').value).toBe('50.00%')
+    expect(rowById(view, 'pool-cash').value).toBe('$100.00')
+    expect(rowById(view, 'gate-decision').value).toBe('Open')
+    expect(view.reputation.label).toMatch(/not this testnet pool/i)
   })
 
-  it('never throws: a failed resolve still yields an all-unavailable view', async () => {
+  it('never throws: failed resolve and failed reads still yield an unavailable/testnet view', async () => {
     const view = await loadPoolSafety({
       resolveImpl: () => {
-        throw new Error('no eligibility facts')
+        throw new Error('no facts')
       },
       readContractImpl: async () => {
         throw new Error('rpc down')
       },
+      nowMs: AS_OF,
     })
-    expect(view.rows).toHaveLength(8)
-    for (const row of view.rows) expect(row.value).toBeNull()
+    expect(rowById(view, 'pool-cash').value).toBeNull()
+    expect(rowById(view, 'gate-decision').value).toBe(
+      'Pool condition cannot be checked right now. Please try again shortly.'
+    )
+    expect(rowById(view, 'gate-decision').value).not.toMatch(/READ_FAILED/)
+    for (const row of view.reputation.rows) expect(row.value).toBeNull()
   })
 })
 
 describe('initialPoolSafetyView (snapshot first paint)', () => {
-  it('resolves the real blend-usdc snapshot with zero I/O', () => {
+  it('does no network I/O and does not show mainnet TVL as a testnet pool metric', () => {
     const view = initialPoolSafetyView()
-    expect(view.poolLabel).toBe('Blend USDC (Stellar)')
-    expect(rowById(view, 'tvl').value).toBe('$127.2M')
-    // Live-only rows start unavailable until the explicit refresh.
+    expect(view.poolLabel).toBe('Blend USDC (Stellar testnet)')
+    expect(rowById(view, 'pool-cash').value).toBeNull()
     expect(rowById(view, 'utilization').value).toBeNull()
-    expect(rowById(view, 'backstop').value).toBeNull()
+    expect(JSON.stringify(view)).not.toContain('$127.2M')
+    expect(view.reputation.label).toMatch(/not this testnet pool/i)
   })
 })

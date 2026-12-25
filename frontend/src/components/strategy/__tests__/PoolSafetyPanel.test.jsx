@@ -1,64 +1,109 @@
 // frontend/src/components/strategy/__tests__/PoolSafetyPanel.test.jsx
-// P0 G3 pool-safety panel: full data renders with source+freshness, partial data renders
-// "Unavailable" rows, and a failed live fetch never crashes the review screen.
+// Pool-safety panel shows actual testnet readings with mainnet Blend reputation separated.
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import * as axeMatchers from 'vitest-axe/matchers'
 import { PoolSafetyPanel, PoolSafetySection } from '../PoolSafetyPanel.jsx'
-import { buildPoolSafetyView } from '../../../strategy/poolSafety.js'
+import {
+  buildPoolSafetyView,
+  initialPoolSafetyView,
+  MAINNET_REPUTATION_LABEL,
+} from '../../../strategy/poolSafety.js'
+import { evaluateTestnetPool } from '../../../strategy/testnetPoolGate.js'
 
 expect.extend(axeMatchers)
 afterEach(cleanup)
 
 const AS_OF = Date.parse('2026-09-01T00:00:00Z')
+const ADMIN = 'GATALTGTWIOT6BUDBCZM3Q4QO4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
 const field = (value, source = 'snapshot', asOf = AS_OF) => ({ value, source, asOf })
 
-const FULL_FACTS = {
-  audit: field('audited'),
-  adminKey: field('timelock_multisig'),
-  oracleType: field('circuit_breaker'),
+const MAINNET_FACTS = {
   tvl: field(127_174_055),
+  audit: field('audited'),
+  oracleType: field('circuit_breaker'),
+  adminKey: field('timelock_multisig'),
+  poolClass: field('curated'),
   collateralLiquidityDepthUsd: field(1_000_000),
   supplierConcentrationPct: field(25),
 }
 
-const fullSafety = (over = {}) =>
-  buildPoolSafetyView({
-    facts: FULL_FACTS,
-    poolLabel: 'Blend USDC (Stellar)',
-    utilization: { bps: 6532, asOf: AS_OF },
+const okRead = (over = {}) => ({
+  ok: true,
+  readAt: AS_OF,
+  state: {
+    vaultPaused: false,
+    lifeboatDerisked: false,
+    poolStatus: 0,
+    usdcEnabled: true,
+    utilizationBps: 6532,
+    poolCash: 100_0000000n,
+    strategyBalance: 90_0000000n,
+    poolAdmin: ADMIN,
+    adminKeyType: 'single_key',
+    ...over,
+  },
+})
+
+const fullSafety = (over = {}) => {
+  const read = over.read ?? okRead()
+  return buildPoolSafetyView({
+    facts: MAINNET_FACTS,
+    testnetPoolRead: read,
+    evaluation: evaluateTestnetPool(read),
     ...over,
   })
+}
 
-describe('PoolSafetyPanel — full data', () => {
-  it('renders every checklist row with its source and freshness date', () => {
+describe('PoolSafetyPanel — testnet readings', () => {
+  it('renders actual testnet pool readings and separates mainnet reputation', () => {
     render(<PoolSafetyPanel safety={fullSafety()} />)
-    expect(screen.getByText('Pool safety · Blend USDC (Stellar)')).toBeTruthy()
-    expect(screen.getByText('$127.2M')).toBeTruthy()
+    expect(screen.getByText('Pool safety · Blend USDC (Stellar testnet)')).toBeTruthy()
+    expect(screen.getByText('Active (status 0)')).toBeTruthy()
+    expect(screen.getByText('Enabled')).toBeTruthy()
     expect(screen.getByText('65.32%')).toBeTruthy()
-    expect(screen.getByText('Circuit breaker')).toBeTruthy()
-    expect(screen.getByText('Timelock + multisig')).toBeTruthy()
-    expect(screen.getByText('Audited')).toBeTruthy()
-    // Each row names its source; dated rows carry the as-of date.
-    expect(screen.getAllByText(/Snapshot/).length).toBeGreaterThan(0)
-    expect(screen.getByText(/Blend pool · live RPC/)).toBeTruthy()
-    expect(screen.getAllByText(/as of 2026-09-01/).length).toBeGreaterThan(0)
+    expect(screen.getByText('$100.00')).toBeTruthy()
+    expect(screen.getByText('$90.00')).toBeTruthy()
+    expect(screen.getByText('No')).toBeTruthy()
+    expect(screen.getByText('Not engaged')).toBeTruthy()
+    expect(screen.getByText(/Single key \(Horizon\)/)).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
+    const text = document.body.textContent
+    expect(text).toContain(MAINNET_REPUTATION_LABEL)
+    expect(text).toMatch(/Audited \(mainnet Blend only, not this testnet pool\)/)
+    expect(text).not.toContain('$127.2M')
+    expect(text).not.toMatch(/TVL from snapshot/i)
+    expect(text).not.toMatch(/Audited, TVL/i)
   })
 
-  it('has zero axe violations for a fully-populated panel', async () => {
+  it('has zero axe violations for a populated panel', async () => {
     const { container } = render(<PoolSafetyPanel safety={fullSafety()} />)
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('keeps mainnet reputation visibly separate from testnet pool readings', () => {
+    render(<PoolSafetyPanel safety={fullSafety()} />)
+    const rep = screen.getByText(MAINNET_REPUTATION_LABEL).closest('section')
+    expect(rep).toBeTruthy()
+    expect(within(rep).getAllByText(/not this testnet pool/i).length).toBeGreaterThan(0)
+    expect(within(rep).queryByText('Current testnet pool')).toBeNull()
   })
 })
 
 describe('PoolSafetyPanel — partial data', () => {
-  it('renders Unavailable rows (never a guessed number) when data is missing', () => {
-    render(<PoolSafetyPanel safety={buildPoolSafetyView({ facts: null, utilization: null })} />)
-    // 8 rows, all unavailable — including the structurally-unavailable backstop row.
-    expect(screen.getAllByText('Unavailable')).toHaveLength(8)
-    expect(screen.getByText(/No on-chain backstop read is wired yet/)).toBeTruthy()
+  it('renders Unavailable rows (never a guessed number) when reads fail', () => {
+    render(
+      <PoolSafetyPanel
+        safety={fullSafety({ read: { ok: false, missing: ['x'], readAt: AS_OF } })}
+      />
+    )
+    expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0)
+    expect(
+      screen.getByText('Pool condition cannot be checked right now. Please try again shortly.')
+    ).toBeTruthy()
+    expect(screen.queryByText(/READ_FAILED/)).toBeNull()
   })
 
   it('renders nothing when safety itself is absent', () => {
@@ -68,31 +113,37 @@ describe('PoolSafetyPanel — partial data', () => {
 })
 
 describe('PoolSafetySection — explicit live refresh', () => {
-  it('mounts snapshot rows without fetching (zero I/O on mount)', () => {
+  it('mounts without fetching and does not present mainnet TVL as testnet pool data', () => {
     const loadSafety = vi.fn(async () => fullSafety())
     render(<PoolSafetySection loadSafety={loadSafety} />)
     expect(loadSafety).not.toHaveBeenCalled()
-    expect(screen.getByText('$127.2M')).toBeTruthy()
-    // Utilization starts unavailable until the explicit refresh.
-    expect(screen.getByText('Pool utilization (live)')).toBeTruthy()
+    expect(screen.queryByText('$127.2M')).toBeNull()
+    expect(screen.getAllByText('Unavailable').length).toBeGreaterThan(0)
   })
 
-  it('refreshes live figures on click and updates the utilization row', async () => {
+  it('refreshes live testnet readings on click', async () => {
     const loadSafety = vi.fn(async () => fullSafety())
     render(<PoolSafetySection loadSafety={loadSafety} />)
     fireEvent.click(screen.getByRole('button', { name: /Refresh live figures/ }))
     expect(loadSafety).toHaveBeenCalledTimes(1)
     expect(await screen.findByText('65.32%')).toBeTruthy()
+    expect(screen.getByText('Open')).toBeTruthy()
   })
 
-  it('a failed live fetch keeps the snapshot rows — the review never crashes', async () => {
+  it('a failed live fetch keeps the previous rows — the review never crashes', async () => {
     const loadSafety = vi.fn(async () => {
       throw new Error('rpc down')
     })
     render(<PoolSafetySection loadSafety={loadSafety} />)
     fireEvent.click(screen.getByRole('button', { name: /Refresh live figures/ }))
-    // Still the snapshot TVL afterwards (findByText retries through the async refresh).
-    expect(await screen.findByText('$127.2M')).toBeTruthy()
-    expect(screen.queryByText('65.32%')).toBeNull()
+    expect((await screen.findAllByText('Unavailable')).length).toBeGreaterThan(0)
+    expect(screen.getByText('Pool safety · Blend USDC (Stellar testnet)')).toBeTruthy()
+  })
+})
+
+describe('initialPoolSafetyView', () => {
+  it('has no old mainnet snapshot metric in the initial panel', () => {
+    const view = initialPoolSafetyView()
+    expect(JSON.stringify(view)).not.toContain('$127.2M')
   })
 })
