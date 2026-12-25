@@ -57,7 +57,9 @@ function ceilDivBigInt(a, b) {
  * This is `simpanan - required - pembulatan_bToken` where the bToken rounding loss is the
  * exact difference produced by those two Blend conversions (not a fixed rate-based constant).
  * Returns `null` for malformed (negative / overflowing-parse) pool data so the caller treats
- * it as a failed read and takes no action this ledger. Token amounts stay BigInt.
+ * it as a failed read. For an already-derisked vault that only makes the retry ineligible;
+ * first rescue, alarm, and resume decisions do not depend on these readings. Token amounts
+ * stay BigInt.
  * @returns {{position: bigint, free: bigint, withdrawable: bigint} | null}
  */
 export function computeStrategyLiquidity(reserve, bTokens, poolCash) {
@@ -289,7 +291,8 @@ async function readPendingInterest(server, env, simSource, poolAddress, strategy
 /** Read every registered strategy's live position and currently-withdrawable amount from the
  * Blend pool(s), using `computeStrategyLiquidity`'s exact partial-liquidity formula. Throws on
  * any malformed/failed read so `readLifeboatChainState`'s bestEffort turns it into explicit
- * nulls and the radar takes no action that ledger. */
+ * nulls; those nulls only suppress derisk retry while already derisked, not the initial
+ * rescue, alarm, or resume decisions. */
 async function readStrategyLiquidity(server, env, simSource) {
   // Registered strategies come from the existing vault public view `strategies()`
   // (soroban/contracts/autofarm_vault/src/lib.rs `pub fn strategies`, delegating to
@@ -475,7 +478,8 @@ export async function readLifeboatChainState(env) {
   );
 
   // Strategy positions + free liquidity for the derisk retry path. Explicit null on any read
-  // failure (bestEffort) tells the radar/decision to take no action this ledger.
+  // failure (bestEffort) only blocks the retry; initial derisk, alarm, and resume keep their
+  // origin/main behavior.
   const strategyLiquidity = await bestEffort(
     'lifeboat:strategyLiquidity',
     () => readStrategyLiquidity(server, env, simSource),

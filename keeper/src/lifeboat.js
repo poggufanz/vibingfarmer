@@ -52,53 +52,65 @@ function engageReason(state, config) {
   return null;
 }
 
-export function decideLifeboat(state, config) {
-  const mandateOk = state.mandateExpiry > 0 && state.nowTs < state.mandateExpiry;
-  // Explicit null from the chain reader means the strategy/free-liquidity read failed this
-  // ledger: fail closed and take no action at all rather than guess (undefined is accepted
-  // only for callers/tests using the pre-lifeboat-retry state shape).
-  if (state.remaining === null || state.freeLiquidity === null || state.withdrawable === null) {
+function completeLiquidity(state) {
+  return (
+    state.remaining !== null &&
+    state.remaining !== undefined &&
+    state.freeLiquidity !== null &&
+    state.freeLiquidity !== undefined &&
+    state.withdrawable !== null &&
+    state.withdrawable !== undefined
+  );
+}
+
+function toBigIntOrNull(value) {
+  try {
+    return BigInt(value);
+  } catch {
     return null;
   }
+}
+
+export function decideLifeboat(state, config) {
+  const mandateOk = state.mandateExpiry > 0 && state.nowTs < state.mandateExpiry;
   if (!state.derisked) {
     const reason = engageReason(state, config);
     if (reason === null) return null;
     // Fail-closed: danger without a live mandate cannot act — surface it loudly instead.
+    // Exactly origin/main: failed strategy/liquidity reads must not block this first rescue
+    // or its alarm.
     return mandateOk ? { type: 'derisk', reason } : { type: 'alarm', reason };
   }
 
-  const liquidityKnown = state.remaining !== undefined && state.freeLiquidity !== undefined;
-  if (liquidityKnown) {
-    const remaining = BigInt(state.remaining);
-    const free = BigInt(state.freeLiquidity);
-    if (remaining > 0n) {
-      const withdrawable =
-        state.withdrawable !== undefined
-          ? BigInt(state.withdrawable)
-          : remaining < free
-            ? remaining
-            : free;
-      // Retry only while funds remain, free pool liquidity exists, the mandate is live, the
-      // radar's no-progress backoff is not active, and the pull is worth >= 1 USDC.
-      const knownReasons = Object.values(REASON);
-      if (
-        mandateOk &&
-        free > 0n &&
-        withdrawable >= MIN_RETRY_AMOUNT &&
-        state.retryReady !== false &&
-        knownReasons.includes(state.retryReason)
-      ) {
-        // Reuse the existing reason from the initial derisk (radar memo) — never invent an
-        // undocumented retry reason code. If the radar restarted while derisked there is no
-        // on-chain reason getter, so this fails closed (no retry) until owner defines one.
-        return { type: 'derisk', reason: state.retryReason };
-      }
-      // Still leftovers: never resume (which would let compound re-supply into the pool)
-      // until the vault's strategies are actually emptied.
-      return null;
+  if (mandateOk && state.retryReady !== false && completeLiquidity(state)) {
+    const remaining = toBigIntOrNull(state.remaining);
+    const free = toBigIntOrNull(state.freeLiquidity);
+    const withdrawable = toBigIntOrNull(state.withdrawable);
+    // Retry only while funds remain, free pool liquidity exists, the pull is worth >= 1 USDC,
+    // the mandate is live, and the radar's no-progress cooldown allows it.
+    if (
+      remaining !== null &&
+      free !== null &&
+      withdrawable !== null &&
+      remaining > 0n &&
+      free > 0n &&
+      withdrawable >= MIN_RETRY_AMOUNT
+    ) {
+      const validStored = Object.values(REASON).includes(state.retryReason)
+        ? state.retryReason
+        : null;
+      // Owner decision on retry reason: reason_code is only an event label, not state the
+      // vault uses. Leftover funds are normal while the pool is near 100% utilized, and
+      // stopping the rescue just because a radar restart lost the memoized reason would be
+      // worse. Priority: valid stored memo reason -> active danger signal (existing
+      // engageReason priority) -> REASON.UTIL_SPIKE fallback. No new reason code or contract.
+      const reason = validStored ?? engageReason(state, config) ?? REASON.UTIL_SPIKE;
+      return { type: 'derisk', reason };
     }
   }
 
+  // Retry not eligible: always evaluate resume using the origin/main conditions, regardless
+  // of leftover strategy funds or failed/incomplete strategy readings.
   if (mandateOk && state.normalStreak >= config.allClearLedgers) return { type: 'resume' };
   return null;
 }
