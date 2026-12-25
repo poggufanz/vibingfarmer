@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEffect, useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import SettingsPage from '../SettingsPage.jsx'
+import { Dialog } from '../../components/pocket/Primitives.jsx'
 
 const knownGrant = (overrides = {}) => ({
   state: 'known',
@@ -71,8 +74,18 @@ const readyBaseView = {
   revokeCopy: 'Relayer copy only.',
 }
 
+function currentSettingsEntry() {
+  const pathname = typeof window === 'undefined' ? '' : window.location.pathname
+  if (!pathname) return '/settings'
+  return `${pathname}${window.location.search}${window.location.hash}`
+}
+
 function renderSettings(props = {}) {
-  return render(<SettingsPage {...baseProps} {...props} />)
+  return render(
+    <MemoryRouter initialEntries={[currentSettingsEntry()]}>
+      <SettingsPage {...baseProps} {...props} />
+    </MemoryRouter>
+  )
 }
 
 beforeEach(() => {
@@ -227,11 +240,13 @@ describe('SettingsPage route tab handoff', () => {
     expect(document.activeElement).toBe(walletTab)
 
     rerender(
-      <SettingsPage
-        {...baseProps}
-        mandateView={{ ...readyBaseView, primaryCopy: 'Updated source-backed mandate copy.' }}
-        connected
-      />
+      <MemoryRouter initialEntries={['/settings?tab=wallet#base-mandate']}>
+        <SettingsPage
+          {...baseProps}
+          mandateView={{ ...readyBaseView, primaryCopy: 'Updated source-backed mandate copy.' }}
+          connected
+        />
+      </MemoryRouter>
     )
 
     expect(document.activeElement).toBe(walletTab)
@@ -534,6 +549,94 @@ describe('SettingsPage route tab handoff', () => {
       expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
       expect(screen.getByRole('button', { name: 'Revoke grant' }).disabled).toBe(false)
       expect(screen.queryByText('No active permission.')).toBeNull()
+    })
+  })
+
+  describe('My Money navigation without a full page reload', () => {
+    const owner = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+
+    function LocationProbe() {
+      const location = useLocation()
+      return <output data-testid="route-probe">{location.pathname}</output>
+    }
+
+    function MountCounter({ onMount, children }) {
+      useEffect(() => {
+        onMount()
+      }, [onMount])
+      return children
+    }
+
+    function PageNavigationHarness({ onMount }) {
+      return (
+        <MemoryRouter initialEntries={['/settings?tab=wallet']}>
+          <MountCounter onMount={onMount}>
+            <Routes>
+              <Route
+                path="/settings"
+                element={<SettingsPage {...baseProps} userAddress={owner} grant={knownGrant()} />}
+              />
+              <Route path="/home" element={<LocationProbe />} />
+            </Routes>
+          </MountCounter>
+        </MemoryRouter>
+      )
+    }
+
+    function ModalNavigationHarness({ onMount }) {
+      const [open, setOpen] = useState(true)
+      const close = () => setOpen(false)
+      return (
+        <MemoryRouter initialEntries={['/settings?tab=wallet']}>
+          <MountCounter onMount={onMount}>
+            <Routes>
+              <Route
+                path="/settings"
+                element={<output data-testid="settings-route">settings</output>}
+              />
+              <Route path="/home" element={<LocationProbe />} />
+            </Routes>
+            <Dialog open={open} onClose={close} label="Settings">
+              <SettingsPage
+                {...baseProps}
+                userAddress={owner}
+                grant={knownGrant()}
+                onClose={close}
+              />
+            </Dialog>
+            <output data-testid="modal-open-state">{String(open)}</output>
+          </MountCounter>
+        </MemoryRouter>
+      )
+    }
+
+    it('navigates from the Settings page to /home without remounting the app shell', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+      const onMount = vi.fn()
+
+      render(<PageNavigationHarness onMount={onMount} />)
+
+      const link = screen.getByRole('link', { name: 'My Money' })
+      expect(link.getAttribute('href')).toBe('/home')
+      fireEvent.click(link)
+
+      expect(screen.getByTestId('route-probe').textContent).toBe('/home')
+      expect(onMount).toHaveBeenCalledTimes(1)
+    })
+
+    it('closes the Settings modal and navigates to /home without remounting the app shell', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+      const onMount = vi.fn()
+
+      render(<ModalNavigationHarness onMount={onMount} />)
+
+      expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('link', { name: 'My Money' }))
+
+      expect(screen.getByTestId('route-probe').textContent).toBe('/home')
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+      expect(screen.getByTestId('modal-open-state').textContent).toBe('false')
+      expect(onMount).toHaveBeenCalledTimes(1)
     })
   })
 

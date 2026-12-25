@@ -4992,9 +4992,11 @@ const App = () => {
   // render the same element, so the two surfaces cannot drift apart (route stays the
   // deep-linkable full-page surface for ?tab=wallet#base-mandate; the modal is the in-place
   // popup the TopBar Settings row opens without moving the URL).
+  const closeSettings = () => setSettingsOpen(false)
   const settingsPageProps = {
     userAddress: realAddress,
     walletPhase,
+    onClose: closeSettings,
     grant: moneyGrant,
     onRevokeGrant: handleRevokeGrant,
     revokePending: moneyGrantPending,
@@ -5223,7 +5225,7 @@ const App = () => {
             the URL. Close via onClose + Escape/backdrop (owned by Dialog). */}
         <Dialog
           open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
+          onClose={closeSettings}
           label="Settings"
           className="pc-settings-dialog"
         >

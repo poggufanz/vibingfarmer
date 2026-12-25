@@ -2,6 +2,7 @@
 // Full settings panel. Agent config lives in app state (yv_agent_settings); the rest
 // persists via settingsStore (individual yv_* keys). Renders when view === 'settings'.
 import React, { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { VENICE_BASE_URL, DEEPSEEK_BASE_URL } from '../config.js'
 import {
   SOROBAN_REGISTRY_ADDRESS,
@@ -207,6 +208,7 @@ const withTimeout = (ms) => {
 export default function SettingsPage({
   userAddress,
   walletPhase = 'none',
+  onClose = null,
   grant = null,
   onRevokeGrant,
   revokePending = false,
@@ -951,7 +953,10 @@ export default function SettingsPage({
                             <p className="pc-settings-grant-note">
                               Stops agents from taking more money from your wallet. Money already
                               with agents or in the vault stays there. To stop one agent, go to{' '}
-                              <a href="/home">My Money</a>.
+                              <Link to="/home" onClick={() => onClose?.()}>
+                                My Money
+                              </Link>
+                              .
                             </p>
                           </>
                         )}
