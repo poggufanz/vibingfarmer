@@ -147,6 +147,34 @@ export async function readAgentSigner(agentAddress, { server } = {}) {
   }
 }
 
+/** Only a decoded, non-negative SEP-41 allowance is usable; any failed/malformed read is null. */
+function normalizeAllowance(value) {
+  return typeof value === 'bigint' && value >= 0n ? value : null
+}
+
+/**
+ * Current SEP-41 allowance granted by an agent to its vault/target on the agent's token:
+ * `token.allowance(from=agent, spender=vault)`. Returns null on any RPC/decode failure — never
+ * 0 and never "assume enough" — so callers fail closed instead of reusing an unfundable agent.
+ * @param {string} agentAddress C... agent_account address
+ * @param {{token?:string, spender?:string, server?:object}} p
+ * @returns {Promise<bigint|null>}
+ */
+export async function readAgentAllowance(agentAddress, { token, spender, server } = {}) {
+  if (!token || !spender) return null
+  try {
+    const amount = await readContract({
+      contract: token,
+      method: 'allowance',
+      args: [{ addr: agentAddress }, { addr: spender }],
+      server,
+    })
+    return normalizeAllowance(amount)
+  } catch {
+    return null
+  }
+}
+
 /**
  * Deterministic 0x-prefixed sha256 fingerprint of an on-chain agent scope, for cheap
  * change-detection (Task 5's reuse preflight: "did anything about this scope move since I last
@@ -193,9 +221,10 @@ export function computeScopeFingerprint({
  * deciding anything, and an all-or-nothing decision must never have side-effected the cache while
  * merely looking. Kept alongside `takeReusableAgent` for compatibility until orchestration
  * migrates to the preflight (reusePreflight.js).
- * @param {{owner, vault, network, nowSec?, server?, readScope?, readSigner?, storage?}} p
+ * @param {{owner, vault, network, nowSec?, server?, readScope?, readSigner?, readAllowance?,
+ *          storage?}} p
  * @returns {Promise<Array<{agentAddress:string, entry:CachedAgent, scope:object|null,
- *          signer:Uint8Array|null, scopeFingerprint:string|null}>>}
+ *          signer:Uint8Array|null, allowance:bigint|null, scopeFingerprint:string|null}>>}
  */
 export async function inspectReusableAgents({
   owner,
@@ -204,6 +233,7 @@ export async function inspectReusableAgents({
   server,
   readScope = readAgentScope,
   readSigner = readAgentSigner,
+  readAllowance = readAgentAllowance,
   storage,
 }) {
   const entries = loadCachedAgents({ owner, vault, network, storage })
@@ -213,11 +243,24 @@ export async function inspectReusableAgents({
       readScope(entry.agentAddress, { server }),
       readSigner(entry.agentAddress, { server }),
     ])
+    let allowance = null
+    if (scope) {
+      const token = scope.token
+      const spender = scope.target ?? scope.vault ?? vault
+      try {
+        allowance = normalizeAllowance(
+          await readAllowance(entry.agentAddress, { token, spender, server })
+        )
+      } catch {
+        allowance = null
+      }
+    }
     rows.push({
       agentAddress: entry.agentAddress,
       entry,
       scope,
       signer,
+      allowance,
       scopeFingerprint: scope
         ? computeScopeFingerprint({
             owner: scope.owner,
@@ -480,11 +523,13 @@ export async function inspectAgentsV4({
 
 /**
  * Find one reusable cached agent for this run: local expiry pre-filter first (free), then the
- * authoritative on-chain scope_of() check. Invalid entries (expired / revoked / drained /
- * wrong owner-vault) are PRUNED from the cache; entries whose scope read failed are kept but
- * not reused (never trust a blind cache hit). The taken entry STAYS cached — its own on-chain
- * scope self-invalidates once this run spends the cap; `exclude` prevents two workers of the
- * SAME run from adopting one agent before any deposit has spent anything.
+ * authoritative on-chain scope_of() check, then the agent->vault SEP-41 allowance check. Invalid
+ * scope entries (expired / revoked / drained / wrong owner-vault) are PRUNED from the cache;
+ * entries whose scope read failed, or whose allowance read failed / is below `amount`, are kept
+ * but not reused (never trust a blind cache hit) and the search continues to the next candidate.
+ * The taken entry STAYS cached — its own on-chain scope self-invalidates once this run spends the
+ * cap; `exclude` prevents two workers of the SAME run from adopting one agent before any deposit
+ * has spent anything.
  * @returns {Promise<CachedAgent|null>}
  */
 export async function takeReusableAgent({
@@ -496,6 +541,7 @@ export async function takeReusableAgent({
   exclude,
   server,
   readScope = readAgentScope,
+  readAllowance = readAgentAllowance,
   storage,
 }) {
   const entries = loadCachedAgents({ owner, vault, network, storage })
@@ -515,6 +561,20 @@ export async function takeReusableAgent({
       continue
     }
     if (isScopeReusable({ scope, owner, vault, amount, nowSec })) {
+      const token = scope.token
+      const spender = scope.target ?? scope.vault ?? vault
+      let allowance = null
+      try {
+        allowance = normalizeAllowance(
+          await readAllowance(entry.agentAddress, { token, spender, server })
+        )
+      } catch {
+        allowance = null
+      }
+      if (allowance === null || allowance < BigInt(amount)) {
+        keep.push(entry) // allowance read failed or too small — keep, try the next candidate
+        continue
+      }
       taken = entry
       keep.push(entry)
     }

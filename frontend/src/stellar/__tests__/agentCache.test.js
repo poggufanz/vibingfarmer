@@ -16,6 +16,7 @@ import {
   isScopeReusable,
   takeReusableAgent,
   readAgentSigner,
+  readAgentAllowance,
   computeScopeFingerprint,
   inspectReusableAgents,
   inspectAgentsV4,
@@ -171,6 +172,8 @@ describe('takeReusableAgent', () => {
     amount: 100000000n,
     nowSec: NOW,
     storage,
+    readScope: async () => scope(),
+    readAllowance: async () => 1_000_000_000n,
     ...over,
   })
 
@@ -247,6 +250,82 @@ describe('takeReusableAgent', () => {
     const taken = await takeReusableAgent(takeArgs({ readScope: async () => rolled }))
     expect(taken?.agentAddress).toBe('CAGENT1')
   })
+
+  test('reads allowance with the scope token and vault/target spender', async () => {
+    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
+    const readAllowance = vi.fn(async () => 100_000_000n)
+    const taken = await takeReusableAgent(
+      takeArgs({
+        readScope: async () => scopeV3(),
+        readAllowance,
+        server: { tag: 'srv' },
+      })
+    )
+    expect(taken?.agentAddress).toBe('CAGENT1')
+    expect(readAllowance).toHaveBeenCalledWith('CAGENT1', {
+      token: 'CTOKEN',
+      spender: VAULT,
+      server: { tag: 'srv' },
+    })
+  })
+
+  test('reuses an agent whose allowance exactly covers the amount', async () => {
+    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
+    const taken = await takeReusableAgent(takeArgs({ readAllowance: async () => 100_000_000n }))
+    expect(taken?.agentAddress).toBe('CAGENT1')
+  })
+
+  test('keeps but skips an agent whose allowance is below the amount', async () => {
+    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
+    const taken = await takeReusableAgent(takeArgs({ readAllowance: async () => 99_999_999n }))
+    expect(taken).toBeNull()
+    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toHaveLength(1)
+  })
+
+  test('keeps but skips an agent whose allowance read fails (null or rejection)', async () => {
+    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
+    expect(await takeReusableAgent(takeArgs({ readAllowance: async () => null }))).toBeNull()
+    expect(
+      await takeReusableAgent(
+        takeArgs({
+          readAllowance: async () => {
+            throw new Error('rpc down')
+          },
+        })
+      )
+    ).toBeNull()
+    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toHaveLength(1)
+  })
+
+  test('moves to the next candidate when the first has an insufficient or unread allowance', async () => {
+    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
+    saveCachedAgent({
+      owner: OWNER,
+      vault: VAULT,
+      network: NET,
+      entry: entry({ agentAddress: 'CAGENT2', secret: 'SSECRET2' }),
+      storage,
+    })
+    const readAllowance = vi.fn(async (agentAddress) =>
+      agentAddress === 'CAGENT1' ? null : 100_000_000n
+    )
+    const taken = await takeReusableAgent(takeArgs({ readAllowance }))
+    expect(taken?.agentAddress).toBe('CAGENT2')
+    expect(taken?.secret).toBe('SSECRET2')
+    expect(
+      loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage }).map(
+        (e) => e.agentAddress
+      )
+    ).toEqual(['CAGENT1', 'CAGENT2'])
+
+    const shortFirst = vi.fn(async (agentAddress) =>
+      agentAddress === 'CAGENT1' ? 50_000_000n : 100_000_000n
+    )
+    const taken2 = await takeReusableAgent(
+      takeArgs({ readAllowance: shortFirst, exclude: new Set(['CAGENT2']) })
+    )
+    expect(taken2).toBeNull()
+  })
 })
 
 describe('readAgentSigner', () => {
@@ -265,6 +344,52 @@ describe('readAgentSigner', () => {
   test('an RPC/decode failure returns null, never throws', async () => {
     readContractMock.mockRejectedValue(new Error('rpc down'))
     expect(await readAgentSigner('CAGENT1', { server: {} })).toBeNull()
+  })
+})
+
+describe('readAgentAllowance', () => {
+  test('reads SEP-41 allowance(from=agent, spender=vault) on the agent token', async () => {
+    readContractMock.mockResolvedValue(250_000_000n)
+    const out = await readAgentAllowance('CAGENT1', {
+      token: 'CTOKEN',
+      spender: VAULT,
+      server: {},
+    })
+    expect(readContractMock).toHaveBeenCalledWith({
+      contract: 'CTOKEN',
+      method: 'allowance',
+      args: [{ addr: 'CAGENT1' }, { addr: VAULT }],
+      server: {},
+    })
+    expect(out).toBe(250_000_000n)
+  })
+
+  test('a confirmed zero allowance is 0n, distinct from a failed read', async () => {
+    readContractMock.mockResolvedValue(0n)
+    expect(
+      await readAgentAllowance('CAGENT1', { token: 'CTOKEN', spender: VAULT, server: {} })
+    ).toBe(0n)
+  })
+
+  test('an RPC/decode failure returns null, never 0', async () => {
+    readContractMock.mockRejectedValue(new Error('rpc down'))
+    expect(
+      await readAgentAllowance('CAGENT1', { token: 'CTOKEN', spender: VAULT, server: {} })
+    ).toBeNull()
+    readContractMock.mockResolvedValue(undefined)
+    expect(
+      await readAgentAllowance('CAGENT1', { token: 'CTOKEN', spender: VAULT, server: {} })
+    ).toBeNull()
+    readContractMock.mockResolvedValue(-1n)
+    expect(
+      await readAgentAllowance('CAGENT1', { token: 'CTOKEN', spender: VAULT, server: {} })
+    ).toBeNull()
+  })
+
+  test('missing token or spender returns null without an RPC call', async () => {
+    expect(await readAgentAllowance('CAGENT1', { token: 'CTOKEN' })).toBeNull()
+    expect(await readAgentAllowance('CAGENT1', { spender: VAULT })).toBeNull()
+    expect(readContractMock).not.toHaveBeenCalled()
   })
 })
 
@@ -308,6 +433,12 @@ describe('computeScopeFingerprint', () => {
   test('is a 0x-prefixed sha256 hex string', () => {
     expect(computeScopeFingerprint(ingredients)).toMatch(/^0x[0-9a-f]{64}$/)
   })
+
+  test('ignores allowance — it is not part of the scope fingerprint', () => {
+    expect(computeScopeFingerprint({ ...ingredients, allowance: 123n })).toBe(
+      computeScopeFingerprint(ingredients)
+    )
+  })
 })
 
 describe('inspectReusableAgents (non-mutating)', () => {
@@ -317,6 +448,7 @@ describe('inspectReusableAgents (non-mutating)', () => {
     network: NET,
     nowSec: NOW,
     storage,
+    readAllowance: async () => 1_000_000_000n,
     ...over,
   })
 
@@ -325,17 +457,60 @@ describe('inspectReusableAgents (non-mutating)', () => {
     expect(rows).toEqual([])
   })
 
-  test('returns one row per cached entry with scope + signer + scopeFingerprint', async () => {
+  test('returns one row per cached entry with scope + signer + allowance + scopeFingerprint', async () => {
     saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
     const readScope = vi.fn(async () => scope())
     const readSigner = vi.fn(async () => new Uint8Array(32).fill(4))
-    const rows = await inspectReusableAgents(args({ readScope, readSigner }))
+    const readAllowance = vi.fn(async () => 350_000_000n)
+    const rows = await inspectReusableAgents(args({ readScope, readSigner, readAllowance }))
     expect(rows).toHaveLength(1)
     expect(rows[0].agentAddress).toBe('CAGENT1')
     expect(rows[0].entry.secret).toBe('SSECRET1')
     expect(rows[0].scope).toEqual(scope())
     expect(rows[0].signer).toEqual(new Uint8Array(32).fill(4))
+    expect(rows[0].allowance).toBe(350_000_000n)
     expect(rows[0].scopeFingerprint).toMatch(/^0x[0-9a-f]{64}$/)
+    expect(readAllowance).toHaveBeenCalledWith('CAGENT1', {
+      token: 'CTOKEN',
+      spender: VAULT,
+      server: undefined,
+    })
+  })
+
+  test('reads allowance against a v3 scope target and returns null when the read fails', async () => {
+    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
+    const readAllowance = vi.fn(async () => {
+      throw new Error('rpc down')
+    })
+    const rows = await inspectReusableAgents(
+      args({
+        readScope: async () => scopeV3(),
+        readSigner: async () => new Uint8Array(32),
+        readAllowance,
+      })
+    )
+    expect(readAllowance).toHaveBeenCalledWith('CAGENT1', {
+      token: 'CTOKEN',
+      spender: VAULT,
+      server: undefined,
+    })
+    expect(rows[0].allowance).toBeNull()
+    // Failed allowance read must not disturb the scope fingerprint.
+    expect(rows[0].scopeFingerprint).toMatch(/^0x[0-9a-f]{64}$/)
+  })
+
+  test('does not read allowance when scope read failed, and leaves allowance null', async () => {
+    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
+    const readAllowance = vi.fn(async () => 100_000_000n)
+    const rows = await inspectReusableAgents(
+      args({
+        readScope: async () => null,
+        readSigner: async () => null,
+        readAllowance,
+      })
+    )
+    expect(readAllowance).not.toHaveBeenCalled()
+    expect(rows[0].allowance).toBeNull()
   })
 
   test('scopeFingerprint is null when the scope read fails (never fabricate one)', async () => {
