@@ -1170,6 +1170,28 @@ describe('PlanStage — B2: all destinations rejected shows the real reason', ()
     expect(screen.queryByText(/did not match the amount/i)).toBeNull()
   })
 
+  it('expired plus non-staleness reason: shows both without field names', async () => {
+    const facts = {
+      ...resolve('blend-usdc').facts,
+      poolClass: { value: 'community', source: 'snapshot', asOf: CAPTURED_AT },
+    }
+    const verdict = evaluate({ protocol: 'blend-usdc', facts }, EXPIRED_AT)
+    const review = {
+      candidates: buildEligibilityReview({
+        survivors: [],
+        dropped: [{ agent: { vault: { protocol: 'blend-usdc', chain: 'stellar' } }, verdict }],
+        nowMs: EXPIRED_AT,
+      }),
+    }
+    const message = `${EXPIRED_USER_MESSAGE} The pool is community managed.`
+    const notice = await renderRejectedReview(review, message)
+    expect(notice.textContent).toBe(message)
+    expect(notice.textContent).toContain(EXPIRED_USER_MESSAGE)
+    expect(notice.textContent).toContain('The pool is community managed.')
+    expect(notice.textContent).not.toMatch(INTERNAL_FIELD_NAMES)
+    expect(notice.textContent).not.toMatch(/did not match the amount/i)
+  })
+
   it('non-staleness rejection reason is passed through and not called expired', async () => {
     const facts = {
       ...resolve('blend-usdc').facts,

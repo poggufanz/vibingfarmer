@@ -175,6 +175,36 @@ describe('rejection data model', () => {
     expect(message).not.toContain('protocolRevenue')
   })
 
+  it('keeps non-staleness reasons alongside the expired message without field names', () => {
+    const facts = {
+      ...snapshotFacts(),
+      poolClass: { value: 'community', source: 'snapshot', asOf: CAPTURED_AT },
+    }
+    const verdict = evaluate({ protocol: 'blend-usdc', facts }, EXPIRED)
+    const review = buildEligibilityReview({
+      survivors: [],
+      dropped: [{ agent: { vault: { protocol: 'blend-usdc', chain: 'stellar' } }, verdict }],
+      nowMs: EXPIRED,
+    })
+    const message = eligibilityRejectionMessage(review)
+    expect(message).toBe(`${EXPIRED_MESSAGE} The pool is community managed.`)
+    expect(message).toContain(EXPIRED_MESSAGE)
+    expect(message).toContain('The pool is community managed.')
+    expect(message).not.toMatch(INTERNAL_FIELDS)
+  })
+
+  it('deduplicates the expired message and other reasons across rejected candidates', () => {
+    const candidate = {
+      reasons: [EXPIRED_MESSAGE, 'The pool is community managed.'],
+      expiredFacts: [{ name: 'tvl', expiresAt: CAPTURED_AT + MAX_FACT_AGE_MS }],
+    }
+    const message = eligibilityRejectionMessage([candidate, candidate])
+    expect(message).toBe(`${EXPIRED_MESSAGE} The pool is community managed.`)
+    expect(message.match(/Pool safety data has expired/g)).toHaveLength(1)
+    expect(message.match(/The pool is community managed\./g)).toHaveLength(1)
+    expect(message).not.toMatch(INTERNAL_FIELDS)
+  })
+
   it('deduplicates reasons when multiple destinations were rejected for the same non-expired reason', () => {
     const message = eligibilityRejectionMessage([
       { reasons: ['The pool is community managed.'] },

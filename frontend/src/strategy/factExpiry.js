@@ -7,6 +7,7 @@ import { REQUIRED_FACTS, factExpiresAt } from './eligibilityGate.js'
 
 const GENERIC_REQUIRED_REASON = 'Required data is missing or outdated.'
 const MISSING_REASON = 'Required pool safety data is missing.'
+const EXPIRED_REASON_PREFIX = 'Pool safety data has expired'
 
 function utcDate(ms) {
   const date = new Date(ms)
@@ -102,7 +103,11 @@ export function eligibilityRejectionMessage(candidates) {
       if (typeof reason === 'string' && reason && !reasons.includes(reason)) reasons.push(reason)
     }
   }
-  if (expiredFacts.length > 0) return expiredPoolSafetyMessage(expiredFacts)
+  if (expiredFacts.length > 0) {
+    const expiredMessage = expiredPoolSafetyMessage(expiredFacts)
+    const otherReasons = reasons.filter((reason) => !reason.startsWith(EXPIRED_REASON_PREFIX))
+    return [expiredMessage, ...otherReasons].join(' ')
+  }
   if (reasons.length === 0) return 'No destination passed the safety check.'
   return `No destination passed the safety check. ${reasons.join(' ')}`
 }
