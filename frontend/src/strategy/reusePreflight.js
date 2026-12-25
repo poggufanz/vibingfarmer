@@ -331,12 +331,13 @@ function scopeStructurallyValid(row, agentInit, { owner, nowSec }) {
 
 /**
  * For every reviewed AgentInit (array order), find one on-chain-verified, not-yet-claimed cached
- * agent that structurally satisfies it. ALL-OR-NOTHING: the first AgentInit that cannot be
- * satisfied determines the single freshReason for the WHOLE decision (a partially-reusable set is
- * never partially accepted). Priority per AgentInit when multiple candidates fail differently:
- * no candidates at all > an unread (null) scope > a structural mismatch > insufficient headroom —
- * "do we have anything" before "could we read it" before "is it the right shape" before "enough
- * left to spend."
+ * agent that structurally satisfies it AND has both enough scope headroom and enough SEP-41 vault
+ * allowance for the allocation. ALL-OR-NOTHING: the first AgentInit that cannot be satisfied
+ * determines the single freshReason for the WHOLE decision (a partially-reusable set is never
+ * partially accepted). Priority per AgentInit when multiple candidates fail differently:
+ * no candidates at all > an unread (null) scope > a structural mismatch > insufficient headroom >
+ * missing/insufficient vault allowance — "do we have anything" before "could we read it" before
+ * "is it the right shape" before "enough left to spend" before "can the token move."
  *
  * `candidatesByTarget`'s per-target list is not part of any contract — it is whatever order
  * `inspectAgents` (a chain read) happened to return. Candidates are therefore canonicalized here
@@ -357,21 +358,25 @@ function selectAgents(agentInits, candidatesByTarget, { owner, nowSec }) {
     const structural = candidates.filter((c) => scopeStructurallyValid(c, a, { owner, nowSec }))
     if (structural.length === 0) return { ok: false, reason: 'scope-invalid' }
     const required = BigInt(a.cap.units)
-    const withHeadroom = structural.find((c) => scopeHeadroom(c.scope, nowSec) >= required)
-    if (!withHeadroom) return { ok: false, reason: 'headroom-insufficient' }
+    const withHeadroom = structural.filter((c) => scopeHeadroom(c.scope, nowSec) >= required)
+    if (withHeadroom.length === 0) return { ok: false, reason: 'headroom-insufficient' }
+    const withAllowance = withHeadroom.find(
+      (c) => typeof c.allowance === 'bigint' && c.allowance >= required
+    )
+    if (!withAllowance) return { ok: false, reason: 'allowance-insufficient' }
 
-    used.add(withHeadroom.agentAddress)
-    const headroom = scopeHeadroom(withHeadroom.scope, nowSec)
+    used.add(withAllowance.agentAddress)
+    const headroom = scopeHeadroom(withAllowance.scope, nowSec)
     agents.push({
       allocationId: a.allocationId,
       workerId: a.allocationId,
-      agentAddress: withHeadroom.agentAddress,
+      agentAddress: withAllowance.agentAddress,
       headroom: { token: a.token, units: headroom.toString(), decimals: a.cap.decimals },
-      scopeExpiry: Number(withHeadroom.scope.expiry),
-      scopeFingerprint: withHeadroom.scopeFingerprint,
+      scopeExpiry: Number(withAllowance.scope.expiry),
+      scopeFingerprint: withAllowance.scopeFingerprint,
       // The credential store is agentCache.js itself (keyed by agentAddress) — this REFERENCE is
       // the address, never the secret. See module header + toPermissionDecisionView below.
-      executionCredentialRef: withHeadroom.agentAddress,
+      executionCredentialRef: withAllowance.agentAddress,
     })
   }
   return { ok: true, agents }

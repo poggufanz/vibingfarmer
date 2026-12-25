@@ -153,6 +153,7 @@ function cachedRow(over = {}) {
     },
     scope: validScope(),
     signer: null, // filled below via signerBytesFor
+    allowance: 100_000_000n,
     scopeFingerprint: '0x' + 'cd'.repeat(32),
     ...over,
   }
@@ -326,6 +327,73 @@ describe('fresh reasons - per-agent scope validation (ALL-OR-NOTHING)', () => {
       })
     )
     expect(out.freshReason).toBe('headroom-insufficient')
+  })
+
+  test('vault allowance below the reviewed amount forces fresh with no agents selected', async () => {
+    const out = await preflightPermission(
+      baseDeps({
+        inspectAgents: vi.fn(async () => [
+          { ...cachedRow({ allowance: 99_999_999n }), signer: signerBytesForPub() },
+        ]),
+      })
+    )
+    expect(out.mode).toBe('fresh')
+    expect(out.freshReason).toBe('allowance-insufficient')
+    expect(out.agents).toEqual([])
+  })
+
+  test('unreadable vault allowance (null) forces fresh with no agents selected', async () => {
+    const out = await preflightPermission(
+      baseDeps({
+        inspectAgents: vi.fn(async () => [
+          { ...cachedRow({ allowance: null }), signer: signerBytesForPub() },
+        ]),
+      })
+    )
+    expect(out.mode).toBe('fresh')
+    expect(out.freshReason).toBe('allowance-insufficient')
+    expect(out.agents).toEqual([])
+  })
+
+  test('skips a candidate with insufficient/null allowance and reuses another eligible candidate', async () => {
+    const rows = [
+      {
+        ...cachedRow({ agentAddress: AGENT_1, allowance: 50_000_000n }),
+        signer: signerBytesForPub(),
+      },
+      { ...cachedRow({ agentAddress: AGENT_2 }), signer: signerBytesForPub() },
+    ]
+    const out = await preflightPermission(baseDeps({ inspectAgents: vi.fn(async () => rows) }))
+    expect(out.mode).toBe('reuse')
+    expect(out.freshReason).toBeNull()
+    expect(out.agents).toHaveLength(1)
+    expect(out.agents[0].agentAddress).toBe(AGENT_2)
+
+    const nullFirst = await preflightPermission(
+      baseDeps({
+        inspectAgents: vi.fn(async () => [
+          {
+            ...cachedRow({ agentAddress: AGENT_1, allowance: null }),
+            signer: signerBytesForPub(),
+          },
+          { ...cachedRow({ agentAddress: AGENT_2 }), signer: signerBytesForPub() },
+        ]),
+      })
+    )
+    expect(nullFirst.mode).toBe('reuse')
+    expect(nullFirst.agents[0].agentAddress).toBe(AGENT_2)
+  })
+
+  test('vault allowance exactly equal to the reviewed amount is sufficient for reuse', async () => {
+    const out = await preflightPermission(
+      baseDeps({
+        inspectAgents: vi.fn(async () => [
+          { ...cachedRow({ allowance: 100_000_000n }), signer: signerBytesForPub() },
+        ]),
+      })
+    )
+    expect(out.mode).toBe('reuse')
+    expect(out.agents[0].agentAddress).toBe(AGENT_1)
   })
 
   test('duplicate-agent rejection: two allocations cannot both claim the same cached agent', async () => {

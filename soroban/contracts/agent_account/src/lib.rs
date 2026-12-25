@@ -42,6 +42,27 @@ fn allowance_ttl_ledgers(env: &Env, scope_expiry: u64) -> u32 {
         .min(env.storage().max_ttl())
 }
 
+/// Constructor vault allowance for the agent's lifetime. Deposit agents
+/// (`kind == 0`) with a positive `period_duration` get:
+///
+/// ```text
+/// windows   = (expiry - now) / period_duration + 1
+/// allowance = cap_per_period * windows
+/// ```
+///
+/// The subtraction and multiplication saturate. Bridge agents (`kind == 1`)
+/// and scopes with `period_duration == 0` keep `cap_per_period`.
+fn constructor_allowance(env: &Env, scope: &AgentScope) -> i128 {
+    if scope.kind == 0 && scope.period_duration > 0 {
+        let now = env.ledger().timestamp();
+        let remaining = scope.expiry.saturating_sub(now);
+        let windows = i128::from(remaining / scope.period_duration) + 1;
+        scope.cap_per_period.saturating_mul(windows)
+    } else {
+        scope.cap_per_period
+    }
+}
+
 /// Zero out the constructor's standing token allowance to the vault, using the
 /// same invoker-contract auth path the constructor used to create it.
 fn clear_vault_allowance(env: &Env, scope: &AgentScope) {
@@ -76,9 +97,11 @@ impl AgentAccount {
     /// legacy direct deploys). When set, the session key may additionally authorize
     /// `pull` or `pull_v3` on that router — funding is bounded by the owner's SEP-41 allowance to
     /// the router at the token level, never by (nor counted against) the deposit cap.
-    /// The constructor also self-approves the vault to pull up to `cap_per_period` of
-    /// the asset, so the deployed vault's `transfer_from(spender=vault, from=agent)`
-    /// works without the (deposit-only) session key ever signing an `approve`.
+    /// The constructor also self-approves the vault for an asset allowance covering
+    /// every spending period the scope can still use (see `constructor_allowance`),
+    /// so the deployed vault's `transfer_from(spender=vault, from=agent)` works without
+    /// the (deposit-only) session key ever signing an `approve` and without the
+    /// allowance running out before the scope expires.
     pub fn __constructor(
         env: Env,
         owner: Address,
@@ -101,6 +124,7 @@ impl AgentAccount {
         // plus a 1-day buffer, floored at the default 30-day TTL for legacy/short scopes.
         let expiration_ledger =
             env.ledger().sequence() + allowance_ttl_ledgers(&env, scope.expiry);
+        let allowance = constructor_allowance(&env, &scope);
         env.authorize_as_current_contract(vec![
             &env,
             InvokerContractAuthEntry::Contract(SubContractInvocation {
@@ -110,7 +134,7 @@ impl AgentAccount {
                     args: (
                         current.clone(),
                         scope.target.clone(),
-                        scope.cap_per_period,
+                        allowance,
                         expiration_ledger,
                     )
                         .into_val(&env),
@@ -121,7 +145,7 @@ impl AgentAccount {
         TokenClient::new(&env, &scope.token).approve(
             &current,
             &scope.target,
-            &scope.cap_per_period,
+            &allowance,
             &expiration_ledger,
         );
     }

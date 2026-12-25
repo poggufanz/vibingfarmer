@@ -106,6 +106,61 @@ fn deposit_ctx(env: &Env, vault: &Address, agent: &Address, amount: i128) -> Vec
     )
 }
 
+// Real autofarm vault backed by the scope token — its `deposit` performs a real
+// `transfer_from(spender=vault, from=agent)` against the constructor allowance.
+fn real_vault(env: &Env, admin: &Address, token: &Address) -> Address {
+    env.register(
+        autofarm_vault::AutofarmVault,
+        (
+            admin.clone(),
+            token.clone(),
+            soroban_sdk::String::from_str(env, "Vault"),
+            soroban_sdk::String::from_str(env, "vfVLT"),
+        ),
+    )
+}
+
+fn deposit_scope(
+    env: &Env,
+    owner: &Address,
+    vault: &Address,
+    token: &Address,
+    cap: i128,
+    period_duration: u64,
+    expiry: u64,
+) -> AgentScope {
+    AgentScope {
+        owner: owner.clone(),
+        target: vault.clone(),
+        token: token.clone(),
+        kind: 0,
+        mint_recipient: BytesN::from_array(env, &[0u8; 32]),
+        destination_domain: 0,
+        cap_per_period: cap,
+        period_duration,
+        spent_in_period: 0,
+        period_start: 0,
+        expiry,
+        revoked: false,
+        per_execution_max: i128::MAX,
+    }
+}
+
+// Simulate the session-key path's scope check, then move real tokens through the vault. A
+// deposit is only modeled as accepted when BOTH enforce() and the vault's transfer_from succeed.
+fn enforce_and_deposit(
+    env: &Env,
+    agent: &Address,
+    vault: &Address,
+    amount: i128,
+) -> Result<i128, AccountError> {
+    let ctx = deposit_ctx(env, vault, agent, amount);
+    env.as_contract(agent, || {
+        AgentAccount::enforce_scope_for_test(env.clone(), ctx)
+    })?;
+    Ok(crate::vault_client::VaultClient::new(env, vault).deposit(agent, &amount))
+}
+
 #[test]
 fn test_scope_rejects_wrong_vault() {
     let env = Env::default();
@@ -333,7 +388,7 @@ fn test_cap_never_exceeded_property() {
     );
 }
 
-// --- Task 2: constructor self-approves the vault for cap ---
+// --- Task 2: constructor self-approves the vault for the whole lifetime ---
 #[test]
 fn constructor_self_approves_vault_for_cap() {
     // Arrange
@@ -363,9 +418,317 @@ fn constructor_self_approves_vault_for_cap() {
     };
     // Act: deploy the agent with the constructor.
     let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
-    // Assert: the agent pre-approved the vault to pull `cap` of the token.
+    // Assert: expiry is now + 3600 with a 3600s period, so the constructor allowance covers
+    // (3600 / 3600) + 1 = 2 spending windows.
     let allowance = soroban_sdk::token::TokenClient::new(&env, &token).allowance(&agent, &vault);
-    assert_eq!(allowance, cap);
+    assert_eq!(allowance, cap * 2);
+}
+
+#[test]
+fn deposit_full_cap_succeeds_in_next_spending_period() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = real_vault(&env, &admin, &token);
+    let cap: i128 = 100_000_000;
+    let period: u64 = 86_400;
+    let s = deposit_scope(
+        &env,
+        &owner,
+        &vault,
+        &token,
+        cap,
+        period,
+        now + 3 * period,
+    );
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    // (3 * period) / period + 1 = 4 spending windows.
+    assert_eq!(token_client.allowance(&agent, &vault), cap * 4);
+
+    soroban_sdk::token::StellarAssetClient::new(&env, &token)
+        .mint(&agent, &(cap * 2));
+
+    let shares1 = enforce_and_deposit(&env, &agent, &vault, cap).expect("period 1 deposit");
+    assert!(shares1 > 0);
+    assert_eq!(token_client.balance(&agent), cap);
+    assert_eq!(token_client.allowance(&agent, &vault), cap * 3);
+
+    env.ledger().set_timestamp(now + period);
+    let shares2 = enforce_and_deposit(&env, &agent, &vault, cap).expect("period 2 deposit");
+    assert!(shares2 > 0);
+    assert_eq!(token_client.balance(&agent), 0);
+    assert_eq!(token_client.balance(&vault), cap * 2);
+    assert_eq!(token_client.allowance(&agent, &vault), cap * 2);
+    assert_eq!(
+        AgentAccountClient::new(&env, &agent)
+            .scope_of()
+            .spent_in_period,
+        cap
+    );
+}
+
+#[test]
+fn same_period_over_cap_still_rejected_with_real_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = real_vault(&env, &admin, &token);
+    let cap: i128 = 100_000_000;
+    let period: u64 = 86_400;
+    let s = deposit_scope(
+        &env,
+        &owner,
+        &vault,
+        &token,
+        cap,
+        period,
+        now + 3 * period,
+    );
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token)
+        .mint(&agent, &(cap * 3));
+
+    // A single deposit above cap is rejected before any token moves.
+    assert_eq!(
+        enforce_and_deposit(&env, &agent, &vault, cap + 1),
+        Err(AccountError::CapExceeded)
+    );
+    assert_eq!(token_client.balance(&vault), 0);
+    assert_eq!(token_client.balance(&agent), cap * 3);
+
+    // A real deposit of 60m succeeds, then another 60m in the same period exceeds cap.
+    assert!(enforce_and_deposit(&env, &agent, &vault, 60_000_000).is_ok());
+    let allowance_before = token_client.allowance(&agent, &vault);
+    assert_eq!(
+        enforce_and_deposit(&env, &agent, &vault, 60_000_000),
+        Err(AccountError::CapExceeded)
+    );
+    assert_eq!(token_client.balance(&vault), 60_000_000);
+    assert_eq!(token_client.allowance(&agent, &vault), allowance_before);
+}
+
+#[test]
+fn seven_day_scope_uses_full_cap_every_day_until_expiry() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    let period: u64 = 86_400;
+    let expiry = now + 7 * period;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = real_vault(&env, &admin, &token);
+    let cap: i128 = 100_000_000;
+    let s = deposit_scope(&env, &owner, &vault, &token, cap, period, expiry);
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    // 7 days / 1 day + 1 = 8 windows.
+    assert_eq!(token_client.allowance(&agent, &vault), cap * 8);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token)
+        .mint(&agent, &(cap * 7));
+
+    for day in 0..7u64 {
+        env.ledger().set_timestamp(now + day * period);
+        enforce_and_deposit(&env, &agent, &vault, cap).expect("full cap per day");
+    }
+    assert_eq!(token_client.balance(&vault), cap * 7);
+    assert_eq!(token_client.balance(&agent), 0);
+    assert_eq!(token_client.allowance(&agent, &vault), cap);
+
+    // At expiry the scope refuses even though one window of allowance remains.
+    env.ledger().set_timestamp(expiry);
+    let ctx = deposit_ctx(&env, &vault, &agent, 1);
+    let res = env.as_contract(&agent, || {
+        AgentAccount::enforce_scope_for_test(env.clone(), ctx)
+    });
+    assert_eq!(res, Err(AccountError::Expired));
+    assert_eq!(token_client.allowance(&agent, &vault), cap);
+}
+
+#[test]
+fn short_scope_before_first_period_gets_one_window_and_deposits() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = real_vault(&env, &admin, &token);
+    let cap: i128 = 100_000_000;
+    let s = deposit_scope(
+        &env,
+        &owner,
+        &vault,
+        &token,
+        cap,
+        86_400,
+        now + 3_600,
+    );
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    // Shorter than one period: 3600 / 86400 + 1 = 1 window.
+    assert_eq!(token_client.allowance(&agent, &vault), cap);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &cap);
+    assert!(enforce_and_deposit(&env, &agent, &vault, cap).is_ok());
+    assert_eq!(token_client.balance(&agent), 0);
+    assert_eq!(token_client.balance(&vault), cap);
+    assert_eq!(token_client.allowance(&agent, &vault), 0);
+}
+
+#[test]
+fn very_long_scope_saturates_without_overflow_and_deposits() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = real_vault(&env, &admin, &token);
+    let cap: i128 = 1_000_000_000;
+    let expected_windows = i128::from(u64::MAX - now) + 1;
+    let s = deposit_scope(&env, &owner, &vault, &token, cap, 1, u64::MAX);
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    assert_eq!(token_client.allowance(&agent, &vault), cap * expected_windows);
+
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &cap);
+    assert!(enforce_and_deposit(&env, &agent, &vault, cap).is_ok());
+    assert_eq!(token_client.balance(&vault), cap);
+    assert_eq!(
+        token_client.allowance(&agent, &vault),
+        cap * (expected_windows - 1)
+    );
+
+    // A cap that overflows when multiplied still saturates at i128::MAX.
+    let max_scope = deposit_scope(
+        &env,
+        &owner,
+        &vault,
+        &token,
+        i128::MAX,
+        1,
+        u64::MAX,
+    );
+    let signer2 = BytesN::from_array(&env, &[8u8; 32]);
+    let max_agent = env.register(AgentAccount, (owner, signer2, max_scope, None::<Address>));
+    assert_eq!(token_client.allowance(&max_agent, &vault), i128::MAX);
+}
+
+#[test]
+fn zero_period_scope_keeps_cap_without_division_by_zero_and_deposits() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = real_vault(&env, &admin, &token);
+    let cap: i128 = 100_000_000;
+    let s = deposit_scope(&env, &owner, &vault, &token, cap, 0, now + 10_000);
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    assert_eq!(token_client.allowance(&agent, &vault), cap);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &cap);
+    assert!(enforce_and_deposit(&env, &agent, &vault, cap).is_ok());
+    assert_eq!(token_client.balance(&vault), cap);
+    assert_eq!(token_client.allowance(&agent, &vault), 0);
+}
+
+#[test]
+fn bridge_agent_constructor_allowance_stays_cap_and_transfer_from_works() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let token = sac_token(&env);
+    let messenger = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let cap: i128 = 100_000_000;
+    let mut s = deposit_scope(
+        &env,
+        &owner,
+        &messenger,
+        &token,
+        cap,
+        86_400,
+        now + 7 * 86_400,
+    );
+    s.kind = 1;
+    s.destination_domain = 6;
+    s.mint_recipient = BytesN::from_array(&env, &[9u8; 32]);
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    // Bridge agents are spent once: one cap, not one per period.
+    assert_eq!(token_client.allowance(&agent, &messenger), cap);
+
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &cap);
+    token_client.transfer_from(&messenger, &agent, &recipient, &cap);
+    assert_eq!(token_client.balance(&recipient), cap);
+    assert_eq!(token_client.allowance(&agent, &messenger), 0);
+}
+
+#[test]
+fn revoke_after_partial_deposit_clears_lifetime_allowance() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let now: u64 = 1_000;
+    env.ledger().set_timestamp(now);
+    let owner = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = real_vault(&env, &admin, &token);
+    let cap: i128 = 100_000_000;
+    let period: u64 = 86_400;
+    let s = deposit_scope(
+        &env,
+        &owner,
+        &vault,
+        &token,
+        cap,
+        period,
+        now + 3 * period,
+    );
+    let signer = BytesN::from_array(&env, &[7u8; 32]);
+    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token)
+        .mint(&agent, &(cap * 2));
+    assert!(enforce_and_deposit(&env, &agent, &vault, 40_000_000).is_ok());
+    assert_eq!(
+        token_client.allowance(&agent, &vault),
+        cap * 4 - 40_000_000
+    );
+
+    AgentAccountClient::new(&env, &agent).revoke();
+    assert_eq!(token_client.allowance(&agent, &vault), 0);
+    assert!(AgentAccountClient::new(&env, &agent).scope_of().revoked);
+    assert_eq!(
+        enforce_and_deposit(&env, &agent, &vault, 1),
+        Err(AccountError::Revoked)
+    );
+    assert_eq!(token_client.balance(&vault), 40_000_000);
 }
 
 // --- Task 3: owner_withdraw exit sweep ---
@@ -680,8 +1043,8 @@ fn owner_revoke_flips_scope_clears_allowance_blocks_sessions_and_is_idempotent()
     let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
     let client = AgentAccountClient::new(&env, &agent);
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
-    // Constructor self-approved the vault for the cap.
-    assert_eq!(token_client.allowance(&agent, &vault), cap);
+    // Constructor self-approved the vault for every spending window in the 3600s / 3600s scope.
+    assert_eq!(token_client.allowance(&agent, &vault), cap * 2);
 
     client.revoke();
 
@@ -774,8 +1137,9 @@ fn owner_withdraw_clears_vault_allowance() {
     let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
     token_admin.mint(&agent, &60_000_000);
     crate::vault_client::VaultClient::new(&env, &vault).deposit(&agent, &50_000_000);
-    // Deposit consumed 50m of the 100m constructor allowance — 50m still standing.
-    assert_eq!(token_client.allowance(&agent, &vault), cap - 50_000_000);
+    // Constructor granted 2 windows (expiry now+3600, period 3600) = 200m; the 50m deposit
+    // consumed part of it, leaving 150m standing.
+    assert_eq!(token_client.allowance(&agent, &vault), cap * 2 - 50_000_000);
 
     let client = AgentAccountClient::new(&env, &agent);
     client.owner_withdraw(&owner);
