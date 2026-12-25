@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { filterBasket, computeBasket } from '../basketFilter.js'
+import { CAPTURED_AT } from '../vaultFactsSnapshot.js'
+
+const BASKET_NOW = CAPTURED_AT + 1000
 
 const agent = (id, protocol, allocation) => ({ id, allocation, vault: { protocol, addr: 'C...' } })
 const V = (eligible) => ({ eligible })
@@ -49,8 +52,11 @@ describe('computeBasket', () => {
       },
     }
     const healthy = agent('w-ok', 'aave-v3', 50)
-    expect(() => computeBasket([contradictory, healthy])).not.toThrow()
-    const { verdictBySlug, survivors, dropped } = computeBasket([contradictory, healthy])
+    expect(() => computeBasket([contradictory, healthy], BASKET_NOW)).not.toThrow()
+    const { verdictBySlug, survivors, dropped } = computeBasket(
+      [contradictory, healthy],
+      BASKET_NOW
+    )
     // the contradictory agent's own verdict is ineligible (fail-closed), never crashes the batch
     expect(verdictBySlug['morpho-blue'].eligible).toBe(false)
     expect(dropped.some((d) => d.agent.id === 'w-bad')).toBe(true)
