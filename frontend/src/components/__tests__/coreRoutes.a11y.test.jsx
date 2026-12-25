@@ -6,6 +6,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
 import { axe } from 'vitest-axe'
 import * as axeMatchers from 'vitest-axe/matchers'
 import { MyMoneyRoute } from '../money/MyMoneyRoute.jsx'
@@ -157,9 +158,10 @@ const strategyProps = {
 const settingsProps = {
   userAddress: null,
   walletPhase: 'none',
-  permActive: false,
-  permExpiresAt: null,
-  permissionCount: 0,
+  grant: null,
+  onRevokeGrant: vi.fn(),
+  revokePending: false,
+  revokeError: null,
   agentEnabled: false,
   setAgentEnabled: vi.fn(),
   agentSettings: {},
@@ -172,7 +174,6 @@ const settingsProps = {
   onResetAgentSettings: vi.fn(),
   onConnect: vi.fn(),
   onDisconnect: vi.fn(),
-  onRevoke: vi.fn(),
   addLog: vi.fn(),
   mandateView: null,
   connected: false,
@@ -234,9 +235,11 @@ describe('Core route accessibility', () => {
       'Settings',
       () =>
         render(
-          <main>
-            <SettingsPage {...settingsProps} />
-          </main>
+          <MemoryRouter initialEntries={['/settings']}>
+            <main>
+              <SettingsPage {...settingsProps} />
+            </main>
+          </MemoryRouter>
         ),
     ],
   ])('%s exposes exactly one page heading below the shell main landmark', (_label, mount) => {
@@ -391,7 +394,11 @@ describe('Core route accessibility', () => {
 
   it('deep-link Settings focus remains on the Base mandate target rather than an unlabeled tab', () => {
     window.history.replaceState({}, '', '/settings?tab=wallet#base-mandate')
-    render(<SettingsPage {...settingsProps} />)
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=wallet#base-mandate']}>
+        <SettingsPage {...settingsProps} />
+      </MemoryRouter>
+    )
     expect(screen.getByRole('tab', { name: 'Wallet' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByRole('region', { name: /base mandate/i }).getAttribute('id')).toBe(
       'base-mandate'

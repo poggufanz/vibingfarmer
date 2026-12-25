@@ -342,6 +342,44 @@
   gap: var(--pc-space-2);
 }
 
+.pc-settings-grant-facts p,
+.pc-settings-grant-note,
+.pc-settings-grant-error {
+  margin: 0;
+}
+
+.pc-settings-grant-facts {
+  display: grid;
+  gap: var(--pc-space-1);
+}
+
+.pc-settings-grant-control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--pc-space-2);
+  max-width: 33rem;
+}
+
+.pc-settings-grant-note {
+  color: var(--pc-muted);
+  font-size: var(--pc-type-label);
+  line-height: var(--pc-leading-body);
+  text-align: right;
+}
+
+.pc-settings-grant-note a {
+  color: var(--pc-ink);
+  font-weight: 600;
+}
+
+.pc-settings-grant-error {
+  color: var(--pc-danger);
+  font-size: var(--pc-type-label);
+  line-height: var(--pc-leading-body);
+  text-align: right;
+}
+
 /* Cadence dials: short numeric settings sit side by side as small plates instead of a tall list. */
 .pc-settings-dials {
   display: grid;

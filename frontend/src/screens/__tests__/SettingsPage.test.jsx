@@ -1,18 +1,34 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEffect, useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import SettingsPage from '../SettingsPage.jsx'
+import { Dialog } from '../../components/pocket/Primitives.jsx'
+
+const knownGrant = (overrides = {}) => ({
+  state: 'known',
+  remainingUnits: '5000000000',
+  decimals: 7,
+  tokenSymbol: 'USDC',
+  expiryLedger: 5000,
+  currentLedger: 2000,
+  ledgersLeft: 3000,
+  estimatedExpiryMs: Date.UTC(2026, 11, 25, 12, 0, 0),
+  ...overrides,
+})
 
 const baseProps = {
   userAddress: null,
   walletPhase: 'none',
-  permActive: false,
-  permExpiresAt: null,
-  permissionCount: 0,
+  grant: null,
+  onRevokeGrant: vi.fn(),
+  revokePending: false,
+  revokeError: null,
   agentEnabled: false,
   setAgentEnabled: vi.fn(),
   agentSettings: {},
@@ -25,7 +41,6 @@ const baseProps = {
   onResetAgentSettings: vi.fn(),
   onConnect: vi.fn(),
   onDisconnect: vi.fn(),
-  onRevoke: vi.fn(),
   addLog: vi.fn(),
   mandateView: null,
   connected: false,
@@ -59,8 +74,18 @@ const readyBaseView = {
   revokeCopy: 'Relayer copy only.',
 }
 
+function currentSettingsEntry() {
+  const pathname = typeof window === 'undefined' ? '' : window.location.pathname
+  if (!pathname) return '/settings'
+  return `${pathname}${window.location.search}${window.location.hash}`
+}
+
 function renderSettings(props = {}) {
-  return render(<SettingsPage {...baseProps} {...props} />)
+  return render(
+    <MemoryRouter initialEntries={[currentSettingsEntry()]}>
+      <SettingsPage {...baseProps} {...props} />
+    </MemoryRouter>
+  )
 }
 
 beforeEach(() => {
@@ -215,11 +240,13 @@ describe('SettingsPage route tab handoff', () => {
     expect(document.activeElement).toBe(walletTab)
 
     rerender(
-      <SettingsPage
-        {...baseProps}
-        mandateView={{ ...readyBaseView, primaryCopy: 'Updated source-backed mandate copy.' }}
-        connected
-      />
+      <MemoryRouter initialEntries={['/settings?tab=wallet#base-mandate']}>
+        <SettingsPage
+          {...baseProps}
+          mandateView={{ ...readyBaseView, primaryCopy: 'Updated source-backed mandate copy.' }}
+          connected
+        />
+      </MemoryRouter>
     )
 
     expect(document.activeElement).toBe(walletTab)
@@ -306,18 +333,17 @@ describe('SettingsPage route tab handoff', () => {
 
   it('preserves the current wallet controls and destructive confirmation copy', () => {
     window.history.replaceState({}, '', '/settings?tab=wallet')
-    const onRevoke = vi.fn()
+    const onRevokeGrant = vi.fn()
 
     renderSettings({
       userAddress: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-      permActive: true,
-      permissionCount: 2,
-      onRevoke,
+      grant: knownGrant(),
+      onRevokeGrant,
     })
 
     expect(screen.getByText('Active permissions')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke all' }))
-    expect(onRevoke).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke grant' }))
+    expect(onRevokeGrant).toHaveBeenCalledTimes(1)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Data & Privacy' }))
     fireEvent.click(screen.getByRole('button', { name: 'Clear all data' }))
@@ -395,20 +421,223 @@ describe('SettingsPage route tab handoff', () => {
 
   it('keeps generic Stellar revoke isolated from the Base manager', () => {
     window.history.replaceState({}, '', '/settings?tab=wallet')
-    const onRevoke = vi.fn()
+    const onRevokeGrant = vi.fn()
+    const onBaseRevoke = vi.fn()
 
     renderSettings({
       userAddress: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-      permActive: true,
+      grant: knownGrant(),
       mandateView: readyBaseView,
       connected: true,
-      onRevoke,
-      onBaseRevoke: undefined,
+      onRevokeGrant,
+      onBaseRevoke,
     })
 
-    expect(screen.queryByRole('button', { name: 'Revoke Base mandate copy' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke all' }))
-    expect(onRevoke).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke grant' }))
+    expect(onRevokeGrant).toHaveBeenCalledTimes(1)
+    expect(onBaseRevoke).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Revoke Base mandate copy' }))
+    expect(onBaseRevoke).toHaveBeenCalledTimes(1)
+    expect(onRevokeGrant).toHaveBeenCalledTimes(1)
+  })
+
+  describe('active grant permission states', () => {
+    const owner = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+
+    it('shows Checking permission without a button while the grant has not loaded', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+
+      renderSettings({ userAddress: owner, grant: null })
+
+      expect(screen.getByText('Checking permission…')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Revoke grant' })).toBeNull()
+      expect(screen.queryByText('No active permission.')).toBeNull()
+    })
+
+    it('shows No active permission without a button when the allowance is confirmed zero', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+
+      renderSettings({ userAddress: owner, grant: { state: 'none' } })
+
+      expect(screen.getByText('No active permission.')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Revoke grant' })).toBeNull()
+    })
+
+    it('shows the ActiveGrantCard remaining and expiry format with Revoke grant and the My Money link', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+      const onRevokeGrant = vi.fn()
+
+      renderSettings({ userAddress: owner, grant: knownGrant(), onRevokeGrant })
+
+      expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
+      expect(
+        screen.getByText('Expires in 3000 ledgers (≈ 4 hr), estimasi 25 Dec 2026, 12:00 UTC')
+      ).toBeTruthy()
+      const row = screen
+        .getByText(/Stops agents from taking more money from your wallet\./)
+        .closest('p')
+      expect(row.textContent).toContain('Money already with agents or in the vault stays there.')
+      expect(row.textContent).toContain('To stop one agent, go to My Money.')
+      expect(within(row).getByRole('link', { name: 'My Money' }).getAttribute('href')).toBe('/home')
+      fireEvent.click(screen.getByRole('button', { name: 'Revoke grant' }))
+      expect(onRevokeGrant).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('button', { name: 'Revoke all' })).toBeNull()
+    })
+
+    it('keeps the known grant format when the expiry receipt is absent', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+
+      renderSettings({
+        userAddress: owner,
+        grant: knownGrant({
+          expiryLedger: null,
+          ledgersLeft: null,
+          estimatedExpiryMs: null,
+        }),
+      })
+
+      expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
+      expect(screen.getByText('Expires: Unavailable')).toBeTruthy()
+    })
+
+    it('shows the unavailable copy with an enabled Revoke grant button and the explanation link', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+      const onRevokeGrant = vi.fn()
+
+      renderSettings({ userAddress: owner, grant: { state: 'unavailable' }, onRevokeGrant })
+
+      expect(
+        screen.getByText('The network did not answer. Permission status is unknown.')
+      ).toBeTruthy()
+      expect(screen.getByText(/Stops agents from taking more money from your wallet/)).toBeTruthy()
+      expect(screen.getByRole('link', { name: 'My Money' }).getAttribute('href')).toBe('/home')
+      const button = screen.getByRole('button', { name: 'Revoke grant' })
+      expect(button.disabled).toBe(false)
+      fireEvent.click(button)
+      expect(onRevokeGrant).toHaveBeenCalledTimes(1)
+    })
+
+    it('disables the button with Revoking… and shows the error alert while pending', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+
+      renderSettings({
+        userAddress: owner,
+        grant: knownGrant(),
+        revokePending: true,
+        revokeError: 'The wallet refused the signature.',
+      })
+
+      const button = screen.getByRole('button', { name: 'Revoking…' })
+      expect(button.disabled).toBe(true)
+      expect(screen.getByRole('alert').textContent).toBe('The wallet refused the signature.')
+      expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
+    })
+
+    it('keeps the active grant visible with an alert after a failed revoke', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+
+      renderSettings({
+        userAddress: owner,
+        grant: knownGrant(),
+        revokeError: 'Revocation was not confirmed. Please try again.',
+      })
+
+      expect(screen.getByRole('alert').textContent).toBe(
+        'Revocation was not confirmed. Please try again.'
+      )
+      expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Revoke grant' }).disabled).toBe(false)
+      expect(screen.queryByText('No active permission.')).toBeNull()
+    })
+  })
+
+  describe('My Money navigation without a full page reload', () => {
+    const owner = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+
+    function LocationProbe() {
+      const location = useLocation()
+      return <output data-testid="route-probe">{location.pathname}</output>
+    }
+
+    function MountCounter({ onMount, children }) {
+      useEffect(() => {
+        onMount()
+      }, [onMount])
+      return children
+    }
+
+    function PageNavigationHarness({ onMount }) {
+      return (
+        <MemoryRouter initialEntries={['/settings?tab=wallet']}>
+          <MountCounter onMount={onMount}>
+            <Routes>
+              <Route
+                path="/settings"
+                element={<SettingsPage {...baseProps} userAddress={owner} grant={knownGrant()} />}
+              />
+              <Route path="/home" element={<LocationProbe />} />
+            </Routes>
+          </MountCounter>
+        </MemoryRouter>
+      )
+    }
+
+    function ModalNavigationHarness({ onMount }) {
+      const [open, setOpen] = useState(true)
+      const close = () => setOpen(false)
+      return (
+        <MemoryRouter initialEntries={['/settings?tab=wallet']}>
+          <MountCounter onMount={onMount}>
+            <Routes>
+              <Route
+                path="/settings"
+                element={<output data-testid="settings-route">settings</output>}
+              />
+              <Route path="/home" element={<LocationProbe />} />
+            </Routes>
+            <Dialog open={open} onClose={close} label="Settings">
+              <SettingsPage
+                {...baseProps}
+                userAddress={owner}
+                grant={knownGrant()}
+                onClose={close}
+              />
+            </Dialog>
+            <output data-testid="modal-open-state">{String(open)}</output>
+          </MountCounter>
+        </MemoryRouter>
+      )
+    }
+
+    it('navigates from the Settings page to /home without remounting the app shell', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+      const onMount = vi.fn()
+
+      render(<PageNavigationHarness onMount={onMount} />)
+
+      const link = screen.getByRole('link', { name: 'My Money' })
+      expect(link.getAttribute('href')).toBe('/home')
+      fireEvent.click(link)
+
+      expect(screen.getByTestId('route-probe').textContent).toBe('/home')
+      expect(onMount).toHaveBeenCalledTimes(1)
+    })
+
+    it('closes the Settings modal and navigates to /home without remounting the app shell', () => {
+      window.history.replaceState({}, '', '/settings?tab=wallet')
+      const onMount = vi.fn()
+
+      render(<ModalNavigationHarness onMount={onMount} />)
+
+      expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('link', { name: 'My Money' }))
+
+      expect(screen.getByTestId('route-probe').textContent).toBe('/home')
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+      expect(screen.getByTestId('modal-open-state').textContent).toBe('false')
+      expect(onMount).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('contains no JSX inline style attributes after route style migration', async () => {
