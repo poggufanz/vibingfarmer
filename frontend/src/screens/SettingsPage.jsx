@@ -17,7 +17,6 @@ import {
   clearReasoningLog,
   clearAllHistory,
 } from '../history/history.js'
-import { fmtRemaining } from '../design/ui.js'
 import { NETWORK_IDS } from '../design/networks.js'
 import LegacyAutoExitCleanup from '../components/settings/LegacyAutoExitCleanup.jsx'
 import { getTokenUsageHistory, clearTokenUsageHistory } from '../strategy/strategist.js'
@@ -26,6 +25,7 @@ import { CreditsAbout } from '../components/pocket/CreditsAbout.jsx'
 import { Dialog } from '../components/pocket/Primitives.jsx'
 import { NetworkBadge } from '../components/pocket/NetworkIdentity.jsx'
 import BaseMandateManager from '../components/settings/BaseMandateManager.jsx'
+import { formatGrantExpiry, formatGrantRemaining } from '../components/money/ActiveGrantCard.jsx'
 import '../components/settings/settings.css'
 
 const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '-')
@@ -207,9 +207,10 @@ const withTimeout = (ms) => {
 export default function SettingsPage({
   userAddress,
   walletPhase = 'none',
-  permActive = false,
-  permExpiresAt = null,
-  permissionCount = 0,
+  grant = null,
+  onRevokeGrant,
+  revokePending = false,
+  revokeError = null,
   agentEnabled = true,
   setAgentEnabled,
   agentSettings = {},
@@ -222,7 +223,6 @@ export default function SettingsPage({
   onResetAgentSettings,
   onConnect,
   onDisconnect,
-  onRevoke,
   addLog,
   mandateView = null,
   connected = false,
@@ -414,7 +414,25 @@ export default function SettingsPage({
   const ghUrl = import.meta.env.VITE_GITHUB_URL || '#'
 
   // At-a-glance state above the tabs, so the page answers "is my agent working?" before any control.
-  const remaining = permActive ? fmtRemaining(permExpiresAt) : null
+  const permissionKnown = grant?.state === 'known'
+  const permissionUnavailable = grant != null && grant.state !== 'none' && grant.state !== 'known'
+  const permissionHasAction = permissionKnown || permissionUnavailable
+  const permissionSummary =
+    grant == null
+      ? 'Checking permission…'
+      : grant.state === 'none'
+        ? 'No active permission.'
+        : permissionUnavailable
+          ? 'The network did not answer. Permission status is unknown.'
+          : null
+  const permissionStatus = (() => {
+    if (grant == null) return { value: 'Checking…', tone: 'idle' }
+    if (grant.state === 'none') return { value: 'None', tone: 'idle' }
+    if (permissionKnown) {
+      return { value: formatGrantRemaining(grant) ?? 'Active', tone: 'live' }
+    }
+    return { value: 'Unknown', tone: 'warn' }
+  })()
   const stateItems = [
     {
       label: 'Agent',
@@ -429,14 +447,8 @@ export default function SettingsPage({
     },
     {
       label: 'Permission',
-      value: !permActive
-        ? 'None'
-        : remaining === 'Expired'
-          ? 'Expired'
-          : remaining
-            ? `${remaining} left`
-            : 'Active',
-      tone: !permActive ? 'idle' : remaining === 'Expired' ? 'warn' : 'live',
+      value: permissionStatus.value,
+      tone: permissionStatus.tone,
     },
     {
       label: 'Council monitor',
@@ -913,19 +925,42 @@ export default function SettingsPage({
                   <Row
                     label="Active permissions"
                     desc={
-                      permActive
-                        ? `${permissionCount} permission, ${fmtRemaining(permExpiresAt) || '-'} remaining, session scope, batch`
-                        : 'No active permission.'
+                      permissionKnown ? (
+                        <div className="pc-settings-grant-facts">
+                          <p>Remaining: {formatGrantRemaining(grant) ?? 'Unavailable'}</p>
+                          <p>{formatGrantExpiry(grant)}</p>
+                        </div>
+                      ) : (
+                        permissionSummary
+                      )
                     }
                   >
-                    {permActive && (
-                      <button
-                        type="button"
-                        className="pc-settings-button pc-settings-button--danger"
-                        onClick={onRevoke}
-                      >
-                        Revoke all
-                      </button>
+                    {(permissionHasAction || revokeError) && (
+                      <div className="pc-settings-grant-control">
+                        {permissionHasAction && (
+                          <>
+                            <button
+                              type="button"
+                              className="pc-settings-button pc-settings-button--danger"
+                              onClick={onRevokeGrant}
+                              disabled={revokePending}
+                              aria-disabled={revokePending}
+                            >
+                              {revokePending ? 'Revoking…' : 'Revoke grant'}
+                            </button>
+                            <p className="pc-settings-grant-note">
+                              Stops agents from taking more money from your wallet. Money already
+                              with agents or in the vault stays there. To stop one agent, go to{' '}
+                              <a href="/home">My Money</a>.
+                            </p>
+                          </>
+                        )}
+                        {revokeError && (
+                          <p className="pc-settings-grant-error" role="alert">
+                            {revokeError}
+                          </p>
+                        )}
+                      </div>
                     )}
                   </Row>
                   <Divider />

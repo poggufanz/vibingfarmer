@@ -1335,10 +1335,8 @@ const App = () => {
   // skills
   const [skillStates, setSkillStates] = useS({})
 
-  const [permActive, setPermActive] = useS(false)
-  // Per-agent on-chain scopes (single-source summary + Revoke). Keyed by worker agent address.
+  // Per-agent on-chain scopes. Keyed by worker agent address.
   const [scopes, setScopes] = useS([])
-  const [permExpiresAt, setPermExpiresAt] = useS(null)
 
   // ===== Strategy Task 13 (Pocket Crew redesign, Wave 5) — Plan/Protect/Start integration =====
   // The production `/strategy` route's state machine. `strategyFlowReducer` (flowState.js) is
@@ -2805,6 +2803,7 @@ const App = () => {
   const [moneyLiveYield, setMoneyLiveYield] = useS(null) // liveYield.js view; null = unavailable rows
   const moneyLiveYieldSeqRef = useR(0)
   const moneyGrantSeqRef = useR(0) // last-writer-wins guard for overlapping grant refreshes
+  const moneyGrantRevokeRef = useR(null) // synchronous in-flight lock for one revoke transaction
   const [moneyRecovery, setMoneyRecovery] = useS(null)
   const moneyRevisionRef = useR(null) // freshness.js's nextReconciliationToken/isReconciliationCurrent
   const realAddressRef = useR(realAddress)
@@ -2858,8 +2857,6 @@ const App = () => {
       setLogs([])
       agentMapRef.current = {}
       deployedAgentsRef.current = []
-      setPermActive(false)
-      setPermExpiresAt(null)
       setBaseView({ connected: false, healthy: null, mandateView: null, action: null })
       setBasePositions([])
       setBaseWithdraw(null)
@@ -2873,6 +2870,7 @@ const App = () => {
       setMoneyActionPending(false)
       setMoneyWithdrawOpen(false)
       setMoneyStopAccessAddress(null)
+      moneyGrantRevokeRef.current = null
       setMoneyGrant(null)
       setMoneyGrantPending(false)
       setMoneyGrantError(null)
@@ -3449,27 +3447,43 @@ const App = () => {
 
   // P1 G5: the persistent grant card's one-signature kill switch — grant.js::revokeGrant sets
   // the router allowance back to 0 via OwnerAuthorizationV1 (G owners submit direct, so this
-  // still works with the relayer down). Same epoch-guard shape as handleConfirmRevoke above;
-  // success re-reads the widget (allowance now 0 → the card hides itself), failure surfaces
-  // ownerActions.js's friendly line inline in the card, never a raw payload.
+  // still works with the relayer down). The synchronous ref lock rejects a second rapid click
+  // before React can disable the button; success clears the local resume session, logs the
+  // revocation, and re-reads the allowance, while failure leaves the active grant visible.
   async function handleRevokeGrant() {
-    if (!realAddress || moneyGrantPending) return
+    if (!realAddress || moneyGrantPending || moneyGrantRevokeRef.current) return
     const actionContext = captureMoneyActionContext()
+    const revokeToken = {}
+    moneyGrantRevokeRef.current = revokeToken
     setMoneyGrantPending(true)
     setMoneyGrantError(null)
     try {
-      await revokeGrant({
+      const result = await revokeGrant({
         owner: actionContext.owner,
         activeAccount: actionContext.activeAccount,
         getCurrentActiveAccount: () => activeAccountRef.current,
         signal: actionContext.signal,
       })
+      if (result?.status !== 'SUCCESS') {
+        throw Object.assign(
+          new Error(`Revocation was not confirmed: ${result?.status ?? 'missing status'}.`),
+          { shortMessage: 'Revocation was not confirmed. Please try again.' }
+        )
+      }
       if (!isMoneyActionContextCurrent(actionContext)) return
+      clearResume(actionContext.owner)
+      setSessionResumed(false)
       await refreshMoneyGrant(actionContext.owner)
+      if (!isMoneyActionContextCurrent(actionContext)) return
+      addLog({
+        event: 'PermissionRevoked',
+        meta: 'Grant revoked. Agents can no longer take new money from your wallet.',
+      })
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
       setMoneyGrantError(friendlyOwnerActionError(err))
     } finally {
+      if (moneyGrantRevokeRef.current === revokeToken) moneyGrantRevokeRef.current = null
       if (isMoneyActionContextCurrent(actionContext)) setMoneyGrantPending(false)
     }
   }
@@ -4784,8 +4798,6 @@ const App = () => {
     setSkillStates({})
     setConnectPhase('idle')
     setConnectError(null)
-    setPermActive(false)
-    setPermExpiresAt(null)
     clearResume(realAddress)
     setSessionResumed(false)
     setVeniceAuth(null)
@@ -4826,16 +4838,6 @@ const App = () => {
     }
   }
 
-  const handleRevoke = () => {
-    setPermActive(false)
-    setPermExpiresAt(null)
-    clearResume(realAddress)
-    setSessionResumed(false)
-    ;(strategy?.agents || []).forEach((a) =>
-      addLog({ event: 'PermissionRevoked', agent: a.id, meta: 'Agent halted. Scope cleared.' })
-    )
-  }
-
   /* ----- Settings handlers ----- */
   const handleLanguageChange = (lang) => {
     setLanguage(lang)
@@ -4845,13 +4847,11 @@ const App = () => {
     stopBackgroundAgent()
     installActiveWalletAccount(null)
     setConnectPhase('idle')
-    setPermActive(false)
-    setPermExpiresAt(null)
     setScopes([]) // else wallet A's rehydrated rows linger when wallet B connects
     setVeniceAuth(null)
     clearResume(realAddress)
     setSessionResumed(false)
-    addLog({ event: 'PermissionRevoked', meta: 'Wallet disconnected. Session cleared.' })
+    addLog({ event: 'WalletDisconnected', meta: 'Wallet disconnected.' })
   }
   const handleResetAgentSettings = () => {
     setAgentSettings({ ...AGENT_SETTINGS_DEFAULTS })
@@ -4995,9 +4995,10 @@ const App = () => {
   const settingsPageProps = {
     userAddress: realAddress,
     walletPhase,
-    permActive,
-    permExpiresAt,
-    permissionCount: strategy?.agents?.length || 0,
+    grant: moneyGrant,
+    onRevokeGrant: handleRevokeGrant,
+    revokePending: moneyGrantPending,
+    revokeError: moneyGrantError,
     agentEnabled,
     setAgentEnabled,
     agentSettings,
@@ -5010,7 +5011,6 @@ const App = () => {
     onResetAgentSettings: handleResetAgentSettings,
     onConnect: handleConnect,
     onDisconnect: handleDisconnect,
-    onRevoke: handleRevoke,
     addLog,
     mandateView: baseView.mandateView,
     connected: baseView.connected,

@@ -5,8 +5,8 @@
 // Real event names enumerated from app.jsx (grep "event:" / "addLog({") and
 // mergeFlowHelpers.js's mapBaseLegEvent, re-verified in Fix round 1 (see
 // task-8-report.md): DepositExecuted, OrchestratorPlanned, AgentFailed, PermissionRevoked,
-// Connected, VaultRejected, AgentCompleted, RedelegationCreated, ApproveExecuted,
-// SwapExecuted.
+// WalletDisconnected, Connected, VaultRejected, AgentCompleted, RedelegationCreated,
+// ApproveExecuted, SwapExecuted.
 //
 // Fix round 1 / F1: lifeboat derisk/resume/mandate/upgrade_* events DO reach this log --
 // the original comment here claiming otherwise was wrong. app.jsx:1150 forwards them into

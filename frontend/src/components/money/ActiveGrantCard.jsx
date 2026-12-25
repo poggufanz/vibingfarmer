@@ -23,8 +23,9 @@ import { formatUtcMs } from './formatUtc.js'
 
 // Exact-BigInt remaining, same no-grouping canonical form AgentTeam's own formatCap renders
 // ("500 USDC", never locale-grouped). null when even the view's own fields are malformed —
-// the row then says Unavailable rather than throwing.
-function formatRemaining(view) {
+// the row then says Unavailable rather than throwing. Shared with SettingsPage so both surfaces
+// format the same grant facts identically.
+export function formatGrantRemaining(view) {
   try {
     return `${formatAssetUnits(view.remainingUnits, view.decimals)} ${view.tokenSymbol}`
   } catch {
@@ -32,19 +33,12 @@ function formatRemaining(view) {
   }
 }
 
-function expiryLine(view) {
-  if (view.expiryLedger == null || view.ledgersLeft == null) {
-    return <p>Expires: Unavailable</p>
-  }
+export function formatGrantExpiry(view) {
+  if (view.expiryLedger == null || view.ledgersLeft == null) return 'Expires: Unavailable'
   const countdown = describeCountdown(view.ledgersLeft)
-  if (!countdown) return <p>Expires: Unavailable</p>
+  if (!countdown) return 'Expires: Unavailable'
   const when = view.estimatedExpiryMs == null ? null : formatUtcMs(view.estimatedExpiryMs)
-  return (
-    <p>
-      Expires in {countdown}
-      {when === null || when === 'Unavailable' ? null : `, estimasi ${when}`}
-    </p>
-  )
+  return `Expires in ${countdown}${when === null || when === 'Unavailable' ? '' : `, estimasi ${when}`}`
 }
 
 export function ActiveGrantCard({ grant, onRevoke, revokePending = false, revokeError = null }) {
@@ -64,8 +58,8 @@ export function ActiveGrantCard({ grant, onRevoke, revokePending = false, revoke
           </>
         ) : (
           <>
-            <p>Remaining: {formatRemaining(grant) ?? 'Unavailable'}</p>
-            {expiryLine(grant)}
+            <p>Remaining: {formatGrantRemaining(grant) ?? 'Unavailable'}</p>
+            <p>{formatGrantExpiry(grant)}</p>
           </>
         )}
         <button

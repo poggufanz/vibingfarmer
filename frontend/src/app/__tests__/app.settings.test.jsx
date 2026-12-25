@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { MemoryRouter } from 'react-router-dom'
+
+const grantHarness = vi.hoisted(() => ({
+  loadActiveGrant: vi.fn(),
+  revokeGrant: vi.fn(),
+  clearResume: vi.fn(),
+}))
 
 const harness = vi.hoisted(() => ({
   settingsProps: null,
@@ -76,7 +82,44 @@ vi.mock('../../screens/SettingsPage.jsx', async () => {
   return {
     default: (props) => {
       harness.settingsProps = props
-      return createElement('output', { 'data-testid': 'settings-seam' }, 'settings')
+      return createElement(
+        'output',
+        {
+          'data-testid': 'settings-seam',
+          'data-grant-state': props.grant == null ? 'null' : props.grant.state,
+          'data-grant-remaining': props.grant?.remainingUnits ?? '',
+          'data-revoke-pending': String(Boolean(props.revokePending)),
+          'data-revoke-error': props.revokeError ?? '',
+        },
+        'settings'
+      )
+    },
+  }
+})
+
+vi.mock('../../money/activeGrant.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    loadActiveGrant: (...args) => grantHarness.loadActiveGrant(...args),
+  }
+})
+
+vi.mock('../../stellar/grant.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    revokeGrant: (...args) => grantHarness.revokeGrant(...args),
+  }
+})
+
+vi.mock('../../strategy/sessionResume.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    clearResume: (...args) => {
+      grantHarness.clearResume(...args)
+      return actual.clearResume(...args)
     },
   }
 })
@@ -165,6 +208,15 @@ vi.mock('../../wallet/passkeyBridge.js', async (importOriginal) => ({
   ...(await importOriginal()),
   ensureBaseOwner: vi.fn(),
 }))
+vi.mock('../../agents/agentController.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    startBackgroundAgent: vi.fn(),
+    stopBackgroundAgent: vi.fn(),
+  }
+})
+
 vi.mock('../../screens/Withdraw.jsx', () => ({ default: () => null }))
 
 import App from '../../app.jsx'
@@ -182,6 +234,9 @@ beforeEach(() => {
     return harness.mandateResponses.has(owner) ? harness.mandateResponses.get(owner) : null
   })
   harness.checkRelayerHealth.mockReset().mockResolvedValue(false)
+  grantHarness.loadActiveGrant.mockReset().mockResolvedValue({ state: 'none' })
+  grantHarness.revokeGrant.mockReset().mockResolvedValue({ hash: 'HREVOKE', status: 'SUCCESS' })
+  grantHarness.clearResume.mockReset()
   harness.account = {
     version: 1,
     kind: 'G',
@@ -190,6 +245,45 @@ beforeEach(() => {
     epoch: 9,
   }
 })
+
+const GRANT_A = {
+  state: 'known',
+  remainingUnits: '5000000000',
+  decimals: 7,
+  tokenSymbol: 'USDC',
+  expiryLedger: 5000,
+  currentLedger: 2000,
+  ledgersLeft: 3000,
+  estimatedExpiryMs: Date.UTC(2026, 11, 25, 12, 0, 0),
+}
+
+const GRANT_B = {
+  ...GRANT_A,
+  remainingUnits: '12000000000',
+}
+
+const RESUME_SNAPSHOT = {
+  stage: 'done',
+  amount: '100',
+  risk: 'med',
+  strategy: {
+    generatedBy: 'fallback',
+    mdpState: { turbulence: 'normal' },
+    agents: [
+      {
+        id: 'agent-a',
+        allocation: 1,
+        vault: {
+          addr: 'CVAULT',
+          name: 'Test Vault',
+          protocol: 'Blend',
+          apy: '5',
+          factSlug: 'blend',
+        },
+      },
+    ],
+  },
+}
 
 afterEach(() => cleanup())
 
@@ -280,5 +374,325 @@ describe('App Settings composition seam', () => {
     await waitFor(() => expect(screen.queryByTestId('settings-seam')).toBeNull())
     expect(screen.queryByText('Base Mandate')).toBeNull()
     strategy.unmount()
+  })
+})
+
+describe('App Settings active grant permission controls', () => {
+  async function waitForConnectedWallet() {
+    await waitFor(() =>
+      expect(
+        document.querySelector('summary.header-wallet-trigger:not(.is-disconnected)')
+      ).toBeTruthy()
+    )
+  }
+
+  async function openSettingsModal() {
+    await waitForConnectedWallet()
+    const summary = document.querySelector('summary.header-wallet-trigger')
+    fireEvent.click(summary)
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy())
+  }
+
+  it('loads the active grant into Settings and reloads it as still active after a page reload', async () => {
+    grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
+    const first = renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    expect(harness.settingsProps).toMatchObject({
+      userAddress: ACCOUNT_A,
+      grant: GRANT_A,
+      revokePending: false,
+      revokeError: null,
+    })
+    expect(typeof harness.settingsProps.onRevokeGrant).toBe('function')
+    expect(harness.settingsProps).not.toHaveProperty('permActive')
+    expect(harness.settingsProps).not.toHaveProperty('permExpiresAt')
+    expect(harness.settingsProps).not.toHaveProperty('permissionCount')
+    expect(harness.settingsProps).not.toHaveProperty('onRevoke')
+    expect(grantHarness.loadActiveGrant).toHaveBeenCalledWith({ owner: ACCOUNT_A })
+
+    first.unmount()
+    harness.settingsProps = null
+    grantHarness.loadActiveGrant.mockClear()
+    const second = renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    expect(grantHarness.loadActiveGrant).toHaveBeenCalledWith({ owner: ACCOUNT_A })
+    second.unmount()
+  })
+
+  it('calls revokeGrant once with the active owner and account, then clears resume and rereads permission', async () => {
+    grantHarness.loadActiveGrant
+      .mockResolvedValueOnce(GRANT_A)
+      .mockResolvedValueOnce({ state: 'none' })
+    const pending = deferred()
+    grantHarness.revokeGrant.mockReturnValue(pending.promise)
+    const resumeKey = `yv_resume_${ACCOUNT_A.toLowerCase()}`
+    localStorage.setItem(resumeKey, JSON.stringify(RESUME_SNAPSHOT))
+    renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    let request
+    await act(async () => {
+      request = harness.settingsProps.onRevokeGrant()
+      await Promise.resolve()
+    })
+
+    expect(grantHarness.revokeGrant).toHaveBeenCalledTimes(1)
+    expect(grantHarness.revokeGrant).toHaveBeenCalledWith(
+      expect.objectContaining({
+        owner: ACCOUNT_A,
+        activeAccount: harness.account,
+        getCurrentActiveAccount: expect.any(Function),
+      })
+    )
+    await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(true))
+    expect(grantHarness.clearResume).not.toHaveBeenCalled()
+    expect(grantHarness.loadActiveGrant).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      pending.resolve({ hash: 'HREVOKE', status: 'SUCCESS' })
+      await request
+    })
+
+    await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(false))
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual({ state: 'none' }))
+    expect(grantHarness.clearResume).toHaveBeenCalledWith(ACCOUNT_A)
+    expect(localStorage.getItem(resumeKey)).toBeNull()
+    expect(grantHarness.loadActiveGrant).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the resumed session banner only after a successful Revoke grant', async () => {
+    grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
+    grantHarness.revokeGrant.mockResolvedValue({ hash: 'HREVOKE', status: 'SUCCESS' })
+    const resumeKey = `yv_resume_${ACCOUNT_A.toLowerCase()}`
+    localStorage.setItem(resumeKey, JSON.stringify(RESUME_SNAPSHOT))
+    renderApp('/home')
+
+    await waitFor(() => expect(screen.getByText(/Session resumed/)).toBeTruthy())
+    await openSettingsModal()
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+
+    await act(async () => {
+      await harness.settingsProps.onRevokeGrant()
+    })
+
+    await waitFor(() => expect(screen.queryByText(/Session resumed/)).toBeNull())
+    expect(localStorage.getItem(resumeKey)).toBeNull()
+  })
+
+  it('two rapid Revoke grant clicks send only one transaction', async () => {
+    grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
+    const pending = deferred()
+    grantHarness.revokeGrant.mockReturnValue(pending.promise)
+    renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    let first
+    await act(async () => {
+      first = harness.settingsProps.onRevokeGrant()
+      harness.settingsProps.onRevokeGrant()
+      await Promise.resolve()
+    })
+
+    expect(grantHarness.revokeGrant).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(true))
+
+    await act(async () => {
+      pending.resolve({ hash: 'HREVOKE', status: 'SUCCESS' })
+      await first
+    })
+    expect(grantHarness.revokeGrant).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [
+      'wallet rejection',
+      () =>
+        Promise.reject(
+          Object.assign(new Error('User rejected the request.'), { code: 'ACTION_REJECTED' })
+        ),
+      'You rejected the transaction in your wallet.',
+    ],
+    [
+      'transaction failure',
+      () =>
+        Promise.reject(
+          Object.assign(new Error('Transaction failed on network.'), {
+            shortMessage: 'Transaction failed on network.',
+          })
+        ),
+      'Transaction failed on network.',
+    ],
+    [
+      'non-success status',
+      () => Promise.resolve({ hash: 'HFAILED', status: 'FAILED' }),
+      'Revocation was not confirmed. Please try again.',
+    ],
+  ])(
+    '%s keeps the active grant visible, surfaces moneyGrantError, and does not clear the session',
+    async (_label, revokeImpl, expectedError) => {
+      grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
+      grantHarness.revokeGrant.mockImplementation(revokeImpl)
+      renderApp('/settings')
+
+      await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+      const readsBefore = grantHarness.loadActiveGrant.mock.calls.length
+      await act(async () => {
+        await harness.settingsProps.onRevokeGrant()
+      })
+
+      await waitFor(() => expect(harness.settingsProps?.revokeError).toBe(expectedError))
+      expect(harness.settingsProps.grant).toEqual(GRANT_A)
+      expect(harness.settingsProps.revokePending).toBe(false)
+      expect(grantHarness.clearResume).not.toHaveBeenCalled()
+      expect(grantHarness.loadActiveGrant).toHaveBeenCalledTimes(readsBefore)
+    }
+  )
+
+  it('ignores an old account revoke success after switching to a new account', async () => {
+    grantHarness.loadActiveGrant.mockImplementation(async ({ owner }) =>
+      owner === ACCOUNT_A ? GRANT_A : GRANT_B
+    )
+    const pending = deferred()
+    grantHarness.revokeGrant.mockReturnValueOnce(pending.promise)
+    renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    let request
+    await act(async () => {
+      request = harness.settingsProps.onRevokeGrant()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(true))
+
+    await act(async () => {
+      harness.accountListener({ ...harness.account, address: ACCOUNT_B, epoch: 10 })
+    })
+    await waitFor(() => expect(harness.settingsProps?.userAddress).toBe(ACCOUNT_B))
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_B))
+
+    await act(async () => {
+      pending.resolve({ hash: 'HOLDA', status: 'SUCCESS' })
+      await request
+    })
+
+    expect(harness.settingsProps.userAddress).toBe(ACCOUNT_B)
+    expect(harness.settingsProps.grant).toEqual(GRANT_B)
+    expect(harness.settingsProps.revokeError).toBeNull()
+    expect(harness.settingsProps.revokePending).toBe(false)
+    expect(grantHarness.clearResume).not.toHaveBeenCalled()
+  })
+
+  it('does not surface an old account revoke failure on the new account after a switch', async () => {
+    grantHarness.loadActiveGrant.mockImplementation(async ({ owner }) =>
+      owner === ACCOUNT_A ? GRANT_A : GRANT_B
+    )
+    const pending = deferred()
+    grantHarness.revokeGrant.mockReturnValueOnce(pending.promise)
+    renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    let request
+    await act(async () => {
+      request = harness.settingsProps.onRevokeGrant()
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(true))
+
+    await act(async () => {
+      harness.accountListener({ ...harness.account, address: ACCOUNT_B, epoch: 10 })
+    })
+    await waitFor(() => expect(harness.settingsProps?.userAddress).toBe(ACCOUNT_B))
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_B))
+
+    await act(async () => {
+      pending.reject(
+        Object.assign(new Error('User rejected the request.'), { code: 'ACTION_REJECTED' })
+      )
+      await request
+    })
+
+    expect(harness.settingsProps.userAddress).toBe(ACCOUNT_B)
+    expect(harness.settingsProps.grant).toEqual(GRANT_B)
+    expect(harness.settingsProps.revokeError).toBeNull()
+    expect(harness.settingsProps.revokePending).toBe(false)
+  })
+
+  it('renders the same grant permission state in the Settings page and the Settings modal', async () => {
+    grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
+    const page = renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    const pageProps = harness.settingsProps
+    const pageSeam = screen.getByTestId('settings-seam')
+    expect(pageSeam.getAttribute('data-grant-state')).toBe('known')
+    expect(pageSeam.getAttribute('data-grant-remaining')).toBe('5000000000')
+    page.unmount()
+    harness.settingsProps = null
+
+    renderApp('/home')
+    await openSettingsModal()
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    const modalSeam = within(screen.getByRole('dialog', { name: 'Settings' })).getByTestId(
+      'settings-seam'
+    )
+    expect(modalSeam.getAttribute('data-grant-state')).toBe(
+      pageSeam.getAttribute('data-grant-state')
+    )
+    expect(modalSeam.getAttribute('data-grant-remaining')).toBe(
+      pageSeam.getAttribute('data-grant-remaining')
+    )
+    expect(modalSeam.getAttribute('data-revoke-pending')).toBe(
+      pageSeam.getAttribute('data-revoke-pending')
+    )
+    expect(modalSeam.getAttribute('data-revoke-error')).toBe(
+      pageSeam.getAttribute('data-revoke-error')
+    )
+    expect(harness.settingsProps.grant).toEqual(pageProps.grant)
+    expect(harness.settingsProps.revokePending).toBe(pageProps.revokePending)
+    expect(harness.settingsProps.revokeError).toBe(pageProps.revokeError)
+    expect(typeof harness.settingsProps.onRevokeGrant).toBe('function')
+  })
+
+  it('disconnect clears wallet-backed grant state without revoking or logging a permission revocation', async () => {
+    grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
+    renderApp('/settings')
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    await act(async () => {
+      harness.settingsProps.onDisconnect()
+    })
+    await waitFor(() => expect(harness.settingsProps?.userAddress).toBeNull())
+    expect(harness.settingsProps.grant).toBeNull()
+    expect(harness.settingsProps.revokePending).toBe(false)
+    expect(harness.settingsProps.revokeError).toBeNull()
+
+    const source = await readFile(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../app.jsx'),
+      'utf8'
+    )
+    const revokeStart = source.indexOf('async function handleRevokeGrant()')
+    const revokeEnd = source.indexOf('function handleConfirmBaseWithdraw', revokeStart)
+    expect(revokeStart).toBeGreaterThan(-1)
+    expect(revokeEnd).toBeGreaterThan(revokeStart)
+    const revokeBlock = source.slice(revokeStart, revokeEnd)
+    const statusGuard = revokeBlock.indexOf("result?.status !== 'SUCCESS'")
+    const logCall = revokeBlock.indexOf('addLog(')
+    expect(statusGuard).toBeGreaterThan(-1)
+    expect(logCall).toBeGreaterThan(statusGuard)
+    const catchBlock = revokeBlock.slice(revokeBlock.indexOf('} catch (err) {'))
+    expect(catchBlock).not.toMatch(/addLog\(/)
+    const logSnippet = revokeBlock.slice(logCall, revokeBlock.indexOf('})', logCall))
+    expect(logSnippet).not.toMatch(/halt/i)
+
+    const disconnectStart = source.indexOf('const handleDisconnect = () => {')
+    const disconnectEnd = source.indexOf('const handleResetAgentSettings', disconnectStart)
+    const disconnectBlock = source.slice(disconnectStart, disconnectEnd)
+    expect(disconnectStart).toBeGreaterThan(-1)
+    expect(disconnectBlock).not.toMatch(/PermissionRevoked/)
+    expect(disconnectBlock).toMatch(/WalletDisconnected/)
+    expect(disconnectBlock).not.toMatch(/revok/i)
   })
 })
