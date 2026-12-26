@@ -373,8 +373,9 @@ export async function assertRelayableTransaction(
     return Boolean(await pinnedAgent(addrStr, relayOperation))
   }
   // Allowlist OR wasm-pin — the F11 exit-leg-2 token-transfer gate, unchanged from Task 4.
+  const agentAllowlistSet = new Set(parseAllowlist(agentAllowlist))
   const isAllowlistedOrPinnedAgent = async (addrStr) => {
-    if (parseAllowlist(agentAllowlist).includes(addrStr)) return true
+    if (agentAllowlistSet.has(addrStr)) return true
     return isPinnedAgentWasm(addrStr, 'token_transfer')
   }
   // Owner-shaped recipient: a classic G account, or a C account running the pinned VF
