@@ -820,6 +820,36 @@ test('workflow: soroban caches the stellar-cli install and actually asserts the 
   )
 })
 
+test('workflow: permissions default to contents read and only deploy elevates with deployments write', () => {
+  const workflow = loadWorkflow()
+  assert.deepEqual(
+    workflow.permissions,
+    { contents: 'read' },
+    'workflow must declare a read-only top-level token permission'
+  )
+  const deploy = workflow.jobs.deploy
+  assert.deepEqual(
+    deploy.permissions,
+    { contents: 'read', deployments: 'write' },
+    'deploy is the only job that needs more than contents: read'
+  )
+  for (const [id, job] of Object.entries(workflow.jobs)) {
+    if (id === 'deploy') continue
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(job, 'permissions'),
+      false,
+      `job ${id} must inherit the read-only top-level permissions, not request extra scopes`
+    )
+  }
+  // Jobs that check out repository content or run the gate keep the inherited read token.
+  for (const id of ['claim-evidence', 'release-gate', 'frontend-unit-build', 'base-contracts']) {
+    assert.ok(
+      workflow.jobs[id].steps.some((step) => step.uses === 'actions/checkout@v4'),
+      `${id} reads repository content via checkout and relies on contents: read`
+    )
+  }
+})
+
 test('workflow: base-contracts job is gated, pinned, checks out submodules, and runs unit Forge + Node tests without fork tests', () => {
   const workflow = loadWorkflow()
   const job = workflow.jobs['base-contracts']

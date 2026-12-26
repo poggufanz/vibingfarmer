@@ -29,6 +29,11 @@ on:
         default: ""
         type: string
 
+# Least privilege: every job only reads repository content unless a job proves it needs more.
+# `deploy` is the sole exception (deployments: write for environment deployment records).
+permissions:
+  contents: read
+
 # Avoid wasting hosted runners when a PR or dev branch is pushed repeatedly.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
