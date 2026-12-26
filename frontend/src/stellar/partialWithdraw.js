@@ -193,6 +193,28 @@ export async function partialWithdraw({
       throw unknownAfterDispatch(stage, cause, result)
     }
   }
+  const waitForSettledTx = async (stage, result) => {
+    let s
+    try {
+      s = server || (await rpcServer())
+    } catch (cause) {
+      if (cause && typeof cause === 'object' && cause.code) throw cause
+      throw unconfirmedUnknown(stage, undefined, cause)
+    }
+    checkAfterDispatch(stage, result)
+    let settled
+    try {
+      settled = await waitForTx(result.hash, s)
+    } catch (cause) {
+      // A rejected poll AFTER the relay accepted the tx proves nothing about the outcome.
+      // Keep an already-coded error intact (e.g. ACTIVE_ACCOUNT_CHANGED isolation), otherwise
+      // classify the unproven result as unknown so the ledger fails closed.
+      if (cause && typeof cause === 'object' && cause.code) throw cause
+      throw unconfirmedUnknown(stage, undefined, cause)
+    }
+    checkAfterDispatch(stage, result)
+    return settled
+  }
 
   const [shares, pps] = await Promise.all([
     readVaultShares(agentAddress, { vault, server }),
@@ -236,10 +258,7 @@ export async function partialWithdraw({
   checkAfterDispatch('redeem', redeemRes)
   if (!redeemRes) throw new Error('The gasless relay is unreachable — partial withdraw needs it.')
   if (redeemRes.status !== 'SUCCESS') {
-    const s = server || (await rpcServer())
-    checkAfterDispatch('redeem', redeemRes)
-    const settled = await waitForTx(redeemRes.hash, s)
-    checkAfterDispatch('redeem', redeemRes)
+    const settled = await waitForSettledTx('redeem', redeemRes)
     if (settled.status !== 'SUCCESS') {
       if (settled.status === 'FAILED') {
         throw new Error(`The redeem was not confirmed: ${settled.status}.`)
@@ -317,10 +336,7 @@ export async function partialWithdraw({
     checkAfterDispatch('transfer', transferRes)
     if (!transferRes) throw new Error('relay unreachable')
     if (transferRes.status !== 'SUCCESS') {
-      const s = server || (await rpcServer())
-      checkAfterDispatch('transfer', transferRes)
-      const settled = await waitForTx(transferRes.hash, s)
-      checkAfterDispatch('transfer', transferRes)
+      const settled = await waitForSettledTx('transfer', transferRes)
       if (settled.status !== 'SUCCESS') {
         if (settled.status === 'FAILED') throw new Error(`not confirmed: ${settled.status}`)
         throw unconfirmedUnknown('transfer', settled.status)
@@ -337,7 +353,7 @@ export async function partialWithdraw({
     }
   } catch (e) {
     if (e?.code === 'ACTIVE_ACCOUNT_CHANGED') throw e
-    if (e?.code === 'VF_SUBMISSION_UNKNOWN') throw withEvidence(e)
+    if (e?.code) throw withEvidence(e)
     const failure = new Error(
       `Redeemed ${bal} units into the agent but the transfer to your wallet failed ` +
         `(${e?.message || e}). The funds are safe in the agent — retry, or use the full withdraw.`
@@ -346,14 +362,15 @@ export async function partialWithdraw({
   }
 }
 
-function unconfirmedUnknown(stage, status) {
+function unconfirmedUnknown(stage, status, cause) {
   const error = new Error(
-    `The ${stage} was not confirmed: ${status}. Check the chain before retrying.`
+    `The ${stage} was not confirmed: ${status ?? 'polling failed'}. Check the chain before retrying.`
   )
   error.code = 'VF_SUBMISSION_UNKNOWN'
   error.submission = 'unknown'
   error.stage = stage
   error.result = status !== undefined ? { status } : undefined
+  if (cause !== undefined) error.cause = cause
   return error
 }
 

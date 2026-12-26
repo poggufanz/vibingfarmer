@@ -171,6 +171,122 @@ describe('partialWithdraw outcome -> deposit ledger', () => {
     expect(ledger[0].principalUnavailable).toBe(true)
   })
 
+  test('redeem accepted (duplicate) then defaultWaitForTx RPC failure is unknown and marks only that agent unavailable', async () => {
+    recordDepositLedger(OWNER, {
+      agent: 'CAGENT2',
+      shares: '500000000',
+      assetsIn: '500000000',
+      ppsAtDeposit: String(PPS_SCALE),
+      txHash: 'HDEPOSIT2',
+    })
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'HREDEEM', status: 'duplicate' })
+    )
+    delete deps.waitForTx
+    const error = await withdraw(deps, {
+      server: {
+        getTransaction: async () => {
+          throw new Error('rpc getTransaction unavailable')
+        },
+      },
+    }).catch((e) => e)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(error.submission).toBe('unknown')
+    const ledger = applyOutcome(error, null)
+    expect(ledger.find((e) => e.agent === AGENT).principalUnavailable).toBe(true)
+    expect(ledger.find((e) => e.agent === 'CAGENT2').principalUnavailable).toBeUndefined()
+    expect(
+      loadDepositLedger(OWNER).find((e) => e.agent === 'CAGENT2').principalUnavailable
+    ).toBeUndefined()
+  })
+
+  test('redeem accepted (duplicate) then waitForTx RPC rejection is unknown and marks only that agent unavailable', async () => {
+    recordDepositLedger(OWNER, {
+      agent: 'CAGENT2',
+      shares: '500000000',
+      assetsIn: '500000000',
+      ppsAtDeposit: String(PPS_SCALE),
+      txHash: 'HDEPOSIT2',
+    })
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'HREDEEM', status: 'duplicate' })
+    )
+    deps.waitForTx = vi.fn(async () => {
+      throw new Error('rpc poll rejected')
+    })
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(error.submission).toBe('unknown')
+    const ledger = applyOutcome(error, null)
+    expect(ledger.find((e) => e.agent === AGENT).principalUnavailable).toBe(true)
+    expect(ledger.find((e) => e.agent === 'CAGENT2').principalUnavailable).toBeUndefined()
+  })
+
+  test('redeem polling preserves an error that already carries a code', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'HREDEEM', status: 'duplicate' })
+    )
+    const coded = Object.assign(new Error('coded polling failure'), {
+      code: 'ACTIVE_ACCOUNT_CHANGED',
+    })
+    deps.waitForTx = vi.fn(async () => {
+      throw coded
+    })
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error).toBe(coded)
+    expect(error.code).toBe('ACTIVE_ACCOUNT_CHANGED')
+  })
+
+  test('transfer accepted then waitForTx RPC rejection keeps VF_SUBMISSION_UNKNOWN and redeem evidence and reduces once', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = async ({ xdr }) => {
+      deps.submitted.push(xdr)
+      if (xdr === 'XDR:redeem') return { hash: 'HREDEEM', status: 'SUCCESS' }
+      return { hash: 'HTRANSFER', status: 'duplicate' }
+    }
+    deps.waitForTx = vi.fn(async () => {
+      throw new Error('rpc poll rejected')
+    })
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(error.submission).toBe('unknown')
+    expect(error.sharesBefore).toBe(100_000_000n)
+    expect(error.redeemedShares).toBe(20_000_000n)
+    expect(error.redeemHash).toBe('HREDEEM')
+    const ledger = applyOutcome(error, null)
+    expect(ledger[0]).toEqual(expect.objectContaining({ agent: AGENT, assetsIn: '800000000' }))
+    expect(ledger[0].principalUnavailable).toBeUndefined()
+    const replay = applyOutcome(error, null)
+    expect(replay[0].assetsIn).toBe('800000000')
+  })
+
+  test('transfer accepted then defaultWaitForTx RPC rejection keeps VF_SUBMISSION_UNKNOWN and evidence', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = async ({ xdr }) => {
+      deps.submitted.push(xdr)
+      if (xdr === 'XDR:redeem') return { hash: 'HREDEEM', status: 'SUCCESS' }
+      return { hash: 'HTRANSFER', status: 'duplicate' }
+    }
+    delete deps.waitForTx
+    const error = await withdraw(deps, {
+      server: {
+        getTransaction: async () => {
+          throw new Error('rpc getTransaction unavailable')
+        },
+      },
+    }).catch((e) => e)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(error.submission).toBe('unknown')
+    expect(error.sharesBefore).toBe(100_000_000n)
+    expect(error.redeemedShares).toBe(20_000_000n)
+    expect(error.redeemHash).toBe('HREDEEM')
+    const ledger = applyOutcome(error, null)
+    expect(ledger[0].assetsIn).toBe('800000000')
+  })
+
   test('definite redeem failure leaves principal untouched', async () => {
     const deps = baseDeps()
     deps.submitViaRelay = vi.fn(
