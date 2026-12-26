@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: a1aabcd0b5b6c2bcb7f9a8cba5d83c0ab09575e1
+          ref: 3dfe65ed7b9cb46ac5158cd6d3d47e991379e983
           fetch-depth: 0
           persist-credentials: false
           submodules: ${{ matrix.group == 'foundry' }}
