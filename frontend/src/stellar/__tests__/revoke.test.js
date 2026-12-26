@@ -122,4 +122,44 @@ describe('subscribeAgentRevoked', () => {
     // unsubscribe halts the loop — no further polls after stop.
     expect(fakePoll.mock.calls.length).toBe(callsAtStop)
   })
+
+  it('resumes from the incomplete cursor instead of skipping unread revocation events', async () => {
+    const calls = []
+    const fakePoll = vi.fn(async (args) => {
+      calls.push(args)
+      if (args.cursor) {
+        return {
+          latestLedger: 60,
+          cursor: 'C2',
+          complete: true,
+          seen: args.seen,
+          events: [{ type: 'agent_revoked', data: { owner: 'GME', agent: 'CA_SECOND' } }],
+        }
+      }
+      if (args.startLedger === 5) {
+        return {
+          latestLedger: 50,
+          cursor: 'C1',
+          complete: false,
+          seen: args.seen,
+          events: [{ type: 'agent_revoked', data: { owner: 'GME', agent: 'CA_FIRST' } }],
+        }
+      }
+      return { latestLedger: 61, cursor: null, complete: true, seen: args.seen, events: [] }
+    })
+    const fakeServer = { getLatestLedger: vi.fn(async () => ({ sequence: 5 })) }
+    const got = []
+    const unsub = subscribeAgentRevoked('GME', (agent) => got.push(agent), {
+      server: fakeServer,
+      intervalMs: 1,
+      poll: fakePoll,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    unsub()
+    expect(got).toEqual(['CA_FIRST', 'CA_SECOND'])
+    expect(calls[0]).toMatchObject({ startLedger: 5 })
+    expect(calls[0].cursor).toBeUndefined()
+    expect(calls[1]).toMatchObject({ cursor: 'C1' })
+    expect(calls[1].startLedger).toBeUndefined()
+  })
 })

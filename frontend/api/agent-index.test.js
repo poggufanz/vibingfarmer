@@ -1178,6 +1178,98 @@ describe('/api/agent-index operational evidence routes', () => {
     expect(mocked.readContract).not.toHaveBeenCalled()
   })
 
+  it('routes an association report with request-scoped scope requirements', async () => {
+    const messenger = `C${'D'.repeat(55)}`
+    const token = `C${'E'.repeat(55)}`
+    const kernel = `0x${'22'.repeat(20)}`
+    const poolAddress = '0x389250872044368759d3db5c09b2706a6628d4e0'
+    const allocationId = 'run-route-1:bridge:aave-v3'
+    const report = {
+      version: 1,
+      networkId: NETWORK,
+      owner: OWNER,
+      bridgeAgent: AGENT,
+      runId: 'run-route-1',
+      grantTxHash: 'grant-route-1',
+      kernelAddress: kernel,
+      mandateBindingId: 'binding-route-1',
+      mandateBindingHash: 'hash-route-1',
+      baseJobId: 'job-route-1',
+      allocations: [
+        {
+          allocationId,
+          poolAddress,
+          proxyTarget: 'aave-v3',
+          amount: { token: 'USDC', units: '1000000', decimals: 6 },
+          executionStatus: 'accepted',
+          custody: { location: 'unknown' },
+          txHash: null,
+        },
+      ],
+    }
+    mocked.store = fakeStore({
+      readRunAllocation: vi.fn(async () => null),
+      hasAssociationEvent: vi.fn(async () => false),
+      commitAssociation: vi.fn(async () => ({ written: 1, duplicates: 0 })),
+    })
+    mocked.readContract.mockImplementation(async ({ contract, method }) => {
+      if (contract === AGENT && method === 'scope_of') {
+        return {
+          owner: OWNER,
+          kind: 1,
+          target: messenger,
+          token,
+          destination_domain: 6,
+          mint_recipient: kernel.slice(2).padStart(64, '0'),
+          expiry: 4_000_000_000,
+          revoked: false,
+          cap_per_period: '10000000',
+          spent_in_period: '0',
+          period_start: 1,
+          period_duration: 3600,
+        }
+      }
+      throw new Error('unexpected authority read')
+    })
+    const req = mockReq({
+      method: 'POST',
+      url: '/api/agent-index?action=associate',
+      body: report,
+      requestEnv: env({
+        SOROBAN_CCTP_TOKEN_MESSENGER: messenger,
+        SOROBAN_CCTP_USDC_ADDRESS: token,
+      }),
+    })
+    req.headers['idempotency-key'] = JSON.stringify([
+      NETWORK,
+      'run-route-1',
+      allocationId,
+      'accepted',
+      null,
+    ])
+
+    const out = await call(req)
+
+    expect(out.res.statusCode).toBe(200)
+    expect(out.body).toEqual({ ok: true, written: 1, duplicates: 0 })
+    expect(mocked.readContract).toHaveBeenCalledWith({
+      contract: AGENT,
+      method: 'scope_of',
+      server: expect.anything(),
+    })
+    expect(mocked.store.commitAssociation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        association: expect.objectContaining({
+          allocationId,
+          ownerAddress: OWNER,
+          bridgeAgentAddress: AGENT,
+          proxyTarget: 'aave-v3',
+        }),
+        idempotencyKey: req.headers['idempotency-key'],
+      })
+    )
+  })
+
   it('routes one authoritative Base child batch with request-scoped authority facts', async () => {
     const messenger = `C${'D'.repeat(55)}`
     const token = `C${'E'.repeat(55)}`

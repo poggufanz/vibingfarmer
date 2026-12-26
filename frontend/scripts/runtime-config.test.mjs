@@ -166,6 +166,24 @@ describe('runtime commands and Wrangler bindings', () => {
     expect(JSON.stringify(rawConfig)).not.toMatch(/VITE_(?:RELAYER|ALLOWED_EXTENSION)/)
   })
 
+  it('allows the www production domain without changing preview or extension origins', async () => {
+    const { rawConfig } = await experimental_readRawConfig({ config: 'wrangler.jsonc' })
+    const origins = String(rawConfig.vars.ALLOWED_ORIGIN)
+      .split(',')
+      .map((origin) => origin.trim())
+    expect(origins).toEqual(
+      expect.arrayContaining([
+        'https://vibing-farmer.pages.dev',
+        'https://vibingfarmer.xyz',
+        'https://vibingfarmer.com',
+        'https://www.vibingfarmer.com',
+      ])
+    )
+    expect(rawConfig.env.preview.vars.ALLOWED_ORIGIN).toBe('https://dev.vibing-farmer.pages.dev')
+    expect(rawConfig.vars.ALLOWED_EXTENSION_ORIGINS).toBe('')
+    expect(rawConfig.env.preview.vars.ALLOWED_EXTENSION_ORIGINS).toBe('')
+  })
+
   it('uses development localhost examples and keeps server secrets unprefixed', () => {
     const vars = parseDotenv(readFileSync(new URL('../.dev.vars.example', import.meta.url), 'utf8'))
     const env = parseDotenv(readFileSync(new URL('../.env.example', import.meta.url), 'utf8'))

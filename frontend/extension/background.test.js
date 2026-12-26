@@ -7,6 +7,7 @@ import {
   shouldReactToStorageChange,
   isInternalSender,
   resolveWalletAddress,
+  handleAlarm,
 } from './background.js'
 import { resolveActiveAccount } from '../src/wallet/activeAccount.js'
 import {
@@ -15,6 +16,18 @@ import {
   createRequestSnapshot,
   validateRequestSnapshot,
 } from '../src/wallet/consentStore.js'
+
+describe('background router — classic auto-lock alarm', () => {
+  it('clears the classic session when the auto-lock alarm fires', async () => {
+    const storageSession = { remove: vi.fn(async () => {}) }
+    await handleAlarm({ name: 'vf_classic_autolock' }, { storageSession })
+    expect(storageSession.remove).toHaveBeenCalledWith('vf_classic_session')
+
+    storageSession.remove.mockClear()
+    await handleAlarm({ name: 'unrelated_alarm' }, { storageSession })
+    expect(storageSession.remove).not.toHaveBeenCalled()
+  })
+})
 
 describe('background router — action ceremony', () => {
   it('opens ceremony.html with the action and stashes params in session storage', async () => {

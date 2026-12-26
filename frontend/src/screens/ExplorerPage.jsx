@@ -368,7 +368,7 @@ function AttestationsTable({ strategies, initialOnchain = [] }) {
     Array.isArray(initialOnchain) ? initialOnchain : []
   )
   useEffect(() => {
-    let alive = true
+    const controller = new AbortController()
     ;(async () => {
       try {
         const { rpcServer } = await import('../stellar/client.js')
@@ -376,14 +376,20 @@ function AttestationsTable({ strategies, initialOnchain = [] }) {
         const server = await rpcServer()
         const { sequence } = await server.getLatestLedger()
         const startLedger = Math.max(1, sequence - 8000)
-        const { events } = await pollEvents({ server, startLedger })
-        if (alive) setOnchain(events.filter((e) => e.type === 'strategy_attested'))
+        const { events } = await pollEvents({
+          server,
+          startLedger,
+          signal: controller.signal,
+        })
+        if (!controller.signal.aborted) {
+          setOnchain(events.filter((e) => e.type === 'strategy_attested'))
+        }
       } catch {
         /* non-blocking — table still shows localStorage rows */
       }
     })()
     return () => {
-      alive = false
+      controller.abort()
     }
   }, [])
 
