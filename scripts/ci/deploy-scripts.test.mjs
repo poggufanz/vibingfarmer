@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
@@ -55,6 +56,17 @@ fi
 exit 0
 `
 
+const WASM_CONTENTS = {
+  'registry.wasm': 'registry-wasm-bytes',
+  'autofarm_vault.wasm': 'autofarm-vault-wasm-bytes',
+  'attestation.wasm': 'attestation-wasm-bytes',
+  'blend_strategy.wasm': 'blend-strategy-wasm-bytes',
+}
+
+function sha256Hex(content) {
+  return createHash('sha256').update(content).digest('hex')
+}
+
 function baseDeployments() {
   return {
     network: 'testnet',
@@ -62,17 +74,39 @@ function baseDeployments() {
     agentAccountWasmHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     demoAgentAccount: 'CDEMOAGENT',
     relayer: 'GREL',
-    fundingRouter: { address: 'CROUTER' },
+    fundingRouter: { address: 'CROUTER', addressV2: 'CROUTERV2', token: 'CUSDC' },
+    exitRouter: { address: 'CEXITROUTER' },
+    attestation: 'CATTESTATION',
     sentinel: { keep: true },
     vault: {
       address: 'COLDVAULT',
       token: 'COLDTOKEN',
       decimals: 7,
       shareSymbol: 'vfVLT',
+      admin: 'GOLDVAULTADMIN0000000000000000000000000000000000000000000000',
+      wasmHash: '1'.repeat(64),
+      deployTx: 'old-vault-deploy-tx',
+      deployedAt: '2020-01-01',
+      mandateAuthority: 'GOLDVAULTMANDATE0000000000000000000000000000000000000000000',
       custom: 'keep-me',
     },
-    autofarmVault: { address: 'COLDAUTOFARM', admin: 'GOLDADMIN' },
-    strategy1: { address: 'COLDSTRATEGY' },
+    autofarmVault: {
+      address: 'COLDAUTOFARM',
+      admin: 'GOLDADMIN000000000000000000000000000000000000000000000000',
+      wasmHash: '2'.repeat(64),
+      deployTx: 'old-autofarm-deploy-tx',
+      deployedAt: '2020-01-02',
+      mandateAuthority: 'GOLDAUTOFARMMANDATE000000000000000000000000000000000000000',
+      custom: 'stale-autofarm',
+    },
+    strategy1: {
+      address: 'COLDSTRATEGY',
+      wasmHash: '3'.repeat(64),
+      deployTx: 'old-strategy-deploy-tx',
+      deployedAt: '2020-01-03',
+      mandateAuthority: 'GOLDSTRATEGYMANDATE0000000000000000000000000000000000000000',
+      custom: 'stale-strategy',
+    },
   }
 }
 
@@ -96,15 +130,10 @@ function makeFixture() {
   ]) {
     copyFileSync(path.join(repoRoot, file), path.join(root, file))
   }
-  for (const wasm of [
-    'registry.wasm',
-    'autofarm_vault.wasm',
-    'attestation.wasm',
-    'blend_strategy.wasm',
-  ]) {
+  for (const [wasm, content] of Object.entries(WASM_CONTENTS)) {
     writeFileSync(
       path.join(root, 'soroban', 'target', 'wasm32-unknown-unknown', 'release', wasm),
-      ''
+      content
     )
   }
   writeFileSync(
@@ -160,22 +189,27 @@ function registryAuthorizeLines(log) {
     .filter((line) => line.includes('contract invoke') && line.includes(' authorize '))
 }
 
-test('deploy-seed merges JSON keys atomically, skips set_pool, and uses authorize(agent)', () => {
+test('deploy-seed replaces the changed vault whole, preserves untouched top-level keys, skips set_pool, and uses authorize(agent)', () => {
   const fixture = makeFixture()
   try {
+    const old = baseDeployments()
     const result = runBash(fixture, 'scripts/soroban/deploy-seed.sh')
     assert.equal(result.status, 0, result.stderr || result.stdout)
     const log = readLog(fixture)
     assert.doesNotMatch(log, /set_pool/)
     const data = readDeployments(fixture)
     assert.deepEqual(data.sentinel, { keep: true })
-    assert.equal(data.fundingRouter.address, 'CROUTER')
+    assert.deepEqual(data.fundingRouter, old.fundingRouter)
+    assert.deepEqual(data.autofarmVault, old.autofarmVault)
+    assert.deepEqual(data.strategy1, old.strategy1)
     assert.equal(data.registry, 'CREGISTRY')
     assert.equal(data.vault.address, 'CDEPLOY1')
     assert.equal(data.vault.token, 'CASSETTOKEN000000000000000000000000000000000000000000000')
-    assert.equal(data.vault.custom, 'keep-me')
     assert.equal(data.vault.decimals, 7)
     assert.equal(data.vault.shareSymbol, 'vfVLT')
+    for (const stale of ['custom', 'admin', 'wasmHash', 'deployTx', 'deployedAt', 'mandateAuthority']) {
+      assert.equal(Object.hasOwn(data.vault, stale), false, `stale vault.${stale} carried over`)
+    }
     const lines = registryAuthorizeLines(log)
     assert.equal(lines.length, 1)
     assert.match(lines[0], /--id CREGISTRY/)
@@ -207,9 +241,10 @@ test('deploy-seed records BLEND_POOL without invoking a nonexistent set_pool', (
   }
 })
 
-test('deploy-autofarm uses USDC_TOKEN and BLEND_POOL overrides and records vault/strategy/keeper', () => {
+test('deploy-autofarm replaces changed autofarm/strategy objects whole and records deployer admin and wasm hashes', async () => {
   const fixture = makeFixture()
   try {
+    const old = baseDeployments()
     const result = runBash(fixture, 'scripts/soroban/deploy-autofarm.sh', [], {
       USDC_TOKEN: 'CNEWUSDC',
       BLEND_POOL: 'CNEWPOOL',
@@ -222,16 +257,62 @@ test('deploy-autofarm uses USDC_TOKEN and BLEND_POOL overrides and records vault
     assert.doesNotMatch(log, /set_pool/)
     const data = readDeployments(fixture)
     assert.deepEqual(data.sentinel, { keep: true })
+    assert.deepEqual(data.fundingRouter, old.fundingRouter)
+    assert.deepEqual(data.vault, old.vault)
+    const admin = 'GADMIN0000000000000000000000000000000000000000000000000'
     assert.equal(data.autofarmVault.address, 'CDEPLOY1')
+    assert.equal(data.autofarmVault.admin, admin)
+    assert.equal(data.autofarmVault.wasmHash, sha256Hex(WASM_CONTENTS['autofarm_vault.wasm']))
     assert.equal(data.autofarmVault.token, 'CNEWUSDC')
     assert.equal(data.autofarmVault.keeper, 'GNEWKEEPER')
+    assert.equal(data.autofarmVault.decimals, 7)
+    assert.equal(data.autofarmVault.shareSymbol, 'vfVLT')
+    assert.equal(data.autofarmVault.name, 'Vibing Farmer Autofarm')
     assert.deepEqual(data.autofarmVault.strategies, ['CDEPLOY2'])
-    assert.equal(data.autofarmVault.admin, 'GOLDADMIN')
+    for (const stale of ['deployTx', 'deployedAt', 'mandateAuthority', 'custom']) {
+      assert.equal(
+        Object.hasOwn(data.autofarmVault, stale),
+        false,
+        `stale autofarmVault.${stale} carried over`
+      )
+    }
     assert.equal(data.strategy1.address, 'CDEPLOY2')
+    assert.equal(data.strategy1.wasmHash, sha256Hex(WASM_CONTENTS['blend_strategy.wasm']))
     assert.equal(data.strategy1.vault, 'CDEPLOY1')
     assert.equal(data.strategy1.pool, 'CNEWPOOL')
     assert.equal(data.strategy1.token, 'CNEWUSDC')
+    assert.equal(data.strategy1.blnd, 'CB22KRA3YZVCNCQI64JQ5WE7UY2VAV7WFLK6A2JN3HEX56T2EDAFO7QF')
+    assert.equal(data.strategy1.router, 'CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD')
+    assert.equal(data.strategy1.reserveTokenId, 7)
+    for (const stale of ['deployTx', 'deployedAt', 'mandateAuthority', 'custom']) {
+      assert.equal(
+        Object.hasOwn(data.strategy1, stale),
+        false,
+        `stale strategy1.${stale} carried over`
+      )
+    }
     assert.equal(data.keeper, 'GNEWKEEPER')
+    assert.equal(
+      JSON.stringify({ autofarmVault: data.autofarmVault, strategy1: data.strategy1 }).includes(
+        'GOLD'
+      ),
+      false
+    )
+    const factsSource = readFileSync(
+      path.join(repoRoot, 'frontend', 'src', 'stellar', 'deploymentFacts.js'),
+      'utf8'
+    )
+    assert.match(factsSource, /admin:\s*manifest\.autofarmVault\.admin/)
+    const facts = await import(
+      `data:text/javascript;base64,${Buffer.from(
+        factsSource.replace(
+          "import manifest from '../../../deployments/stellar-testnet.json'",
+          `const manifest = ${JSON.stringify(data)}`
+        )
+      ).toString('base64')}`
+    )
+    assert.equal(facts.VAULT_UPGRADE_SAFETY.admin, admin)
+    assert.equal(facts.VAULT_UPGRADE_SAFETY.vault, 'CDEPLOY1')
     const lines = registryAuthorizeLines(log)
     assert.equal(lines.length, 1)
     assert.match(lines[0], /authorize --agent CDEMOAGENT/)

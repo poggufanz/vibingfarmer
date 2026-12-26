@@ -32,6 +32,8 @@ ADMIN=$(stellar keys address vf-deployer)
 ( cd "$SOROBAN" && stellar contract build )
 WASM_DIR="$SOROBAN/target/wasm32-unknown-unknown/release"
 [ -f "$WASM_DIR/autofarm_vault.wasm" ] || WASM_DIR="$SOROBAN/target/wasm32v1-none/release"
+VAULT_WASM_HASH=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WASM_DIR/autofarm_vault.wasm")
+STRATEGY_WASM_HASH=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WASM_DIR/blend_strategy.wasm")
 
 # ---- reuse: registry + demo agent (do NOT redeploy — see deploy-seed.sh header) ----
 REGISTRY=$(python3 -c "import json;print(json.load(open('$OUT'))['registry'])")
@@ -85,7 +87,8 @@ stellar contract invoke --id "$VAULT" --source vf-deployer --network "$NET" --se
 
 # ---- record deployed addresses atomically (merge into existing JSON, preserve other keys) ----
 VAULT="$VAULT" STRATEGY1="$STRATEGY1" KEEPER="$KEEPER" TOKEN="$TOKEN" POOL="$POOL" \
-BLND="$BLND" ROUTER="$ROUTER" RESERVE_TOKEN_ID="$RESERVE_TOKEN_ID" OUT="$OUT" \
+BLND="$BLND" ROUTER="$ROUTER" RESERVE_TOKEN_ID="$RESERVE_TOKEN_ID" \
+ADMIN="$ADMIN" VAULT_WASM_HASH="$VAULT_WASM_HASH" STRATEGY_WASM_HASH="$STRATEGY_WASM_HASH" OUT="$OUT" \
 python3 <<'PY'
 import json, os, tempfile
 
@@ -98,13 +101,19 @@ except FileNotFoundError:
 if not isinstance(old, dict):
     old = {}
 
-def merge(base, updates):
+def merge(base, updates, replace_objects=()):
     if not isinstance(base, dict) or not isinstance(updates, dict):
         return updates
     out = dict(base)
     for key, value in updates.items():
+        if key in replace_objects and isinstance(value, dict):
+            old = out.get(key)
+            old_address = old.get("address") if isinstance(old, dict) else None
+            if old_address != value.get("address"):
+                out[key] = value
+                continue
         if isinstance(out.get(key), dict) and isinstance(value, dict):
-            out[key] = merge(out[key], value)
+            out[key] = merge(out[key], value, replace_objects)
         else:
             out[key] = value
     return out
@@ -112,6 +121,8 @@ def merge(base, updates):
 updates = {
   "autofarmVault": {
     "address": os.environ["VAULT"],
+    "admin": os.environ["ADMIN"],
+    "wasmHash": os.environ["VAULT_WASM_HASH"],
     "token": os.environ["TOKEN"],
     "decimals": 7,
     "shareSymbol": "vfVLT",
@@ -121,6 +132,7 @@ updates = {
   },
   "strategy1": {
     "address": os.environ["STRATEGY1"],
+    "wasmHash": os.environ["STRATEGY_WASM_HASH"],
     "vault": os.environ["VAULT"],
     "pool": os.environ["POOL"],
     "token": os.environ["TOKEN"],
@@ -130,7 +142,7 @@ updates = {
   },
   "keeper": os.environ["KEEPER"],
 }
-out = merge(old, updates)
+out = merge(old, updates, {"autofarmVault", "strategy1"})
 directory = os.path.dirname(os.path.abspath(path)) or "."
 fd, tmp = tempfile.mkstemp(prefix=".stellar-testnet.", suffix=".tmp", dir=directory)
 try:

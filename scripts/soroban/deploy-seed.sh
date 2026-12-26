@@ -77,13 +77,19 @@ except FileNotFoundError:
 if not isinstance(old, dict):
     old = {}
 
-def merge(base, updates):
+def merge(base, updates, replace_objects=()):
     if not isinstance(base, dict) or not isinstance(updates, dict):
         return updates
     out = dict(base)
     for key, value in updates.items():
+        if key in replace_objects and isinstance(value, dict):
+            old = out.get(key)
+            old_address = old.get("address") if isinstance(old, dict) else None
+            if old_address != value.get("address"):
+                out[key] = value
+                continue
         if isinstance(out.get(key), dict) and isinstance(value, dict):
-            out[key] = merge(out[key], value)
+            out[key] = merge(out[key], value, replace_objects)
         else:
             out[key] = value
     return out
@@ -111,7 +117,7 @@ attestation = os.environ.get("ATTESTATION", "")
 if attestation:
     updates["attestation"] = attestation
 
-out = merge(old, updates)
+out = merge(old, updates, {"vault"})
 directory = os.path.dirname(os.path.abspath(path)) or "."
 fd, tmp = tempfile.mkstemp(prefix=".stellar-testnet.", suffix=".tmp", dir=directory)
 try:
