@@ -312,6 +312,7 @@ import { loadDeviceBasePositions, loadIndexedBasePositions } from '../../base/da
 import { readIdleUsdc } from '../../base/readPositions.js'
 import { ensureBaseOwner } from '../../wallet/passkeyBridge.js'
 import { connectActiveAccount } from '../../stellar/index.js'
+import { loadDepositLedger, recordDepositLedger } from '../../store/positionsStore.js'
 
 const G = Object.freeze({
   version: 1,
@@ -1232,6 +1233,254 @@ describe('active account application state', () => {
     // token override here, so partialWithdraw keeps its production SOROBAN_TOKEN_ADDRESS default.
     expect(request).not.toHaveProperty('token')
     expect(request.getCurrentActiveAccount()).toBe(G)
+  })
+
+  it('reduces stored principal proportionally before the post-partial-withdraw money re-read', async () => {
+    const agentAddress = 'CAGENT1'
+    const amount = { token: 'USDC', units: '200000000', decimals: 7 }
+    const agent = {
+      address: agentAddress,
+      amount,
+      custody: { location: 'stellar-vault' },
+      custodyBreakdown: [{ location: 'stellar-vault', amount }],
+      executionStatus: 'idle',
+      problems: [],
+    }
+    recordDepositLedger(G.address, {
+      agent: agentAddress,
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      ppsAtDeposit: '10000000',
+      txHash: 'HDEPOSIT',
+    })
+    discoverOwnerScopes.mockResolvedValue(
+      discoveryWith([{ address: agentAddress, scopeReadStatus: 'ok', revoked: false, expiry: 0 }])
+    )
+    readOwnerMoney.mockResolvedValue(moneyReads([agent]))
+    partialWithdraw.mockResolvedValueOnce({
+      redeemed: 200000000n,
+      sharesBefore: 1000000000n,
+      redeemedShares: 400000000n,
+      redeemHash: 'HREDEEM',
+      transferHash: 'HTRANSFER',
+    })
+
+    renderMoneyApp()
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.agents).toEqual([agent]))
+    readOwnerMoney.mockClear()
+
+    await act(async () => {
+      await mountedHarness.withdrawDialogProps.onConfirmPartial({
+        ok: true,
+        mode: 'partial',
+        agentAddress,
+        amount,
+      })
+    })
+
+    await waitFor(() => expect(readOwnerMoney).toHaveBeenCalled())
+    expect(readOwnerMoney.mock.calls.at(-1)[0].depositLedger).toEqual([
+      expect.objectContaining({ agent: agentAddress, assetsIn: '600000000' }),
+    ])
+    expect(loadDepositLedger(G.address)[0].assetsIn).toBe('600000000')
+  })
+
+  it('marks the agent principal unavailable when the partial redeem outcome is unknown', async () => {
+    const agentAddress = 'CAGENT1'
+    const amount = { token: 'USDC', units: '200000000', decimals: 7 }
+    const agent = {
+      address: agentAddress,
+      amount,
+      custody: { location: 'stellar-vault' },
+      custodyBreakdown: [{ location: 'stellar-vault', amount }],
+      executionStatus: 'idle',
+      problems: [],
+    }
+    recordDepositLedger(G.address, {
+      agent: agentAddress,
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      ppsAtDeposit: '10000000',
+      txHash: 'HDEPOSIT',
+    })
+    discoverOwnerScopes.mockResolvedValue(
+      discoveryWith([{ address: agentAddress, scopeReadStatus: 'ok', revoked: false, expiry: 0 }])
+    )
+    readOwnerMoney.mockResolvedValue(moneyReads([agent]))
+    partialWithdraw.mockRejectedValueOnce(
+      Object.assign(new Error('redeem response was lost'), {
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+      })
+    )
+
+    renderMoneyApp()
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.agents).toEqual([agent]))
+
+    await act(async () => {
+      await mountedHarness.withdrawDialogProps.onConfirmPartial({
+        ok: true,
+        mode: 'partial',
+        agentAddress,
+        amount,
+      })
+    })
+
+    await waitFor(() => expect(loadDepositLedger(G.address)[0].principalUnavailable).toBe(true))
+    expect(loadDepositLedger(G.address)[0].assetsIn).toBe('1000000000')
+  })
+
+  it('leaves principal untouched when the partial redeem definitively failed or was not submitted', async () => {
+    const agentAddress = 'CAGENT1'
+    const amount = { token: 'USDC', units: '200000000', decimals: 7 }
+    const agent = {
+      address: agentAddress,
+      amount,
+      custody: { location: 'stellar-vault' },
+      custodyBreakdown: [{ location: 'stellar-vault', amount }],
+      executionStatus: 'idle',
+      problems: [],
+    }
+    recordDepositLedger(G.address, {
+      agent: agentAddress,
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      ppsAtDeposit: '10000000',
+      txHash: 'HDEPOSIT',
+    })
+    discoverOwnerScopes.mockResolvedValue(
+      discoveryWith([{ address: agentAddress, scopeReadStatus: 'ok', revoked: false, expiry: 0 }])
+    )
+    readOwnerMoney.mockResolvedValue(moneyReads([agent]))
+    partialWithdraw.mockRejectedValueOnce(new Error('The Stellar relay refused this transaction'))
+
+    renderMoneyApp()
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.agents).toEqual([agent]))
+
+    await act(async () => {
+      await mountedHarness.withdrawDialogProps.onConfirmPartial({
+        ok: true,
+        mode: 'partial',
+        agentAddress,
+        amount,
+      })
+    })
+
+    await waitFor(() => expect(readOwnerMoney).toHaveBeenCalled())
+    expect(loadDepositLedger(G.address)[0].assetsIn).toBe('1000000000')
+    expect(loadDepositLedger(G.address)[0].principalUnavailable).toBeUndefined()
+  })
+
+  it('reduces principal once for transfer-unknown evidence and never twice on retry', async () => {
+    const agentAddress = 'CAGENT1'
+    const amount = { token: 'USDC', units: '200000000', decimals: 7 }
+    const agent = {
+      address: agentAddress,
+      amount,
+      custody: { location: 'stellar-vault' },
+      custodyBreakdown: [{ location: 'stellar-vault', amount }],
+      executionStatus: 'idle',
+      problems: [],
+    }
+    recordDepositLedger(G.address, {
+      agent: agentAddress,
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      ppsAtDeposit: '10000000',
+      txHash: 'HDEPOSIT',
+    })
+    discoverOwnerScopes.mockResolvedValue(
+      discoveryWith([{ address: agentAddress, scopeReadStatus: 'ok', revoked: false, expiry: 0 }])
+    )
+    readOwnerMoney.mockResolvedValue(moneyReads([agent]))
+    const unknownTransfer = Object.assign(new Error('transfer response was lost'), {
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+      sharesBefore: 1000000000n,
+      redeemedShares: 400000000n,
+      redeemHash: 'HREDEEM',
+    })
+    partialWithdraw.mockRejectedValueOnce(unknownTransfer)
+
+    renderMoneyApp()
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.agents).toEqual([agent]))
+
+    await act(async () => {
+      await mountedHarness.withdrawDialogProps.onConfirmPartial({
+        ok: true,
+        mode: 'partial',
+        agentAddress,
+        amount,
+      })
+    })
+
+    await waitFor(() => expect(loadDepositLedger(G.address)[0].assetsIn).toBe('600000000'))
+    expect(loadDepositLedger(G.address)[0].principalUnavailable).toBeUndefined()
+
+    partialWithdraw.mockResolvedValueOnce({
+      redeemed: 200000000n,
+      sharesBefore: 1000000000n,
+      redeemedShares: 400000000n,
+      redeemHash: 'HREDEEM',
+      transferHash: 'HTRANSFER',
+    })
+    await act(async () => {
+      await mountedHarness.withdrawDialogProps.onConfirmPartial({
+        ok: true,
+        mode: 'partial',
+        agentAddress,
+        amount,
+      })
+    })
+    expect(loadDepositLedger(G.address)[0].assetsIn).toBe('600000000')
+  })
+
+  it('does not write either ledger when ACTIVE_ACCOUNT_CHANGED carries withdrawal evidence', async () => {
+    const agentAddress = 'CAGENT1'
+    const amount = { token: 'USDC', units: '200000000', decimals: 7 }
+    const agent = {
+      address: agentAddress,
+      amount,
+      custody: { location: 'stellar-vault' },
+      custodyBreakdown: [{ location: 'stellar-vault', amount }],
+      executionStatus: 'idle',
+      problems: [],
+    }
+    recordDepositLedger(G.address, {
+      agent: agentAddress,
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      ppsAtDeposit: '10000000',
+      txHash: 'HDEPOSIT',
+    })
+    discoverOwnerScopes.mockResolvedValue(
+      discoveryWith([{ address: agentAddress, scopeReadStatus: 'ok', revoked: false, expiry: 0 }])
+    )
+    readOwnerMoney.mockResolvedValue(moneyReads([agent]))
+    partialWithdraw.mockRejectedValueOnce(
+      Object.assign(new Error('active account changed'), {
+        code: 'ACTIVE_ACCOUNT_CHANGED',
+        sharesBefore: 1000000000n,
+        redeemedShares: 400000000n,
+        redeemHash: 'HREDEEM',
+      })
+    )
+
+    renderMoneyApp()
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.agents).toEqual([agent]))
+
+    await act(async () => {
+      await mountedHarness.withdrawDialogProps.onConfirmPartial({
+        ok: true,
+        mode: 'partial',
+        agentAddress,
+        amount,
+      })
+    })
+
+    expect(loadDepositLedger(G.address)[0].assetsIn).toBe('1000000000')
+    expect(loadDepositLedger(G.address)[0].principalUnavailable).toBeUndefined()
+    expect(loadDepositLedger(C.address)).toEqual([])
   })
 
   it('aborts a 501-row action reconciliation on account replacement before queued RPCs start', async () => {

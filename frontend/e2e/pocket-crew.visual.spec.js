@@ -1687,30 +1687,22 @@ test.describe('Pocket Crew legacy My money', () => {
     ).toBeLessThan(0.001)
   })
 
-  // Step 3, "graph animation pauses when disclosure closes" -- My Money Task 14's own scoped
-  // exception (src/graph/PixiSwarmGraph.jsx's new `paused` prop, src/components/money/
-  // TechnicalMoneyDetails.jsx's native `toggle` listener; see that file's own header comment).
-  // `data-graph-paused` only reflects the wiring's OWN React prop, which is necessary but not
-  // sufficient proof -- a regression could leave that attribute correct while the ticker keeps
-  // running underneath it. `data-ticker-started` is different: PixiSwarmGraph.jsx sets it from
-  // Pixi's OWN `ticker.started` property, read fresh every time the effect runs, so it can only
-  // ever say "true" if the real ticker is actually running (found empirically that a page-wide
-  // requestAnimationFrame counter is far too noisy for this -- Pixi's texture-GC/interaction
-  // systems and other page activity call it continuously regardless of any one graph's state).
-  // Real motion while open is proven separately by an actual canvas screenshot diff, which a
-  // static ticker could never produce two different frames for.
-  test('graph animation pauses when its disclosure closes', async ({ page }, testInfo) => {
-    test.skip(testInfo.project.name !== 'desktop-1440', 'measured once, not per viewport')
+  // The agent-network graph is conditionally mounted by TechnicalMoneyDetails.jsx (lazy-loaded
+  // only while its disclosure is open) and PixiSwarmGraph owns the real Pixi canvas. Prove the
+  // full DOM lifecycle with the real Pixi canvas: closed => absent; open => graph + canvas mounted
+  // and visible; close => BOTH actually detached from the document (not just CSS-hidden); reopen
+  // => fresh graph + canvas mounted again. The old `paused` prop is gone: there is no caller for it
+  // now that closing the disclosure unmounts the graph and runs its cleanup.
+  test('agent graph and its Pixi canvas mount on open, detach from the DOM on close, and mount again on reopen', async ({
+    page,
+  }) => {
     await page.goto('/visual/?fixture=my-money&theme=forest')
     await page.waitForFunction(
       () => document.querySelectorAll('[data-fixture-pending="true"]').length === 0
     )
 
-    // The fixture's own first section has the recovery dialog open by design (AutopilotSection,
-    // on mount) -- Primitives.jsx's Dialog is a real, viewport-covering top-layer overlay (found
-    // empirically: it blocks a click ANYWHERE on the page, not just its own section, exactly the
-    // focus-trap behavior a modal is supposed to have). Dismiss it the same way a real user would
-    // -- its own Close button -- before interacting with anything else on the page.
+    // The fixture opens the recovery dialog on mount; dismiss it like a real user so the
+    // disclosure is clickable.
     await page.locator('dialog, [role="dialog"]').getByRole('button', { name: 'Close' }).click()
     await expect(page.locator('dialog, [role="dialog"]')).toHaveCount(0)
 
@@ -1719,29 +1711,104 @@ test.describe('Pocket Crew legacy My money', () => {
         '[data-fixture="my-money"] .pc-technical-details summary:has-text("Agent network graph (advanced)")'
       )
       .first()
-    const graph = page.locator('[data-fixture="my-money"] .agent-graph').first()
+    const details = summary.locator('xpath=ancestor::details')
+    const scope = '[data-fixture="my-money"] .agent-graph'
+    const graph = page.locator(scope).first()
+    const canvas = page.locator(`${scope} canvas`)
 
-    // Closed by default: the ticker has never started.
-    await expect(graph).toHaveAttribute('data-ticker-started', 'false')
-
-    await summary.click()
-    await expect(graph).toHaveAttribute('data-graph-paused', 'false')
-    await expect(graph).toHaveAttribute('data-ticker-started', 'true')
-    await page.waitForSelector('[data-fixture="my-money"] .agent-graph canvas')
-
-    // Real motion, not just a property: two frames half a second apart while genuinely running
-    // must differ (dust drift/corona pulse, scene.js's own continuous per-frame advance).
-    const frame1 = await graph.screenshot()
-    await page.waitForTimeout(500)
-    const frame2 = await graph.screenshot()
-    expect(
-      frame1.equals(frame2),
-      'expected the running graph to render at least one different frame'
-    ).toBe(false)
+    // Closed by default: neither the graph wrapper nor a canvas exists in the DOM.
+    await expect.poll(() => details.evaluate((el) => el.open)).toBe(false)
+    await expect(graph).toHaveCount(0)
+    await expect(canvas).toHaveCount(0)
 
     await summary.click()
-    await expect(graph).toHaveAttribute('data-graph-paused', 'true')
-    await expect(graph).toHaveAttribute('data-ticker-started', 'false')
+    await expect.poll(() => details.evaluate((el) => el.open)).toBe(true)
+    await expect(graph).toHaveCount(1)
+    await expect(canvas).toHaveCount(1)
+    await expect(canvas).toBeVisible()
+    // Real Pixi path, not the static DOM fallback.
+    await expect(page.locator('[data-fixture="my-money"] .agent-graph-fallback')).toHaveCount(0)
+
+    const firstGraphHandle = await graph.elementHandle()
+    const firstCanvasHandle = await canvas.elementHandle()
+    const first = await page.evaluate(() => {
+      const g = document.querySelector('[data-fixture="my-money"] .agent-graph')
+      const c = g?.querySelector('canvas')
+      const rect = c?.getBoundingClientRect()
+      return {
+        graphConnected: Boolean(g?.isConnected),
+        canvasConnected: Boolean(c?.isConnected),
+        canvasTag: c?.tagName,
+        width: c?.width,
+        height: c?.height,
+        rectWidth: rect?.width,
+        rectHeight: rect?.height,
+        hasGl: Boolean(c?.getContext('webgl2') || c?.getContext('webgl')),
+      }
+    })
+    expect(first).toMatchObject({
+      graphConnected: true,
+      canvasConnected: true,
+      canvasTag: 'CANVAS',
+      hasGl: true,
+    })
+    expect(first.width).toBeGreaterThan(0)
+    expect(first.height).toBeGreaterThan(0)
+    expect(first.rectWidth).toBeGreaterThan(0)
+    expect(first.rectHeight).toBeGreaterThan(0)
+    await page.evaluate(() => {
+      const g = document.querySelector('[data-fixture="my-money"] .agent-graph')
+      g.dataset.lifecycleMarker = 'first-graph'
+      g.querySelector('canvas').dataset.lifecycleMarker = 'first-canvas'
+    })
+
+    await summary.click()
+    await expect.poll(() => details.evaluate((el) => el.open)).toBe(false)
+    // Both the wrapper and the canvas are genuinely removed from the DOM, not merely hidden.
+    await expect(graph).toHaveCount(0)
+    await expect(canvas).toHaveCount(0)
+    await expect(page.locator('[data-fixture="my-money"] canvas')).toHaveCount(0)
+    await expect.poll(() => firstGraphHandle.evaluate((el) => el.isConnected)).toBe(false)
+    await expect.poll(() => firstCanvasHandle.evaluate((el) => el.isConnected)).toBe(false)
+
+    await summary.click()
+    await expect.poll(() => details.evaluate((el) => el.open)).toBe(true)
+    await expect(graph).toHaveCount(1)
+    await expect(canvas).toHaveCount(1)
+    await expect(canvas).toBeVisible()
+    await expect(page.locator('[data-fixture="my-money"] .agent-graph-fallback')).toHaveCount(0)
+
+    const reopened = await page.evaluate(() => {
+      const g = document.querySelector('[data-fixture="my-money"] .agent-graph')
+      const c = g?.querySelector('canvas')
+      const rect = c?.getBoundingClientRect()
+      return {
+        graphConnected: Boolean(g?.isConnected),
+        canvasConnected: Boolean(c?.isConnected),
+        freshGraph: g?.dataset.lifecycleMarker !== 'first-graph',
+        freshCanvas: c?.dataset.lifecycleMarker !== 'first-canvas',
+        canvasTag: c?.tagName,
+        width: c?.width,
+        height: c?.height,
+        rectWidth: rect?.width,
+        rectHeight: rect?.height,
+        hasGl: Boolean(c?.getContext('webgl2') || c?.getContext('webgl')),
+      }
+    })
+    expect(reopened).toMatchObject({
+      graphConnected: true,
+      canvasConnected: true,
+      freshGraph: true,
+      freshCanvas: true,
+      canvasTag: 'CANVAS',
+      hasGl: true,
+    })
+    expect(reopened.width).toBeGreaterThan(0)
+    expect(reopened.height).toBeGreaterThan(0)
+    expect(reopened.rectWidth).toBeGreaterThan(0)
+    expect(reopened.rectHeight).toBeGreaterThan(0)
+    await expect.poll(() => firstGraphHandle.evaluate((el) => el.isConnected)).toBe(false)
+    await expect.poll(() => firstCanvasHandle.evaluate((el) => el.isConnected)).toBe(false)
   })
 
   // Owner decision #41 (first clause): the brief's "Disclosure/dialog transitions use opacity/

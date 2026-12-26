@@ -13,8 +13,13 @@
 // components/console/CouncilZone.jsx), `buildAutofarmGraphData`/`rebalancePulseKey` (the `/agent`
 // OpsConsole force-graph), and `buildStrategy`/`makeInitialExecState` (the execution-state
 // contract the orchestrator/keeper machinery depends on).
-import React, { useEffect as useEAg, useRef as useRAg, useState as useSAg } from 'react'
-import { PixiSwarmGraph } from './graph/PixiSwarmGraph.jsx'
+import React, {
+  lazy,
+  Suspense,
+  useEffect as useEAg,
+  useRef as useRAg,
+  useState as useSAg,
+} from 'react'
 import { Icon } from './components.jsx'
 import { shortAddr } from './screens.jsx'
 import { RouteArrowMark } from './components/pocket/NetworkIdentity.jsx'
@@ -142,7 +147,21 @@ const makeInitialExecState = (agents) => {
   return map
 }
 
-const AgentGraph = PixiSwarmGraph
+const LazyPixiSwarmGraph = lazy(() =>
+  import('./graph/PixiSwarmGraph.jsx').then((m) => ({ default: m.PixiSwarmGraph }))
+)
+
+const AgentGraph = (props) => (
+  <Suspense
+    fallback={
+      <div className="agent-graph">
+        <p className="empty">Loading graph…</p>
+      </div>
+    }
+  >
+    <LazyPixiSwarmGraph {...props} />
+  </Suspense>
+)
 
 /* ============================================
    Agent execution legend + summary tiles
