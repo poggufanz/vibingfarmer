@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { decodeFunctionData } from 'viem';
+import { createPublicClient, custom, decodeFunctionData, encodeAbiParameters } from 'viem';
 import {
   APPROVE_ABI,
   YIELD_ROUTER_ABI,
@@ -298,6 +298,177 @@ describe('dispatchDeposits', () => {
       transactionHash: TX_HASH,
       executionStatus: 'deposited',
       reconcileHandle,
+    });
+  });
+
+  describe('EntryPoint getLogs topic filtering (real viem client)', () => {
+    const reconcileHandle = {
+      entryPoint: '0x0000000071727de22e5e9d8baf0edac6f37da032',
+      sender: KERNEL_ADDRESS,
+      nonce: '17',
+      startBlock: '4321',
+    };
+    const senderTopic = `0x${'0'.repeat(24)}${KERNEL_ADDRESS.slice(2)}`;
+
+    function rpcUserOperationLog({
+      userOpHash = USER_OP_HASH,
+      sender = KERNEL_ADDRESS,
+      nonce = 17n,
+      logIndex = '0x0',
+    } = {}) {
+      return {
+        address: reconcileHandle.entryPoint,
+        topics: [
+          USER_OPERATION_EVENT_TOPIC0,
+          userOpHash,
+          `0x${'0'.repeat(24)}${sender.slice(2).toLowerCase()}`,
+          `0x${'0'.repeat(64)}`,
+        ],
+        data: encodeAbiParameters(
+          [
+            { type: 'uint256' },
+            { type: 'bool' },
+            { type: 'uint256' },
+            { type: 'uint256' },
+          ],
+          [nonce, true, 1n, 2n],
+        ),
+        blockNumber: '0x10e2',
+        logIndex,
+        transactionHash: TX_HASH,
+        transactionIndex: '0x0',
+        blockHash: `0x${'c'.repeat(64)}`,
+        removed: false,
+      };
+    }
+
+    function viemPublicClientReturning(logs) {
+      const requests = [];
+      const publicClient = createPublicClient({
+        chain: { id: 84532 },
+        transport: custom({
+          async request({ method, params }) {
+            requests.push({ method, params });
+            if (method === 'eth_blockNumber') return '0x10ea';
+            if (method === 'eth_getLogs') return typeof logs === 'function' ? logs(params) : logs;
+            throw new Error(`unexpected RPC method ${method}`);
+          },
+        }),
+      });
+      return { publicClient, requests };
+    }
+
+    function bundlerFor(logs) {
+      const allocation = task10Allocation();
+      const bundlerClient = {
+        getUserOperation: vi.fn().mockResolvedValue({
+          entryPoint: reconcileHandle.entryPoint,
+          transactionHash: TX_HASH,
+          blockNumber: 4322n,
+          userOperation: { sender: KERNEL_ADDRESS, nonce: 17n },
+        }),
+        getUserOperationReceipt: vi.fn().mockResolvedValue({
+          userOpHash: USER_OP_HASH,
+          entryPoint: reconcileHandle.entryPoint,
+          sender: KERNEL_ADDRESS,
+          nonce: 17n,
+          success: true,
+          receipt: { status: 'success', transactionHash: TX_HASH },
+          logs: [depositedLog(allocation)],
+        }),
+      };
+      return { allocation, bundlerClient };
+    }
+
+    it('sends the UserOperationEvent topic, userOpHash, and sender for eth_getLogs', async () => {
+      const { publicClient, requests } = viemPublicClientReturning([rpcUserOperationLog()]);
+      const { allocation, bundlerClient } = bundlerFor();
+      const result = await readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        userOpHash: USER_OP_HASH,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      });
+
+      expect(result).toMatchObject({ status: 'fulfilled', userOpHash: USER_OP_HASH });
+      const getLogsRequests = requests.filter(({ method }) => method === 'eth_getLogs');
+      expect(getLogsRequests).toEqual([{
+        method: 'eth_getLogs',
+        params: [{
+          address: reconcileHandle.entryPoint,
+          topics: [USER_OPERATION_EVENT_TOPIC0, USER_OP_HASH, senderTopic, null],
+          fromBlock: '0x10e1',
+          toBlock: '0x10ea',
+        }],
+      }]);
+    });
+
+    it('leaves the userOpHash topic position empty for eth_getLogs when the hash is unknown', async () => {
+      const { publicClient, requests } = viemPublicClientReturning([rpcUserOperationLog()]);
+      const { allocation, bundlerClient } = bundlerFor();
+      const result = await readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      });
+
+      expect(result).toMatchObject({ status: 'fulfilled', userOpHash: USER_OP_HASH });
+      const getLogsRequests = requests.filter(({ method }) => method === 'eth_getLogs');
+      expect(getLogsRequests).toEqual([{
+        method: 'eth_getLogs',
+        params: [{
+          address: reconcileHandle.entryPoint,
+          topics: [USER_OPERATION_EVENT_TOPIC0, null, senderTopic, null],
+          fromBlock: '0x10e1',
+          toBlock: '0x10ea',
+        }],
+      }]);
+    });
+
+    it('rejects a returned EntryPoint log whose userOpHash does not match the requested operation', async () => {
+      const { publicClient } = viemPublicClientReturning([
+        rpcUserOperationLog({ userOpHash: `0x${'d'.repeat(64)}` }),
+      ]);
+      const { allocation, bundlerClient } = bundlerFor();
+      const result = await readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        userOpHash: USER_OP_HASH,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      });
+
+      expect(result).toMatchObject({
+        status: 'held',
+        reasonCode: 'reconcile_userop_pending',
+      });
+      expect(bundlerClient.getUserOperation).not.toHaveBeenCalled();
+    });
+
+    it('still treats duplicate matching EntryPoint logs as ambiguous', async () => {
+      const { publicClient } = viemPublicClientReturning([
+        rpcUserOperationLog(),
+        rpcUserOperationLog({ logIndex: '0x1' }),
+      ]);
+      const { allocation, bundlerClient } = bundlerFor();
+
+      await expect(readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        userOpHash: USER_OP_HASH,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      })).rejects.toMatchObject({ code: 'BASE_DEPOSIT_RECONCILE_AMBIGUOUS' });
     });
   });
 

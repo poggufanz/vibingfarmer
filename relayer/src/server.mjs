@@ -111,13 +111,35 @@ export function startUnwindRecoveryWorker({
   ) {
     throw new Error('unwind recovery worker bounds are invalid');
   }
-  let running = false;
   let stopped = false;
-  async function tick() {
-    if (stopped || running) return false;
-    running = true;
+  let unwindRunning = false;
+  let sweepInFlight = null;
+  function startSweep() {
+    if (stopped || sweepInFlight) return false;
+    let attempt;
     try {
-      await reconcileCctpRelays({ limit: recoveryLimit });
+      attempt = Promise.resolve(reconcileCctpRelays({ limit: recoveryLimit }));
+    } catch (error) {
+      attempt = Promise.reject(error);
+    }
+    sweepInFlight = attempt
+      .catch((error) => {
+        try {
+          onError(error);
+        } catch {}
+        return false;
+      })
+      .finally(() => {
+        sweepInFlight = null;
+      });
+    return true;
+  }
+  async function tick() {
+    if (stopped) return false;
+    startSweep();
+    if (unwindRunning) return false;
+    unwindRunning = true;
+    try {
       await resumeUnwindJobs({ limit: recoveryLimit });
       return true;
     } catch (error) {
@@ -126,7 +148,7 @@ export function startUnwindRecoveryWorker({
       } catch {}
       return false;
     } finally {
-      running = false;
+      unwindRunning = false;
     }
   }
   const timer = schedule(() => tick(), intervalMs);
@@ -199,10 +221,24 @@ export function startBaseRecoveryWorker({
   });
 }
 
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9]*(?:[._-][A-Z0-9]+)*$/;
+const SECRET_ERROR_CODE_RE = /(secret|private|plaintext|authorization|cookie|session|password|bearer|token|credential|provider)/i;
+
+function safeBackgroundErrorCode(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  return code.length > 0
+    && code.length <= 64
+    && SAFE_ERROR_CODE_RE.test(code)
+    && !SECRET_ERROR_CODE_RE.test(code)
+    ? code
+    : 'UNKNOWN_ERROR';
+}
+
 export async function startVerifiedRelayer({
   verifyReadiness,
   resumeMandateActivations,
   reconcileCctpRelays = async () => {},
+  logger = null,
   resumeUnwindJobs = async () => {},
   resumeBaseRecovery = async () => {},
   resumeFarmJobs,
@@ -215,7 +251,24 @@ export async function startVerifiedRelayer({
 }) {
   await verifyReadiness();
   await resumeMandateActivations();
-  await reconcileCctpRelays();
+  // Startup recovery continues in the background: a slow Iris attestation row must not delay
+  // listener startup or GET /config. The watcher's single-flight sweep still guarantees only one
+  // pass runs at a time, and the server's close path aborts it cleanly.
+  let cctpRecovery;
+  try {
+    cctpRecovery = Promise.resolve(reconcileCctpRelays());
+  } catch (error) {
+    cctpRecovery = Promise.reject(error);
+  }
+  const background = [cctpRecovery.catch((error) => {
+    try {
+      logger?.error?.('CCTP_RECOVERY_FAILED', {
+        code: safeBackgroundErrorCode(error),
+        phase: 'recovery',
+        state: 'failed',
+      });
+    } catch {}
+  })];
   await resumeUnwindJobs();
   await resumeBaseRecovery();
   await resumeFarmJobs();
@@ -234,6 +287,7 @@ export async function startVerifiedRelayer({
       worker: workers[workers.length - 1] ?? null,
       workers,
       stopWorkers,
+      background,
       server,
     };
   } catch (error) {
@@ -1710,9 +1764,14 @@ export function createRelayerServer(
   );
 
   async function listen(port) {
+    const sweepController = new AbortController();
     const reconcileCctpRelays = ({ limit = recoveryLimit } = {}) =>
       sqlite && baseCrossChainAvailable
-        ? watcher.sweepStuck({ limit })
+        ? watcher.sweepStuck({
+            limit,
+            concurrency: recoveryConcurrency,
+            signal: sweepController.signal,
+          })
         : Promise.resolve({
             redriven: [],
             held: [],
@@ -1720,102 +1779,110 @@ export function createRelayerServer(
             uncertain: [],
           });
     const resumeUnwindJobs = ({ limit = recoveryLimit } = {}) => router.resumeUnwindJobs({ limit });
-    const started = await startVerifiedRelayer({
-      verifyReadiness: production
-        ? () =>
-            verifyRelayerReadiness({
-              sqlite,
-              reporter: agentIndexReporter,
-              baseCrossChainAvailable,
-            })
-        : async () => ({
-            writable: Boolean(sqlite),
-            reporterSchema: runtimeConfig.reporterSchema,
-          }),
-      resumeMandateActivations: () => router.resumeMandateActivations(),
-      reconcileCctpRelays,
-      resumeUnwindJobs,
-      resumeFarmJobs: () => router.resumeFarmJobs(),
-      resumeBaseRecovery: () =>
-        typeof router.resumeBaseRecoveryJobs === 'function' ? router.resumeBaseRecoveryJobs() : undefined,
-      startUnwindRecoveryWorker: sqlite
-        ? () =>
-            startUnwindRecoveryWorkerFn({
-              reconcileCctpRelays,
-              resumeUnwindJobs,
-              recoveryLimit,
-              intervalMs: unwindRecoveryIntervalMs,
-            })
-        : null,
-      startBaseRecoveryWorker: sqlite?.baseRecoveryWorks && baseCrossChainAvailable
-        ? () =>
-            startBaseRecoveryWorkerFn({
-              resumeBaseRecovery: (options) => router.resumeBaseRecoveryJobs(options),
-              recoveryLimit,
-              intervalMs: baseRecoveryIntervalMs,
-            })
-        : null,
-      startBaseEvidenceWorker: () =>
-        sqlite?.baseEvidenceOutbox
-          ? startBaseEvidenceWorkerFn({
-              outbox: sqlite.baseEvidenceOutbox,
-              reporter: agentIndexReporter,
-              onConflict: (leased) => {
-                const authority = sqlite.farmIntents.evidenceConflictAuthority({
-                  identity: leased.identity,
-                });
-                if (authority === 'v2') {
-                  return sqlite.farmIntents.blockEvidenceConflict(
-                    { identity: leased.identity },
-                    { transaction: false },
-                  );
-                }
-                if (authority === 'legacy') {
-                  return sqlite.farmExecutions.blockEvidenceConflict(
-                    { identity: leased.identity },
-                    { transaction: false },
-                  );
-                }
-                throw new Error('Base evidence conflict has no owning authority');
-              },
-            })
+    let started;
+    try {
+      started = await startVerifiedRelayer({
+        verifyReadiness: production
+          ? () =>
+              verifyRelayerReadiness({
+                sqlite,
+                reporter: agentIndexReporter,
+                baseCrossChainAvailable,
+              })
+          : async () => ({
+              writable: Boolean(sqlite),
+              reporterSchema: runtimeConfig.reporterSchema,
+            }),
+        resumeMandateActivations: () => router.resumeMandateActivations(),
+        reconcileCctpRelays,
+        resumeUnwindJobs,
+        resumeFarmJobs: () => router.resumeFarmJobs(),
+        resumeBaseRecovery: () =>
+          typeof router.resumeBaseRecoveryJobs === 'function' ? router.resumeBaseRecoveryJobs() : undefined,
+        startUnwindRecoveryWorker: sqlite
+          ? () =>
+              startUnwindRecoveryWorkerFn({
+                reconcileCctpRelays,
+                resumeUnwindJobs,
+                recoveryLimit,
+                intervalMs: unwindRecoveryIntervalMs,
+              })
           : null,
-      startAssociationWorker: () =>
-        associationOutbox
-          ? startAssociationOutboxWorker({
-              outbox: associationOutbox,
-              reporter: agentIndexReporter,
-            })
+        startBaseRecoveryWorker: sqlite?.baseRecoveryWorks && baseCrossChainAvailable
+          ? () =>
+              startBaseRecoveryWorkerFn({
+                resumeBaseRecovery: (options) => router.resumeBaseRecoveryJobs(options),
+                recoveryLimit,
+                intervalMs: baseRecoveryIntervalMs,
+              })
           : null,
-      openListener: () => {
-        const server = createHttpServer(handler);
-        if (typeof server.once !== 'function') {
-          server.listen(port);
-          return server;
-        }
-        return new Promise((resolve, reject) => {
-          const onError = (error) => {
-            server.off?.('listening', onListening);
-            try {
-              server.close();
-            } catch {}
-            reject(error);
-          };
-          const onListening = () => {
-            server.off?.('error', onError);
-            resolve(server);
-          };
-          server.once('error', onError);
-          server.once('listening', onListening);
-          try {
+        startBaseEvidenceWorker: () =>
+          sqlite?.baseEvidenceOutbox
+            ? startBaseEvidenceWorkerFn({
+                outbox: sqlite.baseEvidenceOutbox,
+                reporter: agentIndexReporter,
+                onConflict: (leased) => {
+                  const authority = sqlite.farmIntents.evidenceConflictAuthority({
+                    identity: leased.identity,
+                  });
+                  if (authority === 'v2') {
+                    return sqlite.farmIntents.blockEvidenceConflict(
+                      { identity: leased.identity },
+                      { transaction: false },
+                    );
+                  }
+                  if (authority === 'legacy') {
+                    return sqlite.farmExecutions.blockEvidenceConflict(
+                      { identity: leased.identity },
+                      { transaction: false },
+                    );
+                  }
+                  throw new Error('Base evidence conflict has no owning authority');
+                },
+              })
+            : null,
+        startAssociationWorker: () =>
+          associationOutbox
+            ? startAssociationOutboxWorker({
+                outbox: associationOutbox,
+                reporter: agentIndexReporter,
+              })
+            : null,
+        openListener: () => {
+          const server = createHttpServer(handler);
+          if (typeof server.once !== 'function') {
             server.listen(port);
-          } catch (error) {
-            onError(error);
+            return server;
           }
-        });
-      },
-    });
+          return new Promise((resolve, reject) => {
+            const onError = (error) => {
+              server.off?.('listening', onListening);
+              try {
+                server.close();
+              } catch {}
+              reject(error);
+            };
+            const onListening = () => {
+              server.off?.('error', onError);
+              resolve(server);
+            };
+            server.once('error', onError);
+            server.once('listening', onListening);
+            try {
+              server.listen(port);
+            } catch (error) {
+              onError(error);
+            }
+          });
+        },
+        logger,
+      });
+    } catch (error) {
+      sweepController.abort();
+      throw error;
+    }
     started.server.on('close', () => {
+      sweepController.abort();
       started.stopWorkers();
       void router.stopMandateActivationQueue?.({ cancelPending: true });
     });

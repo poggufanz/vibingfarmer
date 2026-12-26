@@ -379,11 +379,15 @@ export async function readBaseDepositEvidence({
   }
   const boundedToBlock = fromBlock + BigInt(maxBlocks);
   const toBlock = latestBlock < boundedToBlock ? latestBlock : boundedToBlock;
+  const entryPointEventArgs = userOpHash === null
+    ? { sender: reconcileHandle.sender }
+    : { userOpHash, sender: reconcileHandle.sender };
   let rawEntryPointLogs;
   try {
     rawEntryPointLogs = await publicClient.getLogs({
       address: reconcileHandle.entryPoint,
-      topics: [USER_OPERATION_EVENT_TOPIC0],
+      event: USER_OPERATION_EVENT_ABI[0],
+      args: entryPointEventArgs,
       fromBlock,
       toBlock,
     });

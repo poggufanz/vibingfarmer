@@ -163,6 +163,7 @@ function productionListenHarness({
   includeEvidenceOutbox = false,
   startBaseEvidenceWorkerFn = null,
   startBaseRecoveryWorkerFn = null,
+  sweepStuck = null,
 }) {
   const config = serverConfig({
     mode: 'production',
@@ -296,6 +297,7 @@ function productionListenHarness({
       async sweepStuck(options) {
         state.order.push('cctp');
         state.sweepCalls.push(options);
+        if (sweepStuck) return sweepStuck(options);
         return { redriven: [], held: [], blocked: [], uncertain: [] };
       },
     }),
@@ -1435,10 +1437,180 @@ describe('runtimeServerConfig', () => {
 
     await state.workerOptions.reconcileCctpRelays({ limit: 7 });
     await state.workerOptions.resumeUnwindJobs({ limit: 7 });
-    expect(state.sweepCalls.at(-1)).toEqual({ limit: 7 });
+    expect(state.sweepCalls.at(-1)).toMatchObject({
+      limit: 7,
+      concurrency: 4,
+      signal: expect.any(AbortSignal),
+    });
     expect(state.unwindResumeCalls.at(-1)).toEqual({ limit: 7 });
     httpServer.close();
     expect(state.workerStops).toBe(1);
+  });
+
+  it('opens the listener while a stuck CCTP sweep is pending and aborts it on close', async () => {
+    let resolveSweep;
+    const sweepGate = new Promise((resolve) => { resolveSweep = resolve; });
+    const { relayer, state, httpServer } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      sweepStuck: () => sweepGate,
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    let timer;
+    try {
+      const started = await Promise.race([
+        relayer.listen(8788),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('listen waited for the stuck CCTP sweep')), 150);
+        }),
+      ]);
+      expect(started).toBe(httpServer);
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(state.listenerCalls).toBe(1);
+    expect(state.sweepCalls).toHaveLength(1);
+    expect(state.sweepCalls[0]).toMatchObject({
+      limit: 100,
+      concurrency: 4,
+      signal: expect.any(AbortSignal),
+    });
+    expect(state.sweepCalls[0].signal.aborted).toBe(false);
+
+    httpServer.close();
+    expect(state.sweepCalls[0].signal.aborted).toBe(true);
+    resolveSweep({ redriven: [], held: [], blocked: [], uncertain: [] });
+    await Promise.resolve();
+  });
+
+  it.each([
+    ['known coded error', () => Object.assign(new Error('T16-RAW-SWEEP-SECRET'), {
+      code: 'RELAY_CAS_CONFLICT',
+    }), 'RELAY_CAS_CONFLICT'],
+    ['unknown error without code', () => new Error('T16-UNKNOWN-SWEEP-SECRET'), 'UNKNOWN_ERROR'],
+    ['unsafe coded error', () => Object.assign(new Error('T16-UNSAFE-CODE-SECRET'), {
+      code: 'TOKEN_SECRET',
+    }), 'UNKNOWN_ERROR'],
+  ])('logs startup CCTP sweep failure safely for %s without blocking startup', async (_label, makeError, expectedCode) => {
+    const sink = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { relayer, httpServer } = productionListenHarness({
+        baseCrossChainAvailable: true,
+        sweepStuck: () => Promise.reject(makeError()),
+        local: {
+          writable: true,
+          baseEvidenceDurable: true,
+          farmIntentDurable: true,
+          unwindDurable: true,
+          baseRecoveryWorkDurable: true,
+          legacyMandateTables: [],
+          mandateMigrationCleanupPending: false,
+        },
+        remote: {
+          ready: true,
+          schemaVersion: 1,
+          stores: {
+            executionReceipts: true,
+            baseChildIntents: true,
+            baseRecoveryEvidence: true,
+          },
+        },
+      });
+
+      await expect(relayer.listen(8788)).resolves.toBe(httpServer);
+      await vi.waitFor(() => {
+        const events = sink.mock.calls
+          .map(([line]) => {
+            try {
+              return JSON.parse(line);
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean);
+        expect(events).toContainEqual(expect.objectContaining({
+          level: 'error',
+          code: 'CCTP_RECOVERY_FAILED',
+          details: expect.objectContaining({ code: expectedCode }),
+        }));
+      });
+      const output = JSON.stringify(sink.mock.calls);
+      expect(output).not.toContain('T16-RAW-SWEEP-SECRET');
+      expect(output).not.toContain('T16-UNKNOWN-SWEEP-SECRET');
+      expect(output).not.toContain('T16-UNSAFE-CODE-SECRET');
+      expect(output).not.toContain('TOKEN_SECRET');
+      httpServer.close();
+    } finally {
+      sink.mockRestore();
+    }
+  });
+
+  it('serves /config from the real composed handler', async () => {
+    const config = serverConfig({ dbPath: null, mode: 'test' });
+    config.publicRuntime = { ...config.publicRuntime, sweepStartupMarker: 'config-ready' };
+    let handler = null;
+    const closeCallbacks = [];
+    const fakeServer = {
+      listen() {},
+      on(event, callback) {
+        if (event === 'close') closeCallbacks.push(callback);
+        return this;
+      },
+      close() {
+        for (const callback of closeCallbacks) callback();
+      },
+    };
+    const relayer = serverModule.createRelayerServer(config, {
+      createWatcherFn: () => ({
+        relayMint() {},
+        async resumeExisting() {
+          return { status: 'in-progress' };
+        },
+        async sweepStuck() {
+          return { redriven: [], held: [], blocked: [], uncertain: [] };
+        },
+      }),
+      createHttpServer: (createdHandler) => {
+        handler = createdHandler;
+        return fakeServer;
+      },
+    });
+    await relayer.listen(0);
+    const res = {
+      statusCode: 0,
+      headers: {},
+      body: '',
+      setHeader(name, value) {
+        this.headers[name] = value;
+      },
+      end(body) {
+        this.body = body || '';
+      },
+    };
+    await handler(
+      { method: 'GET', url: '/config', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      res,
+    );
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual(config.publicRuntime);
+    fakeServer.close();
   });
 
   it('rejects the offline plaintext-key migration flag before constructing an HTTP server', () => {
@@ -1639,7 +1811,7 @@ describe('runtimeServerConfig', () => {
 });
 
 describe('Task 12 recurring unwind recovery worker', () => {
-  it('redrives Task8 before unwind projection on bounded non-overlapping ticks and stops cleanly', async () => {
+  it('runs Task8 sweep and bounded non-overlapping unwind ticks without waiting on each other and stops cleanly', async () => {
     const calls = [];
     const errors = [];
     let scheduled;
@@ -1679,10 +1851,11 @@ describe('Task 12 recurring unwind recovery worker', () => {
 
     const inFlight = worker.tick();
     expect(await worker.tick()).toBe(false);
-    expect(calls).toEqual(['unref', 'cctp:7']);
+    expect(calls).toEqual(['unref', 'cctp:7', 'unwind:7']);
     releaseFirst();
     expect(await inFlight).toBe(true);
     expect(calls).toEqual(['unref', 'cctp:7', 'unwind:7']);
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     await scheduled();
     expect(calls.slice(-2)).toEqual(['cctp:7', 'unwind:7']);
@@ -1692,17 +1865,86 @@ describe('Task 12 recurring unwind recovery worker', () => {
     expect(errors).toEqual([]);
   });
 
-  it('retries a transient Task8 hold on a later tick without restart or duplicate completion', async () => {
+  it('keeps unwind rounds running while a CCTP sweep is stuck, without overlap, and stops cleanly', async () => {
+    const events = [];
+    const errors = [];
+    let scheduled;
+    let cancelled = null;
+    let releaseSweep;
+    const sweepGate = new Promise((resolve) => { releaseSweep = resolve; });
+    let releaseUnwind;
+    let unwindGate = new Promise((resolve) => { releaseUnwind = resolve; });
+    let sweepCalls = 0;
+    let unwindCalls = 0;
+    const worker = serverModule.startUnwindRecoveryWorker({
+      recoveryLimit: 5,
+      intervalMs: 1_000,
+      reconcileCctpRelays: async ({ limit }) => {
+        sweepCalls += 1;
+        events.push(`sweep:${limit}`);
+        await sweepGate;
+      },
+      resumeUnwindJobs: async ({ limit }) => {
+        unwindCalls += 1;
+        events.push(`unwind:${limit}`);
+        if (unwindCalls === 1) await unwindGate;
+      },
+      schedule(callback) {
+        scheduled = callback;
+        return {
+          unref() {
+            events.push('unref');
+          },
+        };
+      },
+      cancel(timer) {
+        cancelled = timer;
+      },
+      onError(error) {
+        errors.push(error);
+      },
+    });
+
+    const firstTick = worker.tick();
+    await vi.waitFor(() => expect(unwindCalls).toBe(1));
+    expect(sweepCalls).toBe(1);
+    expect(await worker.tick()).toBe(false);
+    expect(unwindCalls).toBe(1);
+    expect(sweepCalls).toBe(1);
+
+    releaseUnwind();
+    expect(await firstTick).toBe(true);
+    unwindGate = Promise.resolve();
+    expect(await scheduled()).toBe(true);
+    expect(unwindCalls).toBe(2);
+    expect(sweepCalls).toBe(1);
+    expect(events).toEqual(['unref', 'sweep:5', 'unwind:5', 'unwind:5']);
+
+    worker.stop();
+    expect(cancelled).not.toBeNull();
+    expect(await worker.tick()).toBe(false);
+    expect(unwindCalls).toBe(2);
+    expect(sweepCalls).toBe(1);
+
+    releaseSweep();
+    await Promise.resolve();
+    expect(errors).toEqual([]);
+  });
+
+  it('reports a transient Task8 hold and retries on a later tick without overlapping unwind work', async () => {
     let relayState = 'attestation_pending';
     let attempts = 0;
     let completions = 0;
     const projections = [];
+    const errors = [];
     const worker = serverModule.startUnwindRecoveryWorker({
       recoveryLimit: 2,
       intervalMs: 1_000,
       schedule: () => ({ unref() {} }),
       cancel() {},
-      onError() {},
+      onError(error) {
+        errors.push(error);
+      },
       reconcileCctpRelays: async () => {
         if (relayState === 'minted') return;
         attempts += 1;
@@ -1718,14 +1960,16 @@ describe('Task 12 recurring unwind recovery worker', () => {
       },
     });
 
-    expect(await worker.tick()).toBe(false);
+    expect(await worker.tick()).toBe(true);
     expect(relayState).toBe('attestation_pending');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe('RELAY_RETRYABLE');
     expect(await worker.tick()).toBe(true);
     expect(await worker.tick()).toBe(true);
     expect({ attempts, completions, projections }).toEqual({
       attempts: 2,
       completions: 1,
-      projections: ['minted', 'minted'],
+      projections: ['attestation_pending', 'minted', 'minted'],
     });
     worker.stop();
   });
