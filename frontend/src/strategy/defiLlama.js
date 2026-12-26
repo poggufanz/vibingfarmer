@@ -9,6 +9,10 @@ import { SOROBAN_ACTIVE_VAULT_ADDRESS } from '../stellar/config.js'
 const DEFILLAMA_ENDPOINT = 'https://yields.llama.fi/pools'
 const DEFILLAMA_TIMEOUT_MS = 10000
 
+// Concurrent callers (strategy priming, onboarding, and vault detail) share one request.
+// The promise is cleared after settlement so later calls still receive fresh data.
+let inFlightRequest = null
+
 // Protocols we support (keys = the supported-protocol allowlist). Every protocol executes on
 // the single Soroban vault — the on-chain deposit target, regardless of the reference protocol.
 const PROTOCOL_VAULT_MAP = {
@@ -37,7 +41,15 @@ const PROTOCOL_RISK_MAP = {
  *
  * @returns {Promise<Array>} array of vault objects or fallback catalog
  */
-export async function fetchDeFiLlamaVaults() {
+export function fetchDeFiLlamaVaults() {
+  if (inFlightRequest) return inFlightRequest
+  inFlightRequest = fetchDeFiLlamaVaultsUncached().finally(() => {
+    inFlightRequest = null
+  })
+  return inFlightRequest
+}
+
+async function fetchDeFiLlamaVaultsUncached() {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), DEFILLAMA_TIMEOUT_MS)
 
