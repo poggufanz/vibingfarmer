@@ -4690,6 +4690,291 @@ describe('v3 mandate route authorization and execution gates', () => {
     stores.db.close();
   });
 
+  describe('Base deposit submitting/unknown reconciliation recovery', () => {
+    const HANDLE = Object.freeze({
+      entryPoint: '0x0000000071727de22e5e9d8baf0edac6f37da032',
+      sender: KERNEL.toLowerCase(),
+      nonce: '17',
+      startBlock: '4321',
+    });
+    const fulfilledEvidence = async ({ allocation, reconcileHandle, userOpHash }) => ({
+      status: 'fulfilled',
+      userOpHash: userOpHash ?? USER_OP_HASH,
+      transactionHash: TX_HASH,
+      event: {
+        address: CANONICAL_ROUTER.toLowerCase(),
+        topic0: DEPOSITED_TOPIC0,
+        logIndex: '1',
+        caller: KERNEL.toLowerCase(),
+        poolAddress: allocation.pool.toLowerCase(),
+        assets: allocation.amount.toString(10),
+        shares: allocation.minShares.toString(10),
+      },
+      reconcileHandle,
+    });
+
+    async function seedBaseDepositJob({ state, withHandle, readBaseDepositEvidenceFn }) {
+      const path = join(mkdtempSync(join(tmpdir(), `vf-base-reconcile-${state}-`)), 'relayer.db');
+      const stores = createSqliteStores(path, { sessionKeyCipher: routeCipher() });
+      const deployment = {
+        networkId: 'stellar-testnet',
+        sourceDomain: 27,
+        destinationDomain: 6,
+        tokenMessengerMinter: 'CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP',
+        baseTokenMessenger: '0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA',
+        stellarUsdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+        poolTargets: new Map([[POOL_ADDRESS.toLowerCase(), 'aave-v3']]),
+      };
+      const reconstructSessionClientFn = vi.fn(async () => {
+        throw new Error('read-only reconciliation must not reconstruct a signing client');
+      });
+      const sendUserOperation = vi.fn(async () => {
+        throw new Error('read-only reconciliation must not send a deposit');
+      });
+      const orchestrator = createOrchestrator({
+        chain: { id: 84532 },
+        rpcUrl: 'https://sepolia.base.org',
+        bundlerRpcUrl: 'https://bundler',
+        yieldRouterAddress: CANONICAL_ROUTER,
+        usdcAddress: CANONICAL_USDC,
+        sessionPrivateKey: SESSION_KEY,
+        baseCrossChainAvailable: true,
+        readBaseDepositEvidenceFn,
+        reconstructSessionClientFn,
+        now: () => 2_000_000_000_000,
+      });
+      const reconcileBaseDeposit = vi.fn((input) => orchestrator.reconcileBaseDeposit(input));
+      const dispatchDeposits = vi.fn((...args) => orchestrator.dispatchDeposits(...args));
+      const orchestratorForFlow = { ...orchestrator, reconcileBaseDeposit, dispatchDeposits };
+      const harness = makeRouteHarness({
+        realStores: stores,
+        jobs: stores.jobs,
+        farmIntents: stores.farmIntents,
+        associationOutbox: stores.associationOutbox,
+        baseEvidenceOutbox: stores.baseEvidenceOutbox,
+        forwardFarmDeployment: deployment,
+        relayForwardMint: vi.fn(async () => ({ status: 'attestation_pending' })),
+        poolTargets: deployment.poolTargets,
+        buildFarmImplementation: () => createFarmFlow({
+          watcher: {},
+          domains: { stellar: 27 },
+          orchestrator: orchestratorForFlow,
+        }),
+      });
+      const body = routeBody();
+      seedActiveMandate(harness, body);
+      const farm = await postProtected(harness, '/farm', {
+        requestId: '01'.repeat(16),
+        mandateId: body.mandateId,
+        stellarOwner: body.stellarOwner,
+        kernelAddress: body.kernelAddress,
+        bridgeAgent: 'CAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQMCJ',
+        runId: 'run-42',
+        grantTxHash: 'aa'.repeat(32),
+        allocations: [routeAllocations()[0]],
+      });
+      expect(farm.res.statusCode).toBe(201);
+      await postProtected(harness, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: farm.json.jobId,
+        burnTxHash: 'bb'.repeat(32),
+      });
+      await flushMicrotasks();
+      const record = stores.farmIntents.getByJob({
+        mandateId: body.mandateId,
+        jobId: farm.json.jobId,
+      });
+      const projectionIdentity = {
+        mandateId: body.mandateId,
+        jobId: record.jobId,
+        bindingId: record.bindingId,
+        intentDigest: record.intentDigest,
+      };
+      stores.farmIntents.projectMintEvidenceAtomic({
+        identity: projectionIdentity,
+        relay: {
+          execId: record.relayExecId,
+          state: 'minted',
+          burnTxHash: record.burnTxHash,
+          expectationDigest: record.expectationDigest,
+          messageDigest: 'cc'.repeat(32),
+          attestationDigest: 'dd'.repeat(32),
+          evidenceVersion: '1',
+          nonceHex: `0x${'01'.repeat(32)}`,
+          mintTxHash: `0x${'ee'.repeat(32)}`,
+        },
+        now: 2_000_000_000_000,
+      });
+      const child = record.batch.children[0];
+      const allocation = record.intent.allocations[0];
+      const childIdentity = {
+        networkId: child.networkId,
+        bindingId: child.bindingId,
+        executionId: child.executionId,
+        allocationId: child.allocationId,
+        childId: child.childId,
+      };
+      const common = {
+        chainId: '84532',
+        yieldRouterAddress: CANONICAL_ROUTER.toLowerCase(),
+        caller: KERNEL.toLowerCase(),
+        poolAddress: allocation.poolAddress,
+        assets: allocation.units,
+        minShares: allocation.minShares,
+      };
+      stores.baseEvidenceOutbox.enqueue({
+        identity: childIdentity,
+        phase: 'base_deposit',
+        status: 'submitting',
+        evidence: { ...common, ...(withHandle ? { reconcileHandle: HANDLE } : {}) },
+        observedAt: 2_000_000_000_001,
+      });
+      if (state === 'unknown') {
+        stores.baseEvidenceOutbox.enqueue({
+          identity: childIdentity,
+          phase: 'base_deposit',
+          status: 'unknown',
+          evidence: {
+            ...common,
+            ...(withHandle ? { reconcileHandle: HANDLE } : {}),
+            reasonCode: 'deposit_receipt_ambiguous',
+          },
+          observedAt: 2_000_000_000_002,
+        });
+      }
+      return {
+        stores,
+        harness,
+        body,
+        record,
+        projectionIdentity,
+        childIdentity,
+        reconcileBaseDeposit,
+        dispatchDeposits,
+        reconstructSessionClientFn,
+        sendUserOperation,
+      };
+    }
+
+    it('reconciles a submitting deposit with its handle to done without a second deposit send', async () => {
+      const fixture = await seedBaseDepositJob({
+        state: 'submitting',
+        withHandle: true,
+        readBaseDepositEvidenceFn: vi.fn(fulfilledEvidence),
+      });
+      try {
+        const summary = await fixture.harness.router.resumeFarmJobs();
+        expect(summary).toEqual({
+          resumed: [fixture.record.jobId], held: [], blocked: [], uncertain: [],
+        });
+        expect(fixture.reconcileBaseDeposit).toHaveBeenCalledTimes(1);
+        expect(fixture.dispatchDeposits).not.toHaveBeenCalled();
+        expect(fixture.reconstructSessionClientFn).not.toHaveBeenCalled();
+        expect(fixture.sendUserOperation).not.toHaveBeenCalled();
+        expect(fixture.stores.baseEvidenceOutbox.recoveryState(fixture.childIdentity))
+          .toMatchObject({ phase: 'base_deposit', state: 'confirmed' });
+        expect(fixture.stores.farmIntents.getByJob(fixture.projectionIdentity))
+          .toMatchObject({ state: 'done' });
+        expect(await fixture.harness.router.resumeFarmJobs()).toEqual({
+          resumed: [], held: [], blocked: [], uncertain: [],
+        });
+        expect(fixture.reconcileBaseDeposit).toHaveBeenCalledTimes(1);
+      } finally {
+        fixture.stores.db.close();
+      }
+    });
+
+    it('keeps an ambiguous reconcile pending for a later recovery without sending a deposit', async () => {
+      const readBaseDepositEvidenceFn = vi.fn(async () => ({
+        status: 'held',
+        reasonCode: 'reconcile_userop_pending',
+      }));
+      const fixture = await seedBaseDepositJob({
+        state: 'unknown',
+        withHandle: true,
+        readBaseDepositEvidenceFn,
+      });
+      try {
+        const summary = await fixture.harness.router.resumeFarmJobs();
+        expect(summary).toEqual({
+          resumed: [], held: [fixture.record.jobId], blocked: [], uncertain: [],
+        });
+        expect(fixture.reconcileBaseDeposit).toHaveBeenCalledTimes(1);
+        expect(fixture.dispatchDeposits).not.toHaveBeenCalled();
+        expect(fixture.reconstructSessionClientFn).not.toHaveBeenCalled();
+        expect(fixture.stores.baseEvidenceOutbox.recoveryState(fixture.childIdentity))
+          .toMatchObject({ phase: 'base_deposit', state: 'unknown' });
+        expect(fixture.stores.farmIntents.getByJob(fixture.projectionIdentity))
+          .toMatchObject({ state: 'deposit_confirming' });
+      } finally {
+        fixture.stores.db.close();
+      }
+    });
+
+    it('retries after a transient RPC reconcile error and confirms on the next recovery', async () => {
+      const readBaseDepositEvidenceFn = vi.fn()
+        .mockRejectedValueOnce(new Error('temporary Base RPC outage'))
+        .mockImplementationOnce(fulfilledEvidence);
+      const fixture = await seedBaseDepositJob({
+        state: 'unknown',
+        withHandle: true,
+        readBaseDepositEvidenceFn,
+      });
+      try {
+        expect(await fixture.harness.router.resumeFarmJobs()).toEqual({
+          resumed: [], held: [fixture.record.jobId], blocked: [], uncertain: [],
+        });
+        expect(fixture.stores.farmIntents.getByJob(fixture.projectionIdentity))
+          .toMatchObject({ state: 'deposit_confirming' });
+        expect(fixture.stores.baseEvidenceOutbox.recoveryState(fixture.childIdentity))
+          .toMatchObject({ phase: 'base_deposit', state: 'unknown' });
+        expect(fixture.dispatchDeposits).not.toHaveBeenCalled();
+        expect(fixture.reconstructSessionClientFn).not.toHaveBeenCalled();
+
+        expect(await fixture.harness.router.resumeFarmJobs()).toEqual({
+          resumed: [fixture.record.jobId], held: [], blocked: [], uncertain: [],
+        });
+        expect(fixture.reconcileBaseDeposit).toHaveBeenCalledTimes(2);
+        expect(fixture.dispatchDeposits).not.toHaveBeenCalled();
+        expect(fixture.reconstructSessionClientFn).not.toHaveBeenCalled();
+        expect(fixture.stores.baseEvidenceOutbox.recoveryState(fixture.childIdentity))
+          .toMatchObject({ phase: 'base_deposit', state: 'confirmed' });
+        expect(fixture.stores.farmIntents.getByJob(fixture.projectionIdentity))
+          .toMatchObject({ state: 'done' });
+      } finally {
+        fixture.stores.db.close();
+      }
+    });
+
+    it('keeps the existing permanent uncertain result when no reconcile handle exists', async () => {
+      const readBaseDepositEvidenceFn = vi.fn();
+      const fixture = await seedBaseDepositJob({
+        state: 'submitting',
+        withHandle: false,
+        readBaseDepositEvidenceFn,
+      });
+      try {
+        const summary = await fixture.harness.router.resumeFarmJobs();
+        expect(summary).toEqual({
+          resumed: [], held: [], blocked: [], uncertain: [fixture.record.jobId],
+        });
+        expect(readBaseDepositEvidenceFn).not.toHaveBeenCalled();
+        expect(fixture.reconcileBaseDeposit).not.toHaveBeenCalled();
+        expect(fixture.dispatchDeposits).not.toHaveBeenCalled();
+        expect(fixture.reconstructSessionClientFn).not.toHaveBeenCalled();
+        expect(fixture.stores.baseEvidenceOutbox.recoveryState(fixture.childIdentity))
+          .toMatchObject({ phase: 'base_deposit', state: 'submitting' });
+        expect(fixture.stores.farmIntents.getByJob(fixture.projectionIdentity))
+          .toMatchObject({ state: 'uncertain', reasonCode: 'base_recovery_uncertain' });
+        expect(await fixture.harness.router.resumeFarmJobs()).toEqual({
+          resumed: [], held: [], blocked: [], uncertain: [],
+        });
+      } finally {
+        fixture.stores.db.close();
+      }
+    });
+  });
+
   it('refuses a Base submission when the owning v2 farm is blocked after the final authority gate', async () => {
     const path = join(mkdtempSync(join(tmpdir(), 'vf-task11-block-before-claim-')), 'relayer.db');
     const first = createSqliteStores(path, { sessionKeyCipher: routeCipher() });

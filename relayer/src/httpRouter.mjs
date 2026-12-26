@@ -1597,7 +1597,8 @@ export function createRelayerRouter({
             continue;
           }
           if (child.recovery.phase === 'base_deposit'
-              && ['submitting', 'unknown'].includes(child.recovery.state)) {
+              && ['submitting', 'unknown'].includes(child.recovery.state)
+              && !child.recovery.evidence?.reconcileHandle) {
             holdLater = true;
             depositResults.push({
               identity: child.allocation.identity,
