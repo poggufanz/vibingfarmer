@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 // DecisionLogPanel pagination — rendered against the real agents.jsx export.
-// agents.jsx imports PixiSwarmGraph, but pixi.js is lazy-imported only inside its
-// mount effect (see graph/PixiSwarmGraph.jsx) and DecisionLogPanel never renders that
+// agents.jsx lazy-loads PixiSwarmGraph and pixi.js is lazy-imported only inside its
+// mount effect (see graph/PixiSwarmGraph.jsx); DecisionLogPanel never renders that
 // component, so no pixi.js mock is needed here.
 import { describe, it, expect, afterEach } from 'vitest'
+import { readFile } from 'node:fs/promises'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 
 import { DecisionLogPanel } from '../../agents.jsx'
@@ -42,5 +43,13 @@ describe('DecisionLogPanel', () => {
     const { container } = render(<DecisionLogPanel rows={rows} summary={null} />)
     expect(container.querySelectorAll('.decision-row')).toHaveLength(3)
     expect(screen.queryByRole('button', { name: /next page/i })).toBeNull()
+  })
+})
+
+describe('agents.jsx Pixi loading boundary', () => {
+  it('does not statically import the Pixi graph into the eager module graph', async () => {
+    const src = await readFile('src/agents.jsx', 'utf8')
+    expect(src).not.toMatch(/^import\s*\{[^}]*\bPixiSwarmGraph\b[^}]*\}\s*from/m)
+    expect(src).toMatch(/lazy\(\s*\(\)\s*=>\s*import\(['"]\.\/graph\/PixiSwarmGraph\.jsx['"]\)/)
   })
 })
