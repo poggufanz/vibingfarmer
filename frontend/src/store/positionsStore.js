@@ -17,6 +17,34 @@ import { readVaultShares } from '../stellar/agentDeposit.js'
 import { readPricePerShare } from '../stellar/vaultReads.js'
 
 const PPS_SCALE = 10_000_000n // price_per_share is 7-dp fixed point (1_0000000 == 1.0)
+const RECONCILE_READ_CONCURRENCY = 8
+
+/**
+ * Resolve a collection with a bounded number of in-flight operations while preserving
+ * Promise.allSettled's result shape and input order. RPC providers commonly reject a
+ * large fan-out with 429s, so keeping the queue bounded improves both coverage and
+ * recovery on large accounts.
+ */
+async function settledMapWithConcurrency(items, limit, mapper) {
+  const results = new Array(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(Math.max(1, limit), items.length)
+
+  async function worker() {
+    while (true) {
+      const index = nextIndex++
+      if (index >= items.length) return
+      try {
+        results[index] = { status: 'fulfilled', value: await mapper(items[index], index) }
+      } catch (reason) {
+        results[index] = { status: 'rejected', reason }
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  return results
+}
 
 // Single demo vault has no on-chain name field — label it for the positions list.
 const VAULT_NAME = 'VFUSD Yield Vault'
@@ -361,8 +389,10 @@ export async function reconcilePositionsFromChain(address, { agents, server, dep
   if (!address) return null
   if (!Array.isArray(agents) || agents.length === 0) return null
 
-  const results = await Promise.allSettled(
-    agents.map((agent) => readVaultShares(agent, { server }))
+  const results = await settledMapWithConcurrency(
+    agents,
+    RECONCILE_READ_CONCURRENCY,
+    (agent) => readVaultShares(agent, { server })
   )
 
   let anyOk = false
