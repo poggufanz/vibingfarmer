@@ -1749,7 +1749,7 @@ describe('runtimeServerConfig', () => {
 });
 
 describe('Task 12 recurring unwind recovery worker', () => {
-  it('redrives Task8 before unwind projection on bounded non-overlapping ticks and stops cleanly', async () => {
+  it('runs Task8 sweep and bounded non-overlapping unwind ticks without waiting on each other and stops cleanly', async () => {
     const calls = [];
     const errors = [];
     let scheduled;
@@ -1789,10 +1789,11 @@ describe('Task 12 recurring unwind recovery worker', () => {
 
     const inFlight = worker.tick();
     expect(await worker.tick()).toBe(false);
-    expect(calls).toEqual(['unref', 'cctp:7']);
+    expect(calls).toEqual(['unref', 'cctp:7', 'unwind:7']);
     releaseFirst();
     expect(await inFlight).toBe(true);
     expect(calls).toEqual(['unref', 'cctp:7', 'unwind:7']);
+    await new Promise((resolve) => setTimeout(resolve, 0));
 
     await scheduled();
     expect(calls.slice(-2)).toEqual(['cctp:7', 'unwind:7']);
@@ -1802,17 +1803,86 @@ describe('Task 12 recurring unwind recovery worker', () => {
     expect(errors).toEqual([]);
   });
 
-  it('retries a transient Task8 hold on a later tick without restart or duplicate completion', async () => {
+  it('keeps unwind rounds running while a CCTP sweep is stuck, without overlap, and stops cleanly', async () => {
+    const events = [];
+    const errors = [];
+    let scheduled;
+    let cancelled = null;
+    let releaseSweep;
+    const sweepGate = new Promise((resolve) => { releaseSweep = resolve; });
+    let releaseUnwind;
+    let unwindGate = new Promise((resolve) => { releaseUnwind = resolve; });
+    let sweepCalls = 0;
+    let unwindCalls = 0;
+    const worker = serverModule.startUnwindRecoveryWorker({
+      recoveryLimit: 5,
+      intervalMs: 1_000,
+      reconcileCctpRelays: async ({ limit }) => {
+        sweepCalls += 1;
+        events.push(`sweep:${limit}`);
+        await sweepGate;
+      },
+      resumeUnwindJobs: async ({ limit }) => {
+        unwindCalls += 1;
+        events.push(`unwind:${limit}`);
+        if (unwindCalls === 1) await unwindGate;
+      },
+      schedule(callback) {
+        scheduled = callback;
+        return {
+          unref() {
+            events.push('unref');
+          },
+        };
+      },
+      cancel(timer) {
+        cancelled = timer;
+      },
+      onError(error) {
+        errors.push(error);
+      },
+    });
+
+    const firstTick = worker.tick();
+    await vi.waitFor(() => expect(unwindCalls).toBe(1));
+    expect(sweepCalls).toBe(1);
+    expect(await worker.tick()).toBe(false);
+    expect(unwindCalls).toBe(1);
+    expect(sweepCalls).toBe(1);
+
+    releaseUnwind();
+    expect(await firstTick).toBe(true);
+    unwindGate = Promise.resolve();
+    expect(await scheduled()).toBe(true);
+    expect(unwindCalls).toBe(2);
+    expect(sweepCalls).toBe(1);
+    expect(events).toEqual(['unref', 'sweep:5', 'unwind:5', 'unwind:5']);
+
+    worker.stop();
+    expect(cancelled).not.toBeNull();
+    expect(await worker.tick()).toBe(false);
+    expect(unwindCalls).toBe(2);
+    expect(sweepCalls).toBe(1);
+
+    releaseSweep();
+    await Promise.resolve();
+    expect(errors).toEqual([]);
+  });
+
+  it('reports a transient Task8 hold and retries on a later tick without overlapping unwind work', async () => {
     let relayState = 'attestation_pending';
     let attempts = 0;
     let completions = 0;
     const projections = [];
+    const errors = [];
     const worker = serverModule.startUnwindRecoveryWorker({
       recoveryLimit: 2,
       intervalMs: 1_000,
       schedule: () => ({ unref() {} }),
       cancel() {},
-      onError() {},
+      onError(error) {
+        errors.push(error);
+      },
       reconcileCctpRelays: async () => {
         if (relayState === 'minted') return;
         attempts += 1;
@@ -1828,14 +1898,16 @@ describe('Task 12 recurring unwind recovery worker', () => {
       },
     });
 
-    expect(await worker.tick()).toBe(false);
+    expect(await worker.tick()).toBe(true);
     expect(relayState).toBe('attestation_pending');
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe('RELAY_RETRYABLE');
     expect(await worker.tick()).toBe(true);
     expect(await worker.tick()).toBe(true);
     expect({ attempts, completions, projections }).toEqual({
       attempts: 2,
       completions: 1,
-      projections: ['minted', 'minted'],
+      projections: ['attestation_pending', 'minted', 'minted'],
     });
     worker.stop();
   });

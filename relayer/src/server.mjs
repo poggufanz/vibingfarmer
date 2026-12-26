@@ -111,13 +111,35 @@ export function startUnwindRecoveryWorker({
   ) {
     throw new Error('unwind recovery worker bounds are invalid');
   }
-  let running = false;
   let stopped = false;
-  async function tick() {
-    if (stopped || running) return false;
-    running = true;
+  let unwindRunning = false;
+  let sweepInFlight = null;
+  function startSweep() {
+    if (stopped || sweepInFlight) return false;
+    let attempt;
     try {
-      await reconcileCctpRelays({ limit: recoveryLimit });
+      attempt = Promise.resolve(reconcileCctpRelays({ limit: recoveryLimit }));
+    } catch (error) {
+      attempt = Promise.reject(error);
+    }
+    sweepInFlight = attempt
+      .catch((error) => {
+        try {
+          onError(error);
+        } catch {}
+        return false;
+      })
+      .finally(() => {
+        sweepInFlight = null;
+      });
+    return true;
+  }
+  async function tick() {
+    if (stopped) return false;
+    startSweep();
+    if (unwindRunning) return false;
+    unwindRunning = true;
+    try {
       await resumeUnwindJobs({ limit: recoveryLimit });
       return true;
     } catch (error) {
@@ -126,7 +148,7 @@ export function startUnwindRecoveryWorker({
       } catch {}
       return false;
     } finally {
-      running = false;
+      unwindRunning = false;
     }
   }
   const timer = schedule(() => tick(), intervalMs);
