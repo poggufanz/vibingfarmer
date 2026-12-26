@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Keypair } from '@stellar/stellar-sdk';
@@ -218,5 +225,227 @@ describe('Task 16 container contract', () => {
     expect(doc).toMatch(/relayer\.env/);
     expect(doc).toMatch(/radar\.env/);
     expect(doc).toMatch(/rollback|kembali/i);
+  });
+});
+
+const README = readFileSync(join(root, 'deploy', 'README.md'), 'utf8');
+const KEEPER_ENV_KEYS = [
+  'AGENT_INDEX_INGEST_SECRET',
+  'AGENT_INDEX_URL',
+  'BLND',
+  'COOLDOWN_S',
+  'LIFEBOAT_ALL_CLEAR_LEDGERS',
+  'LIFEBOAT_LIQ_DROP_ENGAGE_BPS',
+  'LIFEBOAT_ORACLE_DIV_ENGAGE_BPS',
+  'LIFEBOAT_ORACLE_DIV_RESUME_BPS',
+  'LIFEBOAT_REF_PRICE',
+  'LIFEBOAT_REF_URLS',
+  'LIFEBOAT_UTIL_ENGAGE_BPS',
+  'LIFEBOAT_UTIL_RESUME_BPS',
+  'MIN_COMPOUND',
+  'NETWORK_PASSPHRASE',
+  'POOL_1',
+  'POOL_2',
+  'POOL_ORACLE',
+  'REBALANCE_BPS',
+  'SLIPPAGE_BPS',
+  'SOROBAN_RPC_URL',
+  'SOROSWAP_ROUTER',
+  'STELLAR_KEEPER_SECRET',
+  'STRATEGY_1',
+  'STRATEGY_2',
+  'USDC',
+  'VAULT_ADDRESS',
+];
+const RELAYER_ENV_KEYS = [
+  'AGENT_INDEX_REPORTER_SCHEMA',
+  'AGENT_INDEX_REPORTER_SECRET',
+  'AGENT_INDEX_REPORTER_URL',
+  'BASE_EXIT_SWEEPER_ADDRESS',
+  'BASE_SEPOLIA_RPC_URL',
+  'IRIS_URL',
+  'NODE_ENV',
+  'RELAYER_ALLOW_OPEN_PROXY',
+  'RELAYER_BASE_PRIVKEY',
+  'RELAYER_DEBUG_ERRORS',
+  'RELAYER_DB_PATH',
+  'RELAYER_INGRESS_MAX_PER_MIN',
+  'RELAYER_INGRESS_WINDOW_MS',
+  'RELAYER_OFFLINE_KEY_MIGRATION',
+  'RELAYER_PROXY_KEY',
+  'RELAYER_PROXY_KEY_PREVIOUS',
+  'RELAYER_PUBLIC_ORIGIN',
+  'RELAYER_SESSION_KEY_ENCRYPTION_KEYS',
+  'RELAYER_STELLAR_PUBLIC',
+  'RELAYER_STELLAR_SECRET',
+  'RELAYER_STORE_PATH',
+  'SOROBAN_RPC_URL',
+  'STELLAR_NETWORK_PASSPHRASE',
+  'YIELD_ROUTER_ADDRESS',
+  'ZERODEV_PROJECT_ID',
+];
+const SHARED_ENV_KEYS = ['SOROBAN_RPC_URL'];
+const KEEPER_SECRET_KEYS = ['STELLAR_KEEPER_SECRET', 'AGENT_INDEX_INGEST_SECRET'];
+const RELAYER_SECRET_KEYS = [
+  'RELAYER_STELLAR_SECRET', 'RELAYER_BASE_PRIVKEY', 'RELAYER_PROXY_KEY',
+  'RELAYER_PROXY_KEY_PREVIOUS', 'AGENT_INDEX_REPORTER_SECRET',
+  'RELAYER_SESSION_KEY_ENCRYPTION_KEYS',
+];
+const TUNNEL_KEY = 'CLOUDFLARED_TUNNEL_TOKEN';
+const UNMATCHED_KEY = 'ORPHAN_UNMATCHED_KEY';
+
+function readmeBashBlocks(markdown) {
+  return [...markdown.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1]);
+}
+
+function readmeBashBlock(markdown, predicate, label) {
+  const block = readmeBashBlocks(markdown).find(predicate);
+  if (!block) throw new Error(`README bash block not found: ${label}`);
+  return block;
+}
+
+function fakePreSplitEnv() {
+  const values = {
+    [TUNNEL_KEY]: 'cloudflare-tunnel-token-SENTINEL',
+    [UNMATCHED_KEY]: 'orphan-value-SENTINEL',
+  };
+  for (const key of [...KEEPER_ENV_KEYS, ...RELAYER_ENV_KEYS]) {
+    if (Object.hasOwn(values, key)) continue;
+    values[key] = `${key.toLowerCase()}-value`;
+  }
+  for (const key of KEEPER_SECRET_KEYS) values[key] = `keeper-${key}-SENTINEL`;
+  for (const key of RELAYER_SECRET_KEYS) values[key] = `relayer-${key}-SENTINEL`;
+  return values;
+}
+
+function writeEnvLines(path, values) {
+  const order = [TUNNEL_KEY, UNMATCHED_KEY, ...KEEPER_ENV_KEYS, ...RELAYER_ENV_KEYS];
+  const seen = new Set();
+  const lines = [];
+  for (const key of order) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(`${key}=${values[key]}`);
+  }
+  writeFileSync(path, `${lines.join('\n')}\n`);
+}
+
+describe('deploy README env split instructions', () => {
+  it('executes the split, comparison, and unmatched-key commands on a fake env without leaking values', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vf-deploy-split-'));
+    const fake = fakePreSplitEnv();
+    writeEnvLines(join(directory, '.env'), fake);
+    copyFileSync(join(root, 'deploy', 'relayer.env.example'), join(directory, 'relayer.env.example'));
+    copyFileSync(join(root, 'deploy', 'radar.env.example'), join(directory, 'radar.env.example'));
+
+    const splitBlock = readmeBashBlock(
+      README,
+      (block) => block.includes('cp -p .env .env.pre-split'),
+      'split',
+    );
+    const unmatchedBlock = readmeBashBlock(
+      README,
+      (block) => block.includes('/tmp/pre-split.keys') && block.includes('comm -23'),
+      'unmatched keys',
+    );
+    const compareBlock = readmeBashBlock(
+      README,
+      (block) => block.includes('relayer.env.example') && block.includes('radar.env.example'),
+      'comparison',
+    );
+    expect(compareBlock).not.toContain('deploy/relayer.env.example');
+    expect(compareBlock).not.toContain('deploy/radar.env.example');
+
+    const run = (block) => spawnSync(
+      'bash',
+      ['-euo', 'pipefail', '-c', block.replaceAll('/opt/vibingfarmer/deploy', directory)],
+      { cwd: directory, encoding: 'utf8' },
+    );
+
+    const split = run(splitBlock);
+    expect(split.status, split.stderr).toBe(0);
+
+    const env = parseEnvFile(readFileSync(join(directory, '.env'), 'utf8'));
+    const relayer = parseEnvFile(readFileSync(join(directory, 'relayer.env'), 'utf8'));
+    const radar = parseEnvFile(readFileSync(join(directory, 'radar.env'), 'utf8'));
+
+    expect(Object.keys(env)).toEqual([TUNNEL_KEY]);
+    expect(env[TUNNEL_KEY]).toBe(fake[TUNNEL_KEY]);
+    for (const key of KEEPER_ENV_KEYS) {
+      expect(radar, `radar.env missing ${key}`).toHaveProperty(key, fake[key]);
+      if (!SHARED_ENV_KEYS.includes(key)) {
+        expect(relayer, `relayer.env must not contain keeper key ${key}`).not.toHaveProperty(key);
+      }
+    }
+    for (const key of RELAYER_ENV_KEYS) {
+      expect(relayer, `relayer.env missing ${key}`).toHaveProperty(key, fake[key]);
+      if (!SHARED_ENV_KEYS.includes(key)) {
+        expect(radar, `radar.env must not contain relayer key ${key}`).not.toHaveProperty(key);
+      }
+    }
+    for (const key of [UNMATCHED_KEY]) {
+      expect(env).not.toHaveProperty(key);
+      expect(relayer).not.toHaveProperty(key);
+      expect(radar).not.toHaveProperty(key);
+    }
+
+    const relayerText = readFileSync(join(directory, 'relayer.env'), 'utf8');
+    const radarText = readFileSync(join(directory, 'radar.env'), 'utf8');
+    const tunnelText = readFileSync(join(directory, '.env'), 'utf8');
+    for (const key of KEEPER_SECRET_KEYS) {
+      expect(relayerText).not.toContain(fake[key]);
+      expect(tunnelText).not.toContain(fake[key]);
+    }
+    for (const key of RELAYER_SECRET_KEYS) {
+      expect(radarText).not.toContain(fake[key]);
+      expect(tunnelText).not.toContain(fake[key]);
+    }
+    expect(relayerText).not.toContain(fake[TUNNEL_KEY]);
+    expect(radarText).not.toContain(fake[TUNNEL_KEY]);
+
+    const unmatched = run(unmatchedBlock);
+    expect(unmatched.status, unmatched.stderr).toBe(0);
+    expect(unmatched.stdout.trim().split(/\r?\n/)).toEqual([UNMATCHED_KEY]);
+    expect(`${unmatched.stdout}${unmatched.stderr}`).not.toContain(fake[UNMATCHED_KEY]);
+
+    const compare = run(compareBlock);
+    expect(compare.status, compare.stderr).toBe(0);
+    expect(compare.stdout).toBe('');
+  });
+
+  it('keeps documented keeper keys aligned with every env key read by keeper source', () => {
+    const source = readFileSync(join(root, 'keeper', 'src', 'chain.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'index.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'lifeboat.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'radar.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'refprices.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'radar-runner.mjs'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'agentIndex.js'), 'utf8');
+    const used = new Set();
+    for (const match of source.matchAll(/\benv(?:\?\.|\.)([A-Z][A-Z0-9_]*)/g)) {
+      used.add(match[1]);
+    }
+    for (const match of source.matchAll(/\bnum\('([A-Z][A-Z0-9_]*)'/g)) {
+      used.add(match[1]);
+    }
+    for (const key of ['LIFEBOAT_REF_PRICE', 'POOL_2', 'BLND', 'COOLDOWN_S', 'MIN_COMPOUND',
+      'REBALANCE_BPS', 'SLIPPAGE_BPS', 'SOROSWAP_ROUTER']) {
+      expect(KEEPER_ENV_KEYS).toContain(key);
+    }
+    expect([...used].filter((key) => !KEEPER_ENV_KEYS.includes(key))).toEqual([]);
+    expect(KEEPER_ENV_KEYS.filter((key) => !used.has(key))).toEqual([]);
+  });
+
+  it('documents a restart that rebuilds the radar image after keeper/Dockerfile changes', () => {
+    const service = readFileSync(join(root, 'deploy', 'vibingfarmer.service'), 'utf8');
+    expect(service).toMatch(/Type=oneshot/);
+    expect(service).toMatch(/RemainAfterExit=true/);
+    expect(service).toMatch(/ExecStart=.*docker compose up -d --build/);
+    expect(service).toMatch(/ExecStop=.*docker compose down/);
+    expect(README).toMatch(/keeper\/Dockerfile/);
+    expect(README).toMatch(/systemctl restart vibingfarmer\.service/);
+    expect(README).toMatch(/docker compose up -d --build/);
+    expect(README).toMatch(/docker compose restart/);
+    expect(README).toMatch(/rebuil|build ulang|membangun ulang/i);
   });
 });
