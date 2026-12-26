@@ -1,5 +1,5 @@
 // frontend/src/strategy/councilReview.test.js
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   buildCouncilInput,
   buildSpecialistPrompt,
@@ -7,7 +7,16 @@ import {
   synthesize,
   councilReview,
   councilDebate,
+  isConverged,
+  hardStopGate,
+  summarizeToSentence,
 } from '../councilReview.js'
+import { fastReeval } from '../councilMonitor.js'
+import {
+  parseProposerVerdict,
+  parseRiskComplianceVerdict,
+  parseValidatorVerdict,
+} from '../strategist.js'
 
 const baseInput = {
   amountUsdc: 100,
@@ -346,5 +355,195 @@ describe('councilDebate — honest yield prompts end to end (no fabricated 0% AP
     // computed from the same unavailable projection as a real number either.
     expect(result.permissionSentence).not.toMatch(/VaR: -?\d/)
     expect(result.permissionSentence).toContain('VaR: not available')
+  })
+})
+
+// Task 1 (A20-B01, A20-B13): the parsers in strategist.js expose `action` and `confidence` at the
+// top level; every debate reader must consume that shape, from raw model JSON through the parsers.
+const rawProposer = (action, confidence = 0.5) => ({
+  proposal: {
+    action,
+    reasoning: `The model proposes to ${action.toLowerCase()} after reviewing the current evidence.`,
+    confidence,
+  },
+  arguments: ['Evidence supports this stance.'],
+  citedRules: [],
+})
+
+const rawRisk = (action, confidence = 0.5, compliancePass = true) => ({
+  assessment: { action, confidence },
+  violationsFound: [],
+  regulationsCited: [],
+  concerns: [],
+  compliancePass,
+})
+
+const rawValidator = (consistent = true, confidence = 0.5) => ({
+  consistent,
+  VaRAcceptable: true,
+  CVaRAcceptable: true,
+  simMatches: true,
+  concerns: [],
+  confidence,
+})
+
+const parsedProposer = (action, confidence = 0.5) =>
+  parseProposerVerdict(rawProposer(action, confidence), [])
+const parsedRisk = (action, confidence = 0.5, compliancePass = true) =>
+  parseRiskComplianceVerdict(rawRisk(action, confidence, compliancePass), [])
+const parsedValidator = (consistent = true, confidence = 0.5) =>
+  parseValidatorVerdict(rawValidator(consistent, confidence))
+
+const debateDeps = ({
+  proposerAction,
+  proposerConfidence = 0.5,
+  riskAction,
+  riskConfidence = 0.5,
+  riskCompliancePass = true,
+  validatorConsistent = true,
+  validatorConfidence = 0.5,
+  maxIterations = 1,
+}) => ({
+  proposer: vi.fn(async () => parsedProposer(proposerAction, proposerConfidence)),
+  riskCompliance: vi.fn(async () => parsedRisk(riskAction, riskConfidence, riskCompliancePass)),
+  validator: vi.fn(async () => parsedValidator(validatorConsistent, validatorConfidence)),
+  maxIterations,
+})
+
+const debateStrategy = {
+  total: 100,
+  risk: 'low',
+  reward: { projectedAnnualUsdc: 4, riskAdjustedScore: 3, riskPenalty: 0.2 },
+  mdpState: { turbulence: 'calm' },
+  agents: [
+    {
+      allocation: 100,
+      vault: { name: 'Autofarm', protocol: 'blend-usdc', apy: 4.8, drawdown: 1.2, risk: 'low' },
+    },
+  ],
+}
+const debateInput = buildDebateInput(debateStrategy, null)
+
+describe('debate council consumes the parser top-level shape', () => {
+  it('isConverged reads top-level action and confidence from parsed verdicts', () => {
+    const p = parsedProposer('DEPOSIT', 0.6)
+    const r = parsedRisk('DEPOSIT', 0.65)
+    expect(p.action).toBe('DEPOSIT')
+    expect(r.action).toBe('DEPOSIT')
+    expect(isConverged(p, r, 0.1)).toBe(true)
+  })
+
+  it('hardStopGate names the Yield Proposer when only it recommends withdrawal', () => {
+    const gate = hardStopGate(
+      parsedValidator(),
+      parsedProposer('WITHDRAW', 0.7),
+      parsedRisk('DEPOSIT', 0.8)
+    )
+    expect(gate.passed).toBe(false)
+    expect(gate.detail).toMatch(/Yield Proposer/)
+    expect(gate.detail).not.toMatch(/both/i)
+  })
+
+  it('hardStopGate names Risk & Compliance when only it recommends withdrawal', () => {
+    const gate = hardStopGate(
+      parsedValidator(),
+      parsedProposer('DEPOSIT', 0.7),
+      parsedRisk('WITHDRAW', 0.8)
+    )
+    expect(gate.passed).toBe(false)
+    expect(gate.detail).toMatch(/Risk & Compliance/)
+    expect(gate.detail).not.toMatch(/both/i)
+  })
+
+  it('summarizeToSentence renders Withdraw and the parser confidence, never Unknown', () => {
+    const sentence = summarizeToSentence(
+      parsedProposer('WITHDRAW', 0.42),
+      parsedRisk('WITHDRAW', 0.4),
+      parsedValidator(),
+      baseInput
+    )
+    expect(sentence).toContain('Recommendation: Withdraw.')
+    expect(sentence).toContain('Confidence: 42%.')
+    expect(sentence).not.toContain('Unknown')
+  })
+
+  it('discards a DEPOSIT proposal when Risk & Compliance holds after iterations run out', async () => {
+    const result = await councilDebate(
+      debateInput,
+      debateDeps({ proposerAction: 'DEPOSIT', riskAction: 'HOLD', maxIterations: 1 })
+    )
+    expect(result.verdict).toBe('discard')
+    expect(result.reason).toMatch(/Risk & Compliance/)
+    expect(result.reason).toMatch(/hold/i)
+    expect(result.permissionSentence).toBeNull()
+  })
+
+  it('keeps both-HOLD with a Hold permission sentence', async () => {
+    const result = await councilDebate(
+      debateInput,
+      debateDeps({ proposerAction: 'HOLD', riskAction: 'HOLD', maxIterations: 1 })
+    )
+    expect(result.verdict).toBe('keep')
+    expect(result.permissionSentence).toContain('Recommendation: Hold.')
+    expect(result.permissionSentence).not.toContain('Unknown')
+  })
+
+  it('discards when the proposer withdraws and names it in the gate detail', async () => {
+    const result = await councilDebate(
+      debateInput,
+      debateDeps({ proposerAction: 'WITHDRAW', riskAction: 'DEPOSIT', maxIterations: 1 })
+    )
+    expect(result.verdict).toBe('discard')
+    expect(result.reason).toMatch(/withdraw/i)
+    expect(result.detail).toMatch(/Yield Proposer/)
+  })
+})
+
+const aiResponse = (content) => ({
+  ok: true,
+  json: async () => ({ choices: [{ message: { content: JSON.stringify(content) } }] }),
+})
+
+const stubFastReevalFetch = (...contents) => {
+  let index = 0
+  const fetchMock = vi.fn(async () => aiResponse(contents[Math.min(index++, contents.length - 1)]))
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+const snapshotResult = { verdict: 'keep', permissionSentence: 'Deposit 100 USDC.' }
+const monitorData = {
+  apyByVault: { autofarm: 4.8 },
+  turbulence: 'calm',
+  gasGwei: 10,
+  estimatedVaR: -1,
+  estimatedCVaR: -2,
+  expectedValue: 2,
+  probProfit: 0.55,
+}
+
+describe('fastReeval consumes parsed model verdicts', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('stops a WITHDRAW verdict with passed:false, level full, and a clear reason', async () => {
+    const fetchMock = stubFastReevalFetch(rawRisk('WITHDRAW', 0.4, true))
+    const result = await fastReeval(debateStrategy, snapshotResult, monitorData)
+    expect(result.passed).toBe(false)
+    expect(result.level).toBe('full')
+    expect(result.error).toMatch(/withdraw/i)
+    expect(fetchMock).toHaveBeenCalledTimes(1) // validator is not consulted for a withdrawal
+  })
+
+  it('lets HOLD pass as monitoring with a Hold sentence and real confidence (including 0)', async () => {
+    stubFastReevalFetch(rawRisk('HOLD', 0, true), rawValidator(true, 0))
+    const result = await fastReeval(debateStrategy, snapshotResult, monitorData)
+    expect(result.passed).toBe(true)
+    expect(result.level).toBe('fast')
+    expect(result.permissionSentence).toContain('Recommendation: Hold.')
+    expect(result.permissionSentence).not.toMatch(/Deposit/)
+    expect(result.permissionSentence).toContain('Confidence: 0%.')
+    expect(result.confidence).toBe(0)
   })
 })

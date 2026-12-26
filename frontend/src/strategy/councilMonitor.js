@@ -157,6 +157,15 @@ Has anything changed materially? Is the previous permission still safe?`,
     return { passed: false, error: 'Risk/Compliance unavailable', level: 'skip' }
   }
 
+  if (riskCompResult.action === 'WITHDRAW') {
+    return {
+      passed: false,
+      error: 'Risk & Compliance recommends withdrawing from the deposit.',
+      violations: riskCompResult.violationsFound,
+      level: 'full',
+    }
+  }
+
   if (riskCompResult.compliancePass === false) {
     return {
       passed: false,
@@ -195,12 +204,11 @@ Are these numbers still consistent? Does the VaR/CVaR stay within acceptable ran
     riskCompliance: riskCompResult,
     validator: validatorResult,
     permissionSentence: summarizeToSentence(
-      { proposal: { action: 'DEPOSIT', confidence: riskCompResult.assessment?.confidence || 0.5 } },
+      riskCompResult,
       riskCompResult,
       validatorResult,
       debateInput
     ),
-    confidence:
-      ((riskCompResult.assessment?.confidence || 0) + (validatorResult.confidence || 0)) / 2,
+    confidence: ((riskCompResult.confidence ?? 0) + (validatorResult.confidence ?? 0)) / 2,
   }
 }
