@@ -84,7 +84,7 @@ function expectNoExecutionSideEffects() {
   for (const dependency of Object.values(calls)) expect(dependency).not.toHaveBeenCalled()
 }
 
-describe('OrchestratorAgent legacy Base deployment fence', () => {
+describe('OrchestratorAgent dispatch fences', () => {
   beforeEach(() => {
     for (const dependency of Object.values(calls)) dependency.mockClear()
   })
@@ -93,6 +93,17 @@ describe('OrchestratorAgent legacy Base deployment fence', () => {
     await expect(
       orchestrator().dispatch({ runId: 'run-legacy-crafted', vaults: [baseVault] }, 1)
     ).rejects.toMatchObject({ code: 'BASE_CROSS_CHAIN_UNAVAILABLE' })
+
+    expectNoExecutionSideEffects()
+  })
+
+  it('rejects the removed legacy dispatch overload before any dependency side effects', async () => {
+    await expect(
+      orchestrator().dispatch(
+        { runId: 'run-legacy-removed', vaults: [{ address: 'CSTELLAR', allocation: 1 }] },
+        100
+      )
+    ).rejects.toThrow(/permissionDecision/)
 
     expectNoExecutionSideEffects()
   })
@@ -108,27 +119,6 @@ describe('OrchestratorAgent legacy Base deployment fence', () => {
       orchestrator().dispatchPermissioned(plan, { permissionDecision: { mode: 'fresh' } })
     ).rejects.toMatchObject({ code: 'BASE_CROSS_CHAIN_UNAVAILABLE' })
 
-    expectNoExecutionSideEffects()
-  })
-
-  it('guards the lower-level router setup/grant helpers before key setup or wallet submission', async () => {
-    const orch = orchestrator()
-    const setupKey = vi.fn()
-    const bridgeInit = {
-      kind: 1,
-      cap: 1n,
-      token: 'CUSDC',
-      rawPublicKey: new Uint8Array(32),
-    }
-
-    await expect(
-      orch.setupViaRouter([{ amount: 1n, setupKey }], 2_000_000_000, bridgeInit)
-    ).rejects.toMatchObject({ code: 'BASE_CROSS_CHAIN_UNAVAILABLE' })
-    await expect(
-      orch.grantFreshAgents([], 0n, 2_000_000_000, 1_900_000_000, bridgeInit)
-    ).rejects.toMatchObject({ code: 'BASE_CROSS_CHAIN_UNAVAILABLE' })
-
-    expect(setupKey).not.toHaveBeenCalled()
     expectNoExecutionSideEffects()
   })
 })

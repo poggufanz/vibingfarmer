@@ -13,14 +13,11 @@ import {
   loadCachedAgents,
   saveCachedAgent,
   scopeHeadroom,
-  isScopeReusable,
-  takeReusableAgent,
   readAgentSigner,
   readAgentAllowance,
   computeScopeFingerprint,
   inspectReusableAgents,
   inspectAgentsV4,
-  EXPIRY_MARGIN_SECONDS,
 } from '../agentCache.js'
 
 const NOW = 1_800_000_000
@@ -134,197 +131,6 @@ describe('scopeHeadroom (rolling window)', () => {
       spent_in_period: 500000000n, // fully drained…
     })
     expect(scopeHeadroom(s, NOW)).toBe(500000000n) // …but the period rolled
-  })
-})
-
-describe('isScopeReusable', () => {
-  const base = { owner: OWNER, vault: VAULT, amount: 100000000n, nowSec: NOW }
-  test('accepts a live, unspent, matching scope', () => {
-    expect(isScopeReusable({ ...base, scope: scope() })).toBe(true)
-  })
-  test('accepts a v3 scope (target field) matching vault via fallback', () => {
-    expect(isScopeReusable({ ...base, scope: scopeV3() })).toBe(true)
-  })
-  test('rejects a v3 scope whose target does not match the vault', () => {
-    expect(isScopeReusable({ ...base, scope: scopeV3({ target: 'COTHER' }) })).toBe(false)
-  })
-  test.each([
-    ['revoked', scope({ revoked: true })],
-    ['expired', scope({ expiry: BigInt(NOW - 1) })],
-    ['expiring within the safety margin', scope({ expiry: BigInt(NOW + EXPIRY_MARGIN_SECONDS) })],
-    ['owner mismatch', scope({ owner: 'GOTHER' })],
-    ['vault mismatch', scope({ vault: 'COTHER' })],
-    [
-      'cap headroom below the run amount',
-      scope({ period_start: BigInt(NOW - 10), spent_in_period: 450000000n }),
-    ],
-    ['missing (scope read failed)', null],
-  ])('rejects: %s', (_label, s) => {
-    expect(isScopeReusable({ ...base, scope: s })).toBe(false)
-  })
-})
-
-describe('takeReusableAgent', () => {
-  const takeArgs = (over = {}) => ({
-    owner: OWNER,
-    vault: VAULT,
-    network: NET,
-    amount: 100000000n,
-    nowSec: NOW,
-    storage,
-    readScope: async () => scope(),
-    readAllowance: async () => 1_000_000_000n,
-    ...over,
-  })
-
-  test('returns a cached agent whose ON-CHAIN scope validates, and keeps it cached', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const taken = await takeReusableAgent(takeArgs({ readScope: async () => scope() }))
-    expect(taken?.agentAddress).toBe('CAGENT1')
-    expect(taken?.secret).toBe('SSECRET1')
-    // Stays cached — its own on-chain cap/expiry invalidates it later; exclude guards this run.
-    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toHaveLength(1)
-  })
-
-  test('returns a cached agent whose ON-CHAIN v3 scope (target field) validates via fallback', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const taken = await takeReusableAgent(takeArgs({ readScope: async () => scopeV3() }))
-    expect(taken?.agentAddress).toBe('CAGENT1')
-  })
-
-  test('prunes agents that are authoritatively invalid on-chain (revoked / drained)', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const taken = await takeReusableAgent(
-      takeArgs({ readScope: async () => scope({ revoked: true }) })
-    )
-    expect(taken).toBeNull()
-    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toEqual([])
-  })
-
-  test('prunes locally-expired entries WITHOUT an RPC round-trip', async () => {
-    saveCachedAgent({
-      owner: OWNER,
-      vault: VAULT,
-      network: NET,
-      entry: entry({ expiry: NOW - 10 }),
-      storage,
-    })
-    let rpcCalls = 0
-    const taken = await takeReusableAgent(
-      takeArgs({
-        readScope: async () => {
-          rpcCalls++
-          return scope()
-        },
-      })
-    )
-    expect(taken).toBeNull()
-    expect(rpcCalls).toBe(0)
-    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toEqual([])
-  })
-
-  test('keeps (but never reuses) an entry whose scope read failed - no blind cache hits', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const taken = await takeReusableAgent(takeArgs({ readScope: async () => null }))
-    expect(taken).toBeNull()
-    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toHaveLength(1)
-  })
-
-  test('exclude prevents one agent from serving two workers of the SAME run', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const exclude = new Set()
-    const first = await takeReusableAgent(takeArgs({ exclude, readScope: async () => scope() }))
-    exclude.add(first.agentAddress)
-    const second = await takeReusableAgent(takeArgs({ exclude, readScope: async () => scope() }))
-    expect(first.agentAddress).toBe('CAGENT1')
-    expect(second).toBeNull()
-  })
-
-  test('a drained agent is rejected for a large run but reusable once its window rolls', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const drained = scope({ period_start: BigInt(NOW - 100), spent_in_period: 500000000n })
-    expect(await takeReusableAgent(takeArgs({ readScope: async () => drained }))).toBeNull()
-    // Same agent, window elapsed → full headroom again.
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const rolled = scope({ period_start: BigInt(NOW - 86401), spent_in_period: 500000000n })
-    const taken = await takeReusableAgent(takeArgs({ readScope: async () => rolled }))
-    expect(taken?.agentAddress).toBe('CAGENT1')
-  })
-
-  test('reads allowance with the scope token and vault/target spender', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const readAllowance = vi.fn(async () => 100_000_000n)
-    const taken = await takeReusableAgent(
-      takeArgs({
-        readScope: async () => scopeV3(),
-        readAllowance,
-        server: { tag: 'srv' },
-      })
-    )
-    expect(taken?.agentAddress).toBe('CAGENT1')
-    expect(readAllowance).toHaveBeenCalledWith('CAGENT1', {
-      token: 'CTOKEN',
-      spender: VAULT,
-      server: { tag: 'srv' },
-    })
-  })
-
-  test('reuses an agent whose allowance exactly covers the amount', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const taken = await takeReusableAgent(takeArgs({ readAllowance: async () => 100_000_000n }))
-    expect(taken?.agentAddress).toBe('CAGENT1')
-  })
-
-  test('keeps but skips an agent whose allowance is below the amount', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    const taken = await takeReusableAgent(takeArgs({ readAllowance: async () => 99_999_999n }))
-    expect(taken).toBeNull()
-    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toHaveLength(1)
-  })
-
-  test('keeps but skips an agent whose allowance read fails (null or rejection)', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    expect(await takeReusableAgent(takeArgs({ readAllowance: async () => null }))).toBeNull()
-    expect(
-      await takeReusableAgent(
-        takeArgs({
-          readAllowance: async () => {
-            throw new Error('rpc down')
-          },
-        })
-      )
-    ).toBeNull()
-    expect(loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage })).toHaveLength(1)
-  })
-
-  test('moves to the next candidate when the first has an insufficient or unread allowance', async () => {
-    saveCachedAgent({ owner: OWNER, vault: VAULT, network: NET, entry: entry(), storage })
-    saveCachedAgent({
-      owner: OWNER,
-      vault: VAULT,
-      network: NET,
-      entry: entry({ agentAddress: 'CAGENT2', secret: 'SSECRET2' }),
-      storage,
-    })
-    const readAllowance = vi.fn(async (agentAddress) =>
-      agentAddress === 'CAGENT1' ? null : 100_000_000n
-    )
-    const taken = await takeReusableAgent(takeArgs({ readAllowance }))
-    expect(taken?.agentAddress).toBe('CAGENT2')
-    expect(taken?.secret).toBe('SSECRET2')
-    expect(
-      loadCachedAgents({ owner: OWNER, vault: VAULT, network: NET, storage }).map(
-        (e) => e.agentAddress
-      )
-    ).toEqual(['CAGENT1', 'CAGENT2'])
-
-    const shortFirst = vi.fn(async (agentAddress) =>
-      agentAddress === 'CAGENT1' ? 50_000_000n : 100_000_000n
-    )
-    const taken2 = await takeReusableAgent(
-      takeArgs({ readAllowance: shortFirst, exclude: new Set(['CAGENT2']) })
-    )
-    expect(taken2).toBeNull()
   })
 })
 
@@ -746,5 +552,13 @@ describe('inspectAgentsV4', () => {
     const rows = await inspectAgentsV4(args())
     expect(rows[0].code).toBe(CODE_HEX)
     expect(rows[0].code).not.toBe('0x' + toHex(SIGNER_BYTES))
+  })
+})
+
+describe('legacy cache-taking path removed', () => {
+  test('takeReusableAgent and isScopeReusable are no longer exported', async () => {
+    const mod = await import('../agentCache.js')
+    expect('takeReusableAgent' in mod).toBe(false)
+    expect('isScopeReusable' in mod).toBe(false)
   })
 })
