@@ -99,6 +99,17 @@ export function createMonitorLoop({
       }
 
       const { allocations, violations } = runGates(idea.proposed, state)
+      if (!allocations || allocations.length === 0) {
+        journal.saveCycle({
+          cycle,
+          phase: 'gate',
+          verdict: 'gated',
+          gate: 'action-space',
+          reason: (violations || []).join('; ') || 'No vault meets the risk limit for this action.',
+          turbulence: state.market.turbulence,
+        })
+        return
+      }
       phase('simulate')
       const projectedReward = simulate(allocations, state)
       const currentReward = simulate(idea.currentAllocations || [], state)

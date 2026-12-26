@@ -343,6 +343,13 @@ describe('buildFallbackForParams (one truthful destination allocation + crew exp
     )
   })
 
+  it('does not prepare a fallback deposit above the profile risk limit', () => {
+    const highRiskOnly = [{ ...VAULT_CATALOG[0], risk: 'high' }]
+    expect(() => buildFallbackForParams(300, 'low', { vaultData: highRiskOnly })).toThrow(
+      /risk limit/i
+    )
+  })
+
   it('expands into RISK_PROFILES.targetSlots crew, not a silent 1-vault collapse', () => {
     for (const [riskLevel, risk] of [
       ['low', 'low'],

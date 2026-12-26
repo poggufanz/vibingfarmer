@@ -20,7 +20,14 @@ import { runStrategyFetchDag } from './fetchDag.js'
 import { saveStrategy, saveReasoning } from '../history/history.js'
 import { loadSettings } from '../store/settingsStore.js'
 import { hashStrategy } from './attestation.js'
-import { buildStrategyState, enforceActionSpace, scoreReward, riskCeiling, normalizeRisk } from './mdp.js'
+import {
+  buildStrategyState,
+  enforceActionSpace,
+  scoreReward,
+  riskCeiling,
+  normalizeRisk,
+  RISK_RANK,
+} from './mdp.js'
 import { expandAgentSlots } from './planModel.js'
 import { venueYield } from './venueTruth.js'
 
@@ -380,7 +387,10 @@ export async function generateStrategy({
   if (!provider) {
     console.warn('[ai] No provider - using fallback strategy')
     return {
-      ...buildFallbackForParams(amount, riskLevel),
+      ...buildFallbackForParams(amount, riskLevel, {
+        marketContext,
+        gas: dag.gas,
+      }),
       skillSource: skill.source,
       marketContextUsed: marketContext !== null,
       vaultDataSource,
@@ -431,6 +441,12 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
     })
     // ACTION: clamp the AI's proposed allocation to the risk ceiling, renormalize to 1.0.
     const { allocations, violations } = enforceActionSpace(parsed.selected_vaults, mdpFullState)
+    if (!allocations.length) {
+      const detail = violations.length ? violations.join(' ') : 'No vault meets the risk limit.'
+      const err = new Error(`No eligible vault allocation: ${detail}`)
+      err.code = 'NO_ELIGIBLE_VAULT'
+      throw err
+    }
     parsed.selected_vaults = allocations.map((al) => {
       const orig =
         parsed.selected_vaults.find(
@@ -545,9 +561,13 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
       dagWallMs: Math.round(dag.wallMs),
     }
   } catch (err) {
+    if (err?.code === 'NO_ELIGIBLE_VAULT') throw err
     console.warn(`[ai] Strategy failed (${provider.name}), using fallback:`, err.message)
     return {
-      ...buildFallbackForParams(amount, riskLevel),
+      ...buildFallbackForParams(amount, riskLevel, {
+        marketContext,
+        gas: dag.gas,
+      }),
       skillSource: skill.source,
       marketContextUsed: marketContext !== null,
       vaultDataSource,
@@ -644,8 +664,27 @@ function shortRisk(riskLevel) {
  * to exactly 1 vault once VAULT_CATALOG stopped pretending to hold several distinct venues
  * (Task 1) — `expandAgentSlots` is the one place that decides agent cardinality (approved ruling).
  */
-export function buildFallbackForParams(amount, riskLevel) {
-  const venue = VAULT_CATALOG[0]
+export function buildFallbackForParams(amount, riskLevel, options = {}) {
+  const vaultData = options.vaultData ?? VAULT_CATALOG
+  const state = buildStrategyState({
+    amountUsdc: Number(amount) || 0,
+    riskLevel,
+    numVaults: 1,
+    vaultData,
+    marketContext: options.marketContext ?? null,
+    gas: options.gas ?? null,
+  })
+  const ceiling = riskCeiling(state)
+  const ceilingRank = RISK_RANK[ceiling]
+  const venue = [...vaultData]
+    .map((v) => ({ v, rank: RISK_RANK[normalizeRisk(v.risk ?? v.risk_tier)] }))
+    .filter(({ rank }) => rank <= ceilingRank)
+    .sort((a, b) => a.rank - b.rank)[0]?.v
+  if (!venue) {
+    throw new Error(
+      `No vault meets the ${ceiling} risk limit, so no fallback deposit was prepared.`
+    )
+  }
   const yieldState = venueYield(venue)
   const agents = expandAgentSlots({
     risk: shortRisk(riskLevel),

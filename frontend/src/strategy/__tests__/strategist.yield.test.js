@@ -99,6 +99,19 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('generateStrategy risk limits', () => {
+  it('rejects with a clear risk-limit error and no deposit when no vault meets the ceiling', async () => {
+    const vaultData = [liveVenue({ risk: 'high' })]
+    prepareStrategy(vaultData)
+
+    await expect(generateStrategy({ amount: 100, riskLevel: 'low', numVaults: 1 })).rejects.toThrow(
+      /risk limit/i
+    )
+    expect(fakes.saveStrategy).not.toHaveBeenCalled()
+    expect(fakes.saveReasoning).not.toHaveBeenCalled()
+  })
+})
+
 describe('generateStrategy yield provenance', () => {
   it('persists the matched live APY instead of the model-provided expected_apy', async () => {
     const vaultData = [liveVenue()]

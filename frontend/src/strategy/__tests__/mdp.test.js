@@ -160,6 +160,20 @@ describe('enforceActionSpace', () => {
     expect(allocations[0].address).toBe('0xAAA') // lowest-risk in universe
     expect(violations.some((v) => v.includes('safest eligible vault was selected'))).toBe(true)
   })
+  it('does not fall back to a vault that still exceeds the risk ceiling', () => {
+    const state = buildStrategyState({
+      amountUsdc: 5000,
+      riskLevel: 'low',
+      numVaults: 2,
+      vaultData: UNIVERSE.filter((v) => v.address !== '0xAAA'), // medium + high only
+      marketContext: null,
+    })
+    const proposed = [{ address: '0xCCC', allocation: 1, risk_tier: 'high' }]
+    const { allocations, violations } = enforceActionSpace(proposed, state)
+    expect(allocations).toEqual([])
+    expect(allocations.reduce((s, a) => s + a.allocation, 0)).toBe(0)
+    expect(violations.some((v) => /no vault meets the low risk limit/i.test(v))).toBe(true)
+  })
   it('ignores the proposed risk label and enforces the universe tier', () => {
     const state = stateWith('low', null) // ceiling = low
     const proposed = [{ address: '0xCCC', allocation: 1, risk_tier: 'low' }] // catalog CCC is high

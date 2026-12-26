@@ -176,12 +176,19 @@ export function enforceActionSpace(proposed, state) {
 
   let pool = kept
   if (!pool.length) {
-    const safest = [...state.universe].sort(
-      (a, b) => RISK_RANK[a.riskTier] - RISK_RANK[b.riskTier]
-    )[0]
+    const safest = [...state.universe]
+      .filter((v) => RISK_RANK[normalizeRisk(v.riskTier)] <= ceiling)
+      .sort(
+        (a, b) => RISK_RANK[normalizeRisk(a.riskTier)] - RISK_RANK[normalizeRisk(b.riskTier)]
+      )[0]
     if (safest) {
       pool = [{ address: safest.address, allocation: 1, risk_tier: safest.riskTier }]
       violations.push('All proposed vaults were blocked. The safest eligible vault was selected.')
+    } else {
+      pool = []
+      violations.push(
+        `No vault meets the ${RANK_TO_TIER[ceiling]} risk limit in a ${state.market.turbulence} market; no allocation was made.`
+      )
     }
   }
 
