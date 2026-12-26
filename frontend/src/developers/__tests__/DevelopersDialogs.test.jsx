@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-import { useState } from 'react'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import KeysSection from '../KeysSection.jsx'
 import SkillDrawer from '../../components/SkillDrawer.jsx'
-import SkillEditModal from '../../components/SkillEditModal.jsx'
-import SkillDetailModal from '../../components/SkillDetailModal.jsx'
 import { revokeKey } from '../portalClient.js'
 import { clearUserSkill, loadVaultSkill, saveUserSkill } from '../../skills/skillLoader.js'
 
@@ -43,72 +42,8 @@ afterEach(() => {
 
 const SESSION = { jwt: 'JWT', address: 'GAAAAAAA' }
 
-const AGENT = {
-  id: 'a1',
-  name: 'Worker 1',
-  allocation: 40,
-  vault: { protocol: 'aave-v3', addr: 'CVAULT', chain: 'stellar-testnet' },
-}
-
-const SKILL = {
-  target: { vault: 'CVAULT', chain: 'stellar-testnet' },
-  steps: [{ id: 'deposit', action: 'vault_deposit', params: {} }],
-  guards: {
-    maxAmount: '40 USDC',
-    expiresIn: '86400',
-    riskProfile: 'medium',
-    revocable: true,
-  },
-}
-
 function renderKeys() {
   return render(<KeysSection session={SESSION} />)
-}
-
-function ControlledSkillEdit({ onSave, onClosed }) {
-  const [open, setOpen] = useState(true)
-  return (
-    <>
-      {open && (
-        <SkillEditModal
-          agent={AGENT}
-          skill={SKILL}
-          onClose={() => {
-            onClosed()
-            setOpen(false)
-          }}
-          onSave={onSave}
-        />
-      )}
-      <button type="button" onClick={() => setOpen(true)}>
-        Reopen edit
-      </button>
-    </>
-  )
-}
-
-function ControlledSkillDetail({ onEdit, onApprove, onClosed }) {
-  const [open, setOpen] = useState(true)
-  return (
-    <>
-      {open && (
-        <SkillDetailModal
-          agent={AGENT}
-          skill={SKILL}
-          state="pending"
-          onClose={() => {
-            onClosed()
-            setOpen(false)
-          }}
-          onEdit={onEdit}
-          onApprove={onApprove}
-        />
-      )}
-      <button type="button" onClick={() => setOpen(true)}>
-        Reopen detail
-      </button>
-    </>
-  )
 }
 
 describe('Secondary developer dialogs', () => {
@@ -197,20 +132,11 @@ describe('Secondary developer dialogs', () => {
     expect(clearUserSkill).not.toHaveBeenCalled()
     expect(loadVaultSkill).not.toHaveBeenCalled()
   })
-
-  it('gives edit and detail dialogs initial focus, containment, and callback ownership', async () => {
-    const onSave = vi.fn()
-    const onEdited = vi.fn()
-    const onEditClosed = vi.fn()
-    render(<ControlledSkillEdit onSave={onSave} onClosed={onEditClosed} />)
-    expect(document.activeElement).toBe(screen.getByRole('spinbutton', { name: /maximum usdc/i }))
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(onEditClosed).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole('dialog', { name: /edit worker 1/i })).toBeNull()
-
-    render(<ControlledSkillDetail onEdit={onEdited} onApprove={vi.fn()} onClosed={vi.fn()} />)
-    expect(screen.getAllByRole('dialog')).toHaveLength(1)
-    fireEvent.click(screen.getByRole('button', { name: /edit skill/i }))
-    expect(onEdited).toHaveBeenCalledTimes(1)
+  it('keeps the live SkillDrawer on the shared Dialog owner with no legacy overlay or key listener', () => {
+    const here = path.resolve(globalThis.process.cwd(), 'src/components')
+    const source = readFileSync(path.resolve(here, 'SkillDrawer.jsx'), 'utf8')
+    expect(source).toMatch(/Dialog/)
+    expect(source).toMatch(/SecondaryDialogs\.css/)
+    expect(source).not.toMatch(/modal-backdrop|skill-drawer-overlay|addEventListener\(['"]keydown/)
   })
 })

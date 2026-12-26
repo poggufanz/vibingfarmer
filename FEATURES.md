@@ -530,7 +530,7 @@ Key endpoints (`relayer/src/httpRouter.mjs`, proxied at `/api/vf-cross/*`):
 
 ### 3.12 Wallets + On-Ramp
 
-**What & why.** Users can connect with wallets they may already have (Freighter, xBull, Albedo) or use the project's own VF Wallet, which supports both a modern passkey-based smart account (fingerprint/Face ID instead of a seed phrase) and a classic seed-phrase wallet. A fiat on-ramp (Transak) lets a brand-new user buy USDC directly with a card, no separate exchange account needed.
+**What & why.** Users can connect with wallets they may already have (Freighter, xBull, Albedo) or use the project's own VF Wallet, which supports both a modern passkey-based smart account (fingerprint/Face ID instead of a seed phrase) and a classic seed-phrase wallet.
 
 **Standard wallets** (via `@creit.tech/stellar-wallets-kit`): Freighter, xBull, Albedo — classic `G...` address wallets, each signs Soroban authorization entries through the kit's shared interface. `frontend/src/stellar/walletKitLoader.js` is the single file that imports the kit package, so any upstream API change is a one-file fix.
 
@@ -548,9 +548,9 @@ Key endpoints (`relayer/src/httpRouter.mjs`, proxied at `/api/vf-cross/*`):
 
 **The VF Wallet browser extension:** a Manifest V3 Chrome extension. Because WebAuthn credentials are bound to the origin they were created on, the actual signing ceremony runs in a separate browser tab (not the popup) at the extension's own origin — the popup relays a sign request to a background service worker, which opens the ceremony tab, and the result flows back once signed. The extension also injects a wallet provider into visited pages (`frontend/extension/providerInject.js` + `providerBridge.js`), meaning VF Wallet can serve as the signing wallet for *other* Stellar apps, not only Vibing Farmer.
 
-**On-ramp:** `POST /api/onramp-session` proxies to Transak's session API server-side (the API secret never touches the browser), returning a short-lived widget URL pre-locked to the user's Stellar address and USDC — the user can't accidentally change the destination address inside the widget. A Coinbase fallback path exists in the code but currently returns `501 Not Implemented`.
+**On-ramp (server-side only):** `POST /api/onramp-session` proxies to Transak's session API server-side (the API secret never touches the browser), returning a short-lived widget URL pre-locked to the user's Stellar address and USDC — the user can't accidentally change the destination address inside the widget. A Coinbase fallback path exists in the code but currently returns `501 Not Implemented`; the bundled frontend currently has no on-ramp button wired to it.
 
-**Key files:** `frontend/src/stellar/walletKit.js` + `walletKitLoader.js`, `frontend/src/stellar/vfWalletModule.js`, `frontend/src/wallet/passkeyStellar.js` + `passkey.js` + `account.js`, `frontend/src/wallet/passkeyBase.js`, `frontend/src/wallet/classicKeypair.js`, `frontend/src/wallet/send.js` + `clearSign.js` + `ui/ApproveOverlay.jsx` + `ui/HonestyLabels.jsx`, `frontend/extension/` (manifest, popup, ceremony, background, provider inject/bridge), `frontend/api/onramp-session.js`.
+**Key files:** `frontend/src/stellar/walletKit.js` + `walletKitLoader.js`, `frontend/src/stellar/vfWalletModule.js`, `frontend/src/wallet/passkey.js` + `account.js`, `frontend/src/wallet/passkeyBase.js`, `frontend/src/wallet/classicKeypair.js`, `frontend/src/wallet/send.js` + `clearSign.js` + `ui/ApproveOverlay.jsx` + `ui/HonestyLabels.jsx`, `frontend/extension/` (manifest, popup, ceremony, background, provider inject/bridge), `frontend/api/onramp-session.js`.
 
 **For judges:** three genuinely different wallet trust models are supported side by side — bring-your-own classic wallet, a modern biometric smart account, and a classic-key fallback — without forcing a single choice on the user. And uniquely, the wallet itself is risk-aware: the same fail-closed eligibility engine that screens the strategy also sits at the signing layer, so an unsafe deposit is refused at the last line of defense too, with every approval explained in plain language before it's signed.
 
