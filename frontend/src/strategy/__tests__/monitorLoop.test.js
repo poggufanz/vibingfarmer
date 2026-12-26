@@ -134,6 +134,28 @@ describe('createMonitorLoop', () => {
     vi.useRealTimers()
   })
 
+  it('gates without simulate/council/execute when runGates yields no allocations', async () => {
+    const { saved, deps } = makeDeps({
+      runGates: vi.fn(() => ({
+        allocations: [],
+        violations: ['No vault meets the low risk limit in a calm market; no allocation was made.'],
+      })),
+    })
+    const loop = createMonitorLoop(deps)
+    await loop.submitIdea({ kind: 'deposit', proposed: [], currentAllocations: [] })
+    expect(deps.simulate).not.toHaveBeenCalled()
+    expect(deps.council).not.toHaveBeenCalled()
+    expect(deps.execute).not.toHaveBeenCalled()
+    expect(deps.reflect).not.toHaveBeenCalled()
+    expect(saved[0]).toMatchObject({
+      cycle: 1,
+      phase: 'gate',
+      verdict: 'gated',
+      gate: 'action-space',
+      reason: 'No vault meets the low risk limit in a calm market; no allocation was made.',
+    })
+  })
+
   it('gated idea sleeps without simulate/council/execute (saves AI credit)', async () => {
     const { saved, deps } = makeDeps({
       gates: vi.fn(() => ({

@@ -1,4 +1,5 @@
 import { describe, it, test, expect, vi, beforeEach, afterEach } from 'vitest'
+import { getEventListeners } from 'node:events'
 import {
   validateStrategyResponse,
   validateVeniceResponse,
@@ -11,14 +12,18 @@ import {
   getTokenUsageHistory,
   clearTokenUsageHistory,
   buildFallbackForParams,
+  councilSpecialistVerdict,
+  proposerVerdict,
+  riskComplianceVerdict,
+  validatorVerdict,
 } from '../strategist.js'
-import { AI_PROXY_URL, VAULT_CATALOG } from '../../config.js'
+import { AI_PROXY_URL, VAULT_CATALOG, VENICE_TIMEOUT_MS } from '../../config.js'
 import { buildMergedCatalog } from '../mergedCatalog.js'
 import { RISK_PROFILES } from '../planModel.js'
 
 const VAULTS = [
-  { address: '0xAAAa000000000000000000000000000000000001', name: 'A' },
-  { address: '0xBBBb000000000000000000000000000000000002', name: 'B' },
+  { address: '0xAAAa000000000000000000000000000000000001', name: 'A', risk: 'low' },
+  { address: '0xBBBb000000000000000000000000000000000002', name: 'B', risk: 'low' },
 ]
 
 const validVault = (over = {}) => ({
@@ -90,6 +95,19 @@ describe('validateStrategyResponse', () => {
     expect(out.selected_vaults[0].expected_apy).toBeNull()
     expect(out.selected_vaults[0].venueKind).toBe('base-custody-proxy')
     expect(out.selected_vaults[0].proxyTarget).toBe(proxyEntry.proxyTarget)
+  })
+
+  it('stamps the catalog risk tier instead of trusting the model label', () => {
+    const catalog = [{ address: VAULTS[0].address, name: 'A', risk: 'high' }]
+    const res = { selected_vaults: [validVault({ risk_tier: 'low' })] }
+    const out = validateStrategyResponse(res, catalog)
+    expect(out.selected_vaults[0].risk_tier).toBe('high')
+  })
+
+  it('lowers a model risk label to the catalog tier when the catalog is safer', () => {
+    const res = { selected_vaults: [validVault({ risk_tier: 'high' })] }
+    const out = validateStrategyResponse(res, VAULTS)
+    expect(out.selected_vaults[0].risk_tier).toBe('low')
   })
 
   it('stamps venueKind from the allowlisted catalog for a live Stellar venue', () => {
@@ -325,6 +343,13 @@ describe('buildFallbackForParams (one truthful destination allocation + crew exp
     )
   })
 
+  it('does not prepare a fallback deposit above the profile risk limit', () => {
+    const highRiskOnly = [{ ...VAULT_CATALOG[0], risk: 'high' }]
+    expect(() => buildFallbackForParams(300, 'low', { vaultData: highRiskOnly })).toThrow(
+      /risk limit/i
+    )
+  })
+
   it('expands into RISK_PROFILES.targetSlots crew, not a silent 1-vault collapse', () => {
     for (const [riskLevel, risk] of [
       ['low', 'low'],
@@ -416,5 +441,161 @@ describe('AI token usage telemetry', () => {
 
     clearTokenUsageHistory()
     expect(getTokenUsageHistory()).toEqual([])
+  })
+})
+
+// Task 2 (A20-B02): every AI call keeps its wall-clock timeout even when the caller supplies
+// an AbortSignal, and still honours that caller signal. Cleanup must leave no timer/listener.
+const hangingFetch = () =>
+  vi.fn(
+    (_url, init) =>
+      new Promise((_, reject) => {
+        const signal = init?.signal
+        if (!signal) return
+        const abort = () => reject(new Error('aborted'))
+        if (signal.aborted) abort()
+        else signal.addEventListener('abort', abort, { once: true })
+      })
+  )
+
+const aiCallCases = [
+  [
+    'councilSpecialistVerdict',
+    (signal) =>
+      councilSpecialistVerdict({
+        role: 'yield',
+        systemPrompt: 'system',
+        userPrompt: 'user',
+        allowedRuleIds: [],
+        signal,
+      }),
+  ],
+  [
+    'proposerVerdict',
+    (signal) =>
+      proposerVerdict({
+        systemPrompt: 'system',
+        userPrompt: 'user',
+        allowedRuleIds: [],
+        signal,
+      }),
+  ],
+  [
+    'riskComplianceVerdict',
+    (signal) =>
+      riskComplianceVerdict({
+        systemPrompt: 'system',
+        userPrompt: 'user',
+        allowedRuleIds: [],
+        signal,
+      }),
+  ],
+  [
+    'validatorVerdict',
+    (signal) =>
+      validatorVerdict({
+        systemPrompt: 'system',
+        userPrompt: 'user',
+        signal,
+      }),
+  ],
+  ['askStrategistJson', (signal) => askStrategistJson({ system: 'system', user: 'user', signal })],
+]
+
+const settleFlag = (promise) => {
+  let settled = false
+  promise.then(
+    () => {
+      settled = true
+    },
+    () => {
+      settled = true
+    }
+  )
+  return () => settled
+}
+
+describe('AI request timeout with caller signal', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it.each(aiCallCases)(
+    '%s still times out VENICE_TIMEOUT_MS when the caller signal never aborts',
+    async (_name, makeCall) => {
+      const fetchMock = hangingFetch()
+      vi.stubGlobal('fetch', fetchMock)
+      const controller = new AbortController()
+      const wasSettled = settleFlag(makeCall(controller.signal))
+
+      await vi.advanceTimersByTimeAsync(VENICE_TIMEOUT_MS + 1)
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+      expect(wasSettled()).toBe(true)
+    }
+  )
+
+  it.each(aiCallCases)(
+    '%s ends immediately when the caller signal is already aborted',
+    async (_name, makeCall) => {
+      const fetchMock = hangingFetch()
+      vi.stubGlobal('fetch', fetchMock)
+      const controller = new AbortController()
+      controller.abort()
+      const wasSettled = settleFlag(makeCall(controller.signal))
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetchMock).toHaveBeenCalledOnce()
+      expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+      expect(wasSettled()).toBe(true)
+    }
+  )
+
+  it('removes the caller abort listener and timer after the caller aborts', async () => {
+    const fetchMock = hangingFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const controller = new AbortController()
+    const promise = proposerVerdict({
+      systemPrompt: 'system',
+      userPrompt: 'user',
+      allowedRuleIds: [],
+      signal: controller.signal,
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledOnce()
+    const listenersWhileRunning = getEventListeners(controller.signal, 'abort').length
+
+    controller.abort()
+    await expect(promise).resolves.toBeNull()
+    expect(listenersWhileRunning).toBe(1)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('removes the timeout and abort listener after a successful call', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ text: 'ok' }) } }],
+        }),
+      }))
+    )
+    const controller = new AbortController()
+    await askStrategistJson({
+      system: 'system',
+      user: 'user',
+      signal: controller.signal,
+    })
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

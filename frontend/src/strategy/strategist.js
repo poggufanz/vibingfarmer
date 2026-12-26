@@ -20,7 +20,14 @@ import { runStrategyFetchDag } from './fetchDag.js'
 import { saveStrategy, saveReasoning } from '../history/history.js'
 import { loadSettings } from '../store/settingsStore.js'
 import { hashStrategy } from './attestation.js'
-import { buildStrategyState, enforceActionSpace, scoreReward, riskCeiling } from './mdp.js'
+import {
+  buildStrategyState,
+  enforceActionSpace,
+  scoreReward,
+  riskCeiling,
+  normalizeRisk,
+  RISK_RANK,
+} from './mdp.js'
 import { expandAgentSlots } from './planModel.js'
 import { venueYield } from './venueTruth.js'
 
@@ -102,6 +109,35 @@ export function clearTokenUsageHistory() {
   try {
     localStorage.removeItem('yv_token_telemetry')
   } catch {}
+}
+
+/**
+ * Combine an optional caller AbortSignal with the AI wall-clock timeout. The timeout always
+ * applies; a caller signal (including an already-aborted one) still cancels immediately.
+ * Every caller MUST invoke cleanup() in finally so no timer or listener survives the request.
+ * @param {AbortSignal|null|undefined} externalSignal
+ * @returns {{ signal: AbortSignal, cleanup: () => void }}
+ */
+function createAiRequestSignal(externalSignal) {
+  const controller = new AbortController()
+  const onExternalAbort = () => controller.abort()
+  let listening = false
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort()
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+      listening = true
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS)
+  return {
+    signal: controller.signal,
+    cleanup() {
+      clearTimeout(timer)
+      if (listening) externalSignal.removeEventListener('abort', onExternalAbort)
+    },
+  }
 }
 
 /**
@@ -351,7 +387,10 @@ export async function generateStrategy({
   if (!provider) {
     console.warn('[ai] No provider - using fallback strategy')
     return {
-      ...buildFallbackForParams(amount, riskLevel),
+      ...buildFallbackForParams(amount, riskLevel, {
+        marketContext,
+        gas: dag.gas,
+      }),
       skillSource: skill.source,
       marketContextUsed: marketContext !== null,
       vaultDataSource,
@@ -372,14 +411,7 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
 
   // Always hard-timeout the AI call. Caller may also pass a signal (user "Use default");
   // link both so neither path can hang the thinking UI forever.
-  const controller = new AbortController()
-  const onExternalAbort = () => controller.abort()
-  if (signal) {
-    if (signal.aborted) controller.abort()
-    else signal.addEventListener('abort', onExternalAbort, { once: true })
-  }
-  const timeout = setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS)
-  const sig = controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
 
   try {
     const content = await callChatCompletions(
@@ -409,6 +441,12 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
     })
     // ACTION: clamp the AI's proposed allocation to the risk ceiling, renormalize to 1.0.
     const { allocations, violations } = enforceActionSpace(parsed.selected_vaults, mdpFullState)
+    if (!allocations.length) {
+      const detail = violations.length ? violations.join(' ') : 'No vault meets the risk limit.'
+      const err = new Error(`No eligible vault allocation: ${detail}`)
+      err.code = 'NO_ELIGIBLE_VAULT'
+      throw err
+    }
     parsed.selected_vaults = allocations.map((al) => {
       const orig =
         parsed.selected_vaults.find(
@@ -523,9 +561,13 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
       dagWallMs: Math.round(dag.wallMs),
     }
   } catch (err) {
+    if (err?.code === 'NO_ELIGIBLE_VAULT') throw err
     console.warn(`[ai] Strategy failed (${provider.name}), using fallback:`, err.message)
     return {
-      ...buildFallbackForParams(amount, riskLevel),
+      ...buildFallbackForParams(amount, riskLevel, {
+        marketContext,
+        gas: dag.gas,
+      }),
       skillSource: skill.source,
       marketContextUsed: marketContext !== null,
       vaultDataSource,
@@ -534,8 +576,7 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
       dagWallMs: Math.round(dag.wallMs),
     }
   } finally {
-    clearTimeout(timeout)
-    if (signal) signal.removeEventListener('abort', onExternalAbort)
+    cleanupSignal()
   }
 }
 
@@ -623,8 +664,27 @@ function shortRisk(riskLevel) {
  * to exactly 1 vault once VAULT_CATALOG stopped pretending to hold several distinct venues
  * (Task 1) — `expandAgentSlots` is the one place that decides agent cardinality (approved ruling).
  */
-export function buildFallbackForParams(amount, riskLevel) {
-  const venue = VAULT_CATALOG[0]
+export function buildFallbackForParams(amount, riskLevel, options = {}) {
+  const vaultData = options.vaultData ?? VAULT_CATALOG
+  const state = buildStrategyState({
+    amountUsdc: Number(amount) || 0,
+    riskLevel,
+    numVaults: 1,
+    vaultData,
+    marketContext: options.marketContext ?? null,
+    gas: options.gas ?? null,
+  })
+  const ceiling = riskCeiling(state)
+  const ceilingRank = RISK_RANK[ceiling]
+  const venue = [...vaultData]
+    .map((v) => ({ v, rank: RISK_RANK[normalizeRisk(v.risk ?? v.risk_tier)] }))
+    .filter(({ rank }) => rank <= ceilingRank)
+    .sort((a, b) => a.rank - b.rank)[0]?.v
+  if (!venue) {
+    throw new Error(
+      `No vault meets the ${ceiling} risk limit, so no fallback deposit was prepared.`
+    )
+  }
   const yieldState = venueYield(venue)
   const agents = expandAgentSlots({
     risk: shortRisk(riskLevel),
@@ -713,6 +773,8 @@ export function validateStrategyResponse(response, vaultData = VAULT_CATALOG) {
     v.chain = entry?.chain || 'stellar'
     v.venueKind = entry?.venueKind || 'stellar-live'
     v.proxyTarget = entry?.venueKind === 'base-custody-proxy' ? entry.proxyTarget : undefined
+    // Risk class always comes from the catalog, never the model's label.
+    v.risk_tier = normalizeRisk(entry?.risk ?? entry?.risk_tier)
   })
 
   return response
@@ -866,9 +928,7 @@ export async function councilSpecialistVerdict({
   signal,
 }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -886,7 +946,7 @@ export async function councilSpecialistVerdict({
     console.warn(`[council] ${role} specialist failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -990,9 +1050,7 @@ export async function proposerVerdict({
   signal,
 }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1011,7 +1069,7 @@ export async function proposerVerdict({
     console.warn(`[council] proposer failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -1029,9 +1087,7 @@ export async function riskComplianceVerdict({
   signal,
 }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1050,7 +1106,7 @@ export async function riskComplianceVerdict({
     console.warn(`[council] risk-compliance failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -1061,9 +1117,7 @@ export async function riskComplianceVerdict({
  */
 export async function validatorVerdict({ systemPrompt, userPrompt, devApiKey = null, signal }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1082,7 +1136,7 @@ export async function validatorVerdict({ systemPrompt, userPrompt, devApiKey = n
     console.warn(`[council] validator failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -1096,9 +1150,7 @@ export async function validatorVerdict({ systemPrompt, userPrompt, devApiKey = n
  */
 export async function askStrategistJson({ system, user, devApiKey = null, signal }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1115,7 +1167,7 @@ export async function askStrategistJson({ system, user, devApiKey = null, signal
     if (typeof parsed?.text === 'string') parsed.text = normalizeDisplayProse(parsed.text)
     return parsed
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 

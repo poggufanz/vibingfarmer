@@ -366,13 +366,11 @@ async function runValidator(input, proposer, riskComp, deps) {
 
 export function isConverged(proposer, riskComp, threshold = CONVERGE_DEFAULT) {
   if (!proposer || !riskComp) return false
-  const pAction = proposer.proposal?.action
-  const rAction = riskComp.assessment?.action
+  const pAction = proposer.action
+  const rAction = riskComp.action
   if (!pAction || !rAction) return false
   const sameSignal = pAction === rAction
-  const confGap = Math.abs(
-    (proposer.proposal?.confidence ?? 0) - (riskComp.assessment?.confidence ?? 0)
-  )
+  const confGap = Math.abs((proposer.confidence ?? 0) - (riskComp.confidence ?? 0))
   return sameSignal && confGap < threshold
 }
 
@@ -391,11 +389,19 @@ export function hardStopGate(validator, proposer, riskComp) {
       detail: (riskComp.violationsFound || []).join('; '),
     }
   }
-  if (proposer?.proposal?.action === 'WITHDRAW' || riskComp?.assessment?.action === 'WITHDRAW') {
+  const proposerWithdraw = proposer?.action === 'WITHDRAW'
+  const riskWithdraw = riskComp?.action === 'WITHDRAW'
+  if (proposerWithdraw || riskWithdraw) {
+    const both = proposerWithdraw && riskWithdraw
+    const who = both
+      ? `${DEBATE_ROLE_LABEL.proposer} and ${DEBATE_ROLE_LABEL['risk-compliance']}`
+      : proposerWithdraw
+        ? DEBATE_ROLE_LABEL.proposer
+        : DEBATE_ROLE_LABEL['risk-compliance']
     return {
       passed: false,
       reason: 'The council recommends withdrawal.',
-      detail: 'The yield and risk reviewers both recommend waiting.',
+      detail: both ? `${who} both recommend withdrawal.` : `${who} recommends withdrawal.`,
     }
   }
   return { passed: true, reason: null, detail: null }
@@ -403,9 +409,8 @@ export function hardStopGate(validator, proposer, riskComp) {
 
 export function summarizeToSentence(proposer, riskComp, validator, input) {
   const action =
-    { DEPOSIT: 'Deposit', HOLD: 'Hold', WITHDRAW: 'Withdraw' }[proposer?.proposal?.action] ||
-    'Unknown'
-  const pConf = ((proposer?.proposal?.confidence ?? 0) * 100).toFixed(0)
+    { DEPOSIT: 'Deposit', HOLD: 'Hold', WITHDRAW: 'Withdraw' }[proposer?.action] || 'Unknown'
+  const pConf = ((proposer?.confidence ?? 0) * 100).toFixed(0)
   const compPass = riskComp?.compliancePass === true ? 'Passed' : 'Failed'
   const yieldUnavailable = input.projection?.state === 'unavailable'
   // VaR is the same Monte Carlo distribution (blended-APY basis) as expectedValue/probProfit —
@@ -514,6 +519,25 @@ export async function councilDebate(input, deps = {}) {
       verdict: 'discard',
       reason: gate.reason || 'The validator rejected the proposal.',
       detail: gate.detail || (validatorResult?.concerns || []).join('; '),
+      debateLog,
+      iterations: debateLog.length,
+      converged,
+      proposer: proposerResult,
+      riskCompliance: riskCompResult,
+      validator: validatorResult,
+      gate,
+      permissionSentence: null,
+      confidence: Math.min(proposerResult?.confidence ?? 0, riskCompResult?.confidence ?? 0),
+    }
+  }
+
+  // A risk reviewer HOLD is never permission to deposit: only an explicit matching/approving
+  // reviewer verdict may let a DEPOSIT proposal proceed once the debate stops.
+  if (proposerResult?.action === 'DEPOSIT' && riskCompResult?.action === 'HOLD') {
+    return {
+      verdict: 'discard',
+      reason: 'Risk & Compliance recommends holding, so the deposit is not approved.',
+      detail: 'The Yield Proposer requested a deposit, but Risk & Compliance did not approve it.',
       debateLog,
       iterations: debateLog.length,
       converged,
