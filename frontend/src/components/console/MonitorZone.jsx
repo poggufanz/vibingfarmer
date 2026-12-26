@@ -13,7 +13,6 @@ export default function MonitorZone({
   heartbeatMs,
   nowMs = Date.now(),
 }) {
-
   const cycling = Boolean(phase && phase !== 'sleep')
   const phaseLabel = phase ? phase.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase()) : ''
   const remaining = running && nextTickAt ? Math.max(0, nextTickAt - nowMs) : null
