@@ -225,7 +225,7 @@ jobs:
         with:
           node-version: 22
       - name: Verify claim, scanner, and release-gate tooling
-        run: node --test scripts/ci/public-claim-scan.test.mjs scripts/ci/claim-evidence.test.mjs scripts/ci/release-gate.test.mjs
+        run: node --test scripts/ci/public-claim-scan.test.mjs scripts/ci/deploy-scripts.test.mjs scripts/ci/claim-evidence.test.mjs scripts/ci/release-gate.test.mjs
       - name: Scan tracked public surfaces
         run: node scripts/ci/public-claim-scan.mjs
       - name: Validate claim evidence and freeze

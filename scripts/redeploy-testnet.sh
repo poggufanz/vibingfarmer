@@ -56,12 +56,17 @@ if phase blend; then
 fi
 
 if phase deploy; then
+  for required in BLEND_POOL BLEND_USDC KEEPER_ADDRESS; do
+    [[ -n "${!required:-}" ]] || {
+      echo "ERROR: $required unset — deploy requires BLEND_POOL, BLEND_USDC and KEEPER_ADDRESS; export all three and re-run with --from=deploy" >&2
+      exit 1
+    }
+  done
   echo "== [4/6] deploy + seed =="
   echo "-- deploy-seed.sh: token + old 1:1 vault + attestation + authorize demo agent --"
   USDC_TOKEN="${BLEND_USDC:-}" BLEND_POOL="${BLEND_POOL:-}" bash scripts/soroban/deploy-seed.sh
   echo "-- deploy-autofarm.sh: the app's LIVE vault (autofarm) + blend_strategy + keeper wiring --"
   echo "   (needs KEEPER_ADDRESS — the dedicated keeper G-address, NOT the relayer)"
-  [[ -n "${KEEPER_ADDRESS:-}" ]] || { echo "KEEPER_ADDRESS unset — export it and re-run --from=deploy"; exit 1; }
   USDC_TOKEN="${BLEND_USDC:-}" BLEND_POOL="${BLEND_POOL:-}" KEEPER_ADDRESS="$KEEPER_ADDRESS" \
     bash scripts/soroban/deploy-autofarm.sh
 fi

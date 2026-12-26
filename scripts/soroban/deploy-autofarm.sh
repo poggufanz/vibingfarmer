@@ -50,8 +50,10 @@ if [ -z "$KEEPER_ADDRESS" ]; then
 fi
 
 # ---- fixed addresses (Task 1 spike findings + task brief — all verified live on testnet) ----
-TOKEN=CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU    # Blend testnet USDC (vault underlying)
-POOL=CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF     # TestnetV2 Blend pool (only pool — no pool2)
+# USDC_TOKEN / BLEND_POOL override the current live defaults when set (e.g. a fresh reset's
+# Blend addresses); unset falls back to the known-live values below.
+TOKEN="${USDC_TOKEN:-CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU}"
+POOL="${BLEND_POOL:-CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF}"
 BLND=CB22KRA3YZVCNCQI64JQ5WE7UY2VAV7WFLK6A2JN3HEX56T2EDAFO7QF
 ROUTER=CCJUD55AG6W5HAI5LRVNKAE5WDP5XGZBUDS5WNTIVDU7O264UZZE7BRD    # Soroswap router
 RESERVE_TOKEN_ID=7                                                 # USDC bToken/supply reserve id (Task 1 spike)
@@ -81,10 +83,79 @@ stellar contract invoke --id "$VAULT" --source vf-deployer --network "$NET" --se
 stellar contract invoke --id "$VAULT" --source vf-deployer --network "$NET" --send=yes \
   -- set_keeper --keeper "$KEEPER"
 
-# ---- re-scope the demo agent's registry record to the new vault+token ----
-stellar contract invoke --id "$REGISTRY" --source vf-deployer --network "$NET" --send=yes \
-  -- authorize --owner "$ADMIN" --agent "$DEMO_AGENT" --vault "$VAULT" --token "$TOKEN" \
-     --cap_per_period 1000000000000 --period_duration 86400 --expiry 4000000000
+# ---- record deployed addresses atomically (merge into existing JSON, preserve other keys) ----
+VAULT="$VAULT" STRATEGY1="$STRATEGY1" KEEPER="$KEEPER" TOKEN="$TOKEN" POOL="$POOL" \
+BLND="$BLND" ROUTER="$ROUTER" RESERVE_TOKEN_ID="$RESERVE_TOKEN_ID" OUT="$OUT" \
+python3 <<'PY'
+import json, os, tempfile
+
+path = os.environ["OUT"]
+try:
+    with open(path) as f:
+        old = json.load(f)
+except FileNotFoundError:
+    old = {}
+if not isinstance(old, dict):
+    old = {}
+
+def merge(base, updates):
+    if not isinstance(base, dict) or not isinstance(updates, dict):
+        return updates
+    out = dict(base)
+    for key, value in updates.items():
+        if isinstance(out.get(key), dict) and isinstance(value, dict):
+            out[key] = merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+updates = {
+  "autofarmVault": {
+    "address": os.environ["VAULT"],
+    "token": os.environ["TOKEN"],
+    "decimals": 7,
+    "shareSymbol": "vfVLT",
+    "name": "Vibing Farmer Autofarm",
+    "strategies": [os.environ["STRATEGY1"]],
+    "keeper": os.environ["KEEPER"],
+  },
+  "strategy1": {
+    "address": os.environ["STRATEGY1"],
+    "vault": os.environ["VAULT"],
+    "pool": os.environ["POOL"],
+    "token": os.environ["TOKEN"],
+    "blnd": os.environ["BLND"],
+    "router": os.environ["ROUTER"],
+    "reserveTokenId": int(os.environ["RESERVE_TOKEN_ID"]),
+  },
+  "keeper": os.environ["KEEPER"],
+}
+out = merge(old, updates)
+directory = os.path.dirname(os.path.abspath(path)) or "."
+fd, tmp = tempfile.mkstemp(prefix=".stellar-testnet.", suffix=".tmp", dir=directory)
+try:
+    with os.fdopen(fd, "w") as f:
+        json.dump(out, f, indent=2)
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PY
+echo "Wrote $OUT"
+
+# ---- re-scope the demo agent's registry record AFTER addresses are recorded ----
+# New registry ABI: authorize(agent) derives the record from the agent's own scope.
+if ! stellar contract invoke --id "$REGISTRY" --source vf-deployer --network "$NET" --send=yes \
+  -- authorize --agent "$DEMO_AGENT"; then
+  echo "ERROR: registry authorize($DEMO_AGENT) failed — new addresses were already saved to $OUT" >&2
+  exit 1
+fi
 
 echo "Deployed: autofarmVault=$VAULT strategy1=$STRATEGY1 keeper=$KEEPER"
 echo "Next: verify strategies()/keeper()/price_per_share(), run the 1-USDC round-trip, then sync"
