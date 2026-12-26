@@ -6,7 +6,8 @@ import { createRelayerServer } from '../src/server.mjs';
 
 const STELLAR_PASSPHRASE = 'Test SDF Network ; September 2015';
 const STELLAR_RPC = 'https://soroban-testnet.stellar.org';
-const STELLAR_RELAYER = 'GBVJ34MT4GDKZJGILI6DRYGD75ZNUBJGGZIDUV7IPFNVVDWGE5GBLV3X';
+const SITE_RELAYER = 'GBVJ34MT4GDKZJGILI6DRYGD75ZNUBJGGZIDUV7IPFNVVDWGE5GBLV3X';
+const STELLAR_RELAYER = 'GAYFSHJXQHXK4CBTULSQWI5MU5XCVTNKGNPZAN5ZEERO4VKTJQHUAADL';
 const YIELD_ROUTER = '0xF80aa8F571E6d24Ea72F051Fc6F9A9C516727B6d';
 const HARDENED_ROUTER = '0xABcdEFABcdEFabcdEfAbCdefabcdeFABcDEFabCD';
 const HARDENED_SWEEPER = '0xDeaDbeefdEAdbeefdEadbEEFdeadbeEFdEaDbeeF';
@@ -57,7 +58,7 @@ function buildActiveFacts(relayerPublic) {
   const loaded = loadDeploymentFacts();
   const stellar = clone(loaded.raw.stellar);
   const base = clone(loaded.raw.base);
-  stellar.relayer = relayerPublic;
+  stellar.crossChainRelayer = relayerPublic;
   const approvedHardenedDeployment = {
     generation: 'hardened-v2',
     chainId: 84532,
@@ -317,6 +318,41 @@ describe('loadConfig', () => {
         })
       )
     ).toThrow(new RegExp(key));
+  });
+
+  it.each([
+    ['a different keypair with its matching secret', () => {
+      const keypair = Keypair.random();
+      return { publicKey: keypair.publicKey(), secret: keypair.secret() };
+    }],
+    ['the site relayer address', () => ({ publicKey: SITE_RELAYER, secret: Keypair.random().secret() })],
+  ])('rejects production RELAYER_STELLAR_PUBLIC for %s', (_label, credentials) => {
+    const { publicKey, secret } = credentials();
+    expect(() =>
+      loadConfig(
+        buildValidEnv({
+          NODE_ENV: 'production',
+          RELAYER_STELLAR_PUBLIC: publicKey,
+          RELAYER_STELLAR_SECRET: secret,
+          RELAYER_PUBLIC_ORIGIN: 'https://relay.example',
+          AGENT_INDEX_REPORTER_URL: 'https://app.example/api/agent-index',
+        })
+      )
+    ).toThrow(/RELAYER_STELLAR_PUBLIC.*disagrees with tracked deployment facts/);
+  });
+
+  it('rejects a production secret that does not match the tracked cross-chain relayer address', () => {
+    expect(() =>
+      loadConfig(
+        buildValidEnv({
+          NODE_ENV: 'production',
+          RELAYER_STELLAR_PUBLIC: STELLAR_RELAYER,
+          RELAYER_STELLAR_SECRET: Keypair.random().secret(),
+          RELAYER_PUBLIC_ORIGIN: 'https://relay.example',
+          AGENT_INDEX_REPORTER_URL: 'https://app.example/api/agent-index',
+        })
+      )
+    ).toThrow(/RELAYER_STELLAR_SECRET does not match RELAYER_STELLAR_PUBLIC/);
   });
 
   it('strictly validates development overrides instead of accepting arbitrary values', () => {

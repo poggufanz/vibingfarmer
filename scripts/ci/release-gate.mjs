@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The single deterministic release gate. The workflow's `release-gate` job runs `if: always()`
 // with `needs` on every stable check (frontend-unit-build, relayer, keeper, soroban,
-// playwright), passes `${{ toJSON(needs) }}` in, and this script decides pass/fail. `deploy`
+// base-contracts, playwright), passes `${{ toJSON(needs) }}` in, and this script decides pass/fail. `deploy`
 // then needs only `release-gate` — so no individual job's success/failure/skip can bypass it,
 // and a job that never runs (skipped) fails the gate exactly like one that fails outright.
 //
@@ -14,6 +14,7 @@ export const REQUIRED_JOBS = Object.freeze([
   'relayer',
   'keeper',
   'soroban',
+  'base-contracts',
   'playwright',
   'claim-evidence',
 ])

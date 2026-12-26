@@ -3,9 +3,14 @@
 // No RPC, no @stellar/stellar-sdk network calls — computePendingInterest is a plain function of
 // (positions, reserveIndex, bRate, principal).
 import http from 'node:http';
-import { describe, it, expect } from 'vitest';
-import { rpc } from '@stellar/stellar-sdk';
-import { computePendingInterest, computeStrategyLiquidity } from '../src/chain.js';
+import { describe, it, expect, vi } from 'vitest';
+import { rpc, Keypair, Account } from '@stellar/stellar-sdk';
+import {
+  computePendingInterest,
+  computeStrategyLiquidity,
+  readLifeboatChainState,
+  submit,
+} from '../src/chain.js';
 
 const SCALAR_12 = 1_000_000_000_000n;
 const U7 = 10_000_000n;
@@ -215,6 +220,53 @@ describe('rpc.Server.getLatestLedger protocol 30', () => {
     } finally {
       httpServer.closeAllConnections();
       await new Promise((resolve) => httpServer.close(resolve));
+    }
+  });
+});
+
+describe('simulation account reads', () => {
+  const env = {
+    SOROBAN_RPC_URL: 'https://127.0.0.1:1',
+    STELLAR_KEEPER_SECRET: Keypair.random().secret(),
+    NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
+    VAULT_ADDRESS: 'CDWHNHIHOGBPXAK23NCU37BCXRRHCNNCEG6IPE4Q7FXBYLTJ7UYYKM77',
+    POOL_1: 'CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF',
+    USDC: 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU',
+  };
+
+  it('reads the source account at most once per lifecycle tick across simulations', async () => {
+    const getAccount = vi.fn(async (id) => new Account(id, '7'));
+    const simulate = vi.fn(async () => ({ error: 'read unavailable' }));
+    const getAccountSpy = vi.spyOn(rpc.Server.prototype, 'getAccount').mockImplementation(getAccount);
+    const simulateSpy = vi
+      .spyOn(rpc.Server.prototype, 'simulateTransaction')
+      .mockImplementation(simulate);
+    try {
+      await expect(readLifeboatChainState(env)).rejects.toThrow(/simulate .* failed/);
+      expect(simulate.mock.calls.length).toBeGreaterThan(1);
+      expect(getAccount).toHaveBeenCalledTimes(1);
+    } finally {
+      getAccountSpy.mockRestore();
+      simulateSpy.mockRestore();
+    }
+  });
+
+  it('submit still fetches a fresh account for every real transaction', async () => {
+    let seq = 10;
+    const getAccount = vi.fn(async (id) => new Account(id, String(++seq)));
+    const prepare = vi.fn(async () => {
+      throw new Error('prepare stop');
+    });
+    const getAccountSpy = vi.spyOn(rpc.Server.prototype, 'getAccount').mockImplementation(getAccount);
+    const prepareSpy = vi.spyOn(rpc.Server.prototype, 'prepareTransaction').mockImplementation(prepare);
+    try {
+      await expect(submit(env, { type: 'resume' })).rejects.toThrow(/prepare stop/);
+      await expect(submit(env, { type: 'resume' })).rejects.toThrow(/prepare stop/);
+      expect(prepare).toHaveBeenCalledTimes(2);
+      expect(getAccount).toHaveBeenCalledTimes(2);
+    } finally {
+      getAccountSpy.mockRestore();
+      prepareSpy.mockRestore();
     }
   });
 });

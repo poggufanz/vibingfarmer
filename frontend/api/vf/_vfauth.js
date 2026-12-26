@@ -45,16 +45,31 @@ export async function requireVfKey(
   if (!v.ok) return send(res, 401, { error: 'Invalid API key' }) // reason not echoed
   if (!v.scopes.includes(scope)) return send(res, 403, { error: 'Out of scope' })
 
+  const day = new Date(nowMs).toISOString().slice(0, 10)
+  const dayStart = Date.parse(day)
+
   const windowStart = Math.floor(nowMs / WINDOW_MS) * WINDOW_MS
-  const count = await store.counters.bump(v.keyId, windowStart)
+  const ownerKey = `__owner:${scope}:${v.owner}`
+  let count
+  let ownerCount
+  if (typeof store.counters.bumpRequestCounters === 'function') {
+    // Key and owner counters are independent writes; one D1 batch returns both counts while the
+    // checks below still run in the original per-key -> owner -> global rejection order (and a
+    // rate-limited request does not consume the owner daily counter).
+    ;({ count, ownerCount } = await store.counters.bumpRequestCounters({
+      keyId: v.keyId,
+      windowStart,
+      ownerKey,
+      dayStart,
+    }))
+  } else {
+    count = await store.counters.bump(v.keyId, windowStart)
+  }
   if (count > v.rateLimit) {
     const retry = Math.ceil((windowStart + WINDOW_MS - nowMs) / 1000)
     gateEvent('429', 'per-key scope=' + scope + ' keyId=' + v.keyId)
     return send(res, 429, { error: 'Too many requests' }, { 'Retry-After': String(retry) })
   }
-
-  const day = new Date(nowMs).toISOString().slice(0, 10)
-  const dayStart = Date.parse(day)
 
   // Owner-first: the per-owner check runs BEFORE the shared global bump, so a
   // request already over its owner cap returns 503 without burning the budget
@@ -62,7 +77,7 @@ export async function requireVfKey(
   // Stellar address) - not a secret. Default 1000 reqs/owner/scope/day via
   // VF_OWNER_DAILY_CAP.
   const ownerCap = Number(process.env.VF_OWNER_DAILY_CAP || 1000)
-  const ownerCount = await store.counters.bump(`__owner:${scope}:${v.owner}`, dayStart)
+  if (ownerCount === undefined) ownerCount = await store.counters.bump(ownerKey, dayStart)
   if (ownerCount > ownerCap) {
     gateEvent('503', 'owner-budget scope=' + scope + ' owner=' + v.owner)
     return send(
@@ -86,12 +101,25 @@ export async function requireVfKey(
     )
   }
 
-  await store.usage.log(v.keyId, day, endpoint)
-  await store.keys.touch(v.keyId, Math.floor(nowMs / 1000))
-  // lazy prune: drop windows older than 2 windows (keeps daily __global rows)
-  await store.counters.pruneBefore(
+  const touchTs = Math.floor(nowMs / 1000)
+  // lazy prune: drop windows older than 2 windows (keeps daily __global rows); the store runs
+  // this bounded DELETE at most once per interval, never on every request.
+  const pruneCutoff =
     windowStart - 2 * WINDOW_MS > dayStart ? dayStart : windowStart - 2 * WINDOW_MS
-  )
+  if (typeof store.recordRequest === 'function') {
+    await store.recordRequest({
+      keyId: v.keyId,
+      day,
+      endpoint,
+      touchTs,
+      nowMs,
+      pruneCutoff,
+    })
+  } else {
+    await store.usage.log(v.keyId, day, endpoint)
+    await store.keys.touch(v.keyId, touchTs)
+    await store.counters.pruneBefore(pruneCutoff)
+  }
   return { keyId: v.keyId, scopes: v.scopes }
 }
 
