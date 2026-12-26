@@ -287,6 +287,198 @@ describe('partialWithdraw outcome -> deposit ledger', () => {
     expect(ledger[0].assetsIn).toBe('800000000')
   })
 
+  const codedPollingErrors = [
+    ['JSON-RPC -32603 numeric', -32603],
+    ['JSON-RPC -32000 numeric', -32000],
+    ['JSON-RPC 429 numeric', 429],
+    ['network ECONNRESET string', 'ECONNRESET'],
+    ['network ETIMEDOUT string', 'ETIMEDOUT'],
+    ['network ENOTFOUND string', 'ENOTFOUND'],
+    ['network EAI_AGAIN string', 'EAI_AGAIN'],
+    ['network ERR_SOCKET_CLOSED string', 'ERR_SOCKET_CLOSED'],
+  ]
+
+  test.each(codedPollingErrors)(
+    'redeem accepted (duplicate) + waitForTx %s is unknown and marks only that agent unavailable',
+    async (_label, code) => {
+      recordDepositLedger(OWNER, {
+        agent: 'CAGENT2',
+        shares: '500000000',
+        assetsIn: '500000000',
+        ppsAtDeposit: String(PPS_SCALE),
+        txHash: 'HDEPOSIT2',
+      })
+      const deps = baseDeps()
+      deps.submitViaRelay = vi.fn(
+        async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'HREDEEM', status: 'duplicate' })
+      )
+      const cause = Object.assign(new Error('sensitive rpc payload SECRET-CANARY'), { code })
+      deps.waitForTx = vi.fn(async () => {
+        throw cause
+      })
+      const error = await withdraw(deps).catch((e) => e)
+      expect(error).toMatchObject({
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+        stage: 'redeem',
+      })
+      expect(error.cause).toBe(cause)
+      expect(error.message).not.toContain('SECRET-CANARY')
+      const ledger = applyOutcome(error, null)
+      expect(ledger.find((e) => e.agent === AGENT).principalUnavailable).toBe(true)
+      expect(ledger.find((e) => e.agent === 'CAGENT2').principalUnavailable).toBeUndefined()
+    }
+  )
+
+  test.each(codedPollingErrors)(
+    'redeem accepted (duplicate) + defaultWaitForTx getTransaction %s is unknown and marks only that agent unavailable',
+    async (_label, code) => {
+      const deps = baseDeps()
+      deps.submitViaRelay = vi.fn(
+        async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'HREDEEM', status: 'duplicate' })
+      )
+      delete deps.waitForTx
+      const cause = Object.assign(new Error('sensitive rpc payload SECRET-CANARY'), { code })
+      const error = await withdraw(deps, {
+        server: {
+          getTransaction: async () => {
+            throw cause
+          },
+        },
+      }).catch((e) => e)
+      expect(error).toMatchObject({
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+        stage: 'redeem',
+      })
+      expect(error.cause).toBe(cause)
+      expect(error.message).not.toContain('SECRET-CANARY')
+      const ledger = applyOutcome(error, null)
+      expect(ledger.find((e) => e.agent === AGENT).principalUnavailable).toBe(true)
+    }
+  )
+
+  test.each(codedPollingErrors)(
+    'transfer accepted + waitForTx %s keeps VF_SUBMISSION_UNKNOWN and redeem evidence and reduces once',
+    async (_label, code) => {
+      const deps = baseDeps()
+      deps.submitViaRelay = async ({ xdr }) => {
+        deps.submitted.push(xdr)
+        if (xdr === 'XDR:redeem') return { hash: 'HREDEEM', status: 'SUCCESS' }
+        return { hash: 'HTRANSFER', status: 'duplicate' }
+      }
+      const cause = Object.assign(new Error('sensitive rpc payload SECRET-CANARY'), { code })
+      deps.waitForTx = vi.fn(async () => {
+        throw cause
+      })
+      const error = await withdraw(deps).catch((e) => e)
+      expect(error).toMatchObject({
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+        stage: 'transfer',
+      })
+      expect(error.cause).toBe(cause)
+      expect(error.message).not.toContain('SECRET-CANARY')
+      expect(error.sharesBefore).toBe(100_000_000n)
+      expect(error.redeemedShares).toBe(20_000_000n)
+      expect(error.redeemHash).toBe('HREDEEM')
+      const ledger = applyOutcome(error, null)
+      expect(ledger[0]).toEqual(expect.objectContaining({ agent: AGENT, assetsIn: '800000000' }))
+      expect(ledger[0].principalUnavailable).toBeUndefined()
+      expect(applyOutcome(error, null)[0].assetsIn).toBe('800000000')
+    }
+  )
+
+  test.each(codedPollingErrors)(
+    'transfer accepted + defaultWaitForTx getTransaction %s keeps VF_SUBMISSION_UNKNOWN and redeem evidence and reduces once',
+    async (_label, code) => {
+      const deps = baseDeps()
+      deps.submitViaRelay = async ({ xdr }) => {
+        deps.submitted.push(xdr)
+        if (xdr === 'XDR:redeem') return { hash: 'HREDEEM', status: 'SUCCESS' }
+        return { hash: 'HTRANSFER', status: 'duplicate' }
+      }
+      delete deps.waitForTx
+      const cause = Object.assign(new Error('sensitive rpc payload SECRET-CANARY'), { code })
+      const error = await withdraw(deps, {
+        server: {
+          getTransaction: async () => {
+            throw cause
+          },
+        },
+      }).catch((e) => e)
+      expect(error).toMatchObject({
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+        stage: 'transfer',
+      })
+      expect(error.cause).toBe(cause)
+      expect(error.message).not.toContain('SECRET-CANARY')
+      expect(error.sharesBefore).toBe(100_000_000n)
+      expect(error.redeemedShares).toBe(20_000_000n)
+      expect(error.redeemHash).toBe('HREDEEM')
+      const ledger = applyOutcome(error, null)
+      expect(ledger[0].assetsIn).toBe('800000000')
+      expect(applyOutcome(error, null)[0].assetsIn).toBe('800000000')
+    }
+  )
+
+  test('polling preserves an original VF_SUBMISSION_UNKNOWN error identity', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'HREDEEM', status: 'duplicate' })
+    )
+    const original = Object.assign(new Error('original unknown submission'), {
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+    })
+    deps.waitForTx = vi.fn(async () => {
+      throw original
+    })
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error).toBe(original)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+  })
+
+  test('polling preserves a definitive domain-coded error that carries submission evidence', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'HREDEEM', status: 'duplicate' })
+    )
+    const definitive = Object.assign(new Error('relay refused before submission'), {
+      code: 'VF_RELAY_REFUSED',
+      submission: 'not-submitted',
+    })
+    deps.waitForTx = vi.fn(async () => {
+      throw definitive
+    })
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error).toBe(definitive)
+    expect(error.code).toBe('VF_RELAY_REFUSED')
+    expect(error.submission).toBe('not-submitted')
+  })
+
+  test('transfer submit RPC-coded failure after redeem SUCCESS is unknown with evidence', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = async ({ xdr }) => {
+      deps.submitted.push(xdr)
+      if (xdr === 'XDR:redeem') return { hash: 'HREDEEM', status: 'SUCCESS' }
+      throw Object.assign(new Error('sensitive transfer rpc SECRET-CANARY'), { code: -32603 })
+    }
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error).toMatchObject({
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+      stage: 'transfer',
+    })
+    expect(error.cause?.code).toBe(-32603)
+    expect(error.message).not.toContain('SECRET-CANARY')
+    expect(error.sharesBefore).toBe(100_000_000n)
+    expect(error.redeemedShares).toBe(20_000_000n)
+    expect(error.redeemHash).toBe('HREDEEM')
+    expect(applyOutcome(error, null)[0].assetsIn).toBe('800000000')
+  })
+
   test('definite redeem failure leaves principal untouched', async () => {
     const deps = baseDeps()
     deps.submitViaRelay = vi.fn(
