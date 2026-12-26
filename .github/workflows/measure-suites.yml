@@ -1,0 +1,108 @@
+name: PR 103 suite measurements
+
+on:
+  pull_request:
+    types: [synchronize]
+    paths: ['.github/workflows/measure-suites.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  sample:
+    if: github.event.pull_request.number == 103 && github.repository == github.event.pull_request.head.repo.full_name
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [frontend, browser, packages, soroban, foundry]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a1aabcd0b5b6c2bcb7f9a8cba5d83c0ab09575e1
+          persist-credentials: false
+          submodules: ${{ matrix.group == 'foundry' }}
+      - name: Runner
+        run: git rev-parse HEAD && nproc
+      - uses: actions/setup-node@v4
+        if: matrix.group != 'soroban' && matrix.group != 'foundry'
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - if: matrix.group != 'soroban' && matrix.group != 'foundry'
+        working-directory: frontend
+        run: npm ci
+      - if: matrix.group == 'frontend' || matrix.group == 'browser'
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - if: matrix.group == 'packages'
+        run: |
+          (cd relayer && npm ci)
+          (cd keeper && npm ci)
+          (cd base-contracts && npm ci)
+          ln -s ../frontend/node_modules scripts/node_modules
+      - uses: dtolnay/rust-toolchain@1.93.0
+        if: matrix.group == 'soroban'
+        with:
+          targets: wasm32v1-none
+      - uses: actions/cache/restore@v4
+        if: matrix.group == 'soroban'
+        with:
+          path: |
+            ~/.cargo/bin/stellar
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+          key: stellar-cli-26.1.0-${{ runner.os }}
+      - if: matrix.group == 'soroban'
+        working-directory: soroban
+        run: |
+          sudo apt-get update && sudo apt-get install -y libdbus-1-dev libudev-dev pkg-config
+          cargo install --locked --version 26.1.0 stellar-cli
+          stellar --version | grep -F '26.1.0'
+          stellar contract build
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        if: matrix.group == 'foundry'
+        with:
+          version: v1.11.0
+      - if: matrix.group == 'foundry'
+        working-directory: base-contracts
+        run: forge build
+      - name: Ten trials with all failures retained
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          failures=0
+          measure() {
+            local suite=$1 dir=$2 log=$RUNNER_TEMP/$1-$i.log status=0 start
+            shift 2
+            start=$(date +%s%3N)
+            (cd "$dir" && timeout 12m "$@") >"$log" 2>&1 || status=$?
+            echo "SAMPLE $suite $i $status $(( $(date +%s%3N) - start ))"
+            if (( status )); then
+              failures=$((failures + 1))
+              tail -n 150 "$log"
+            else
+              grep -E 'Test Files |Tests +[0-9]+ passed|test result:|# (tests|pass|fail|skipped) |[0-9]+ (skipped|passed) \(|Ran [0-9]+ test suites|Duration  ' "$log" | tail -25 || true
+            fi
+          }
+          for i in {1..10}; do
+            case "$GROUP" in
+              frontend) measure frontend frontend npm test ;;
+              browser) measure playwright frontend npm run test:visual -- --ignore-snapshots ;;
+              packages)
+                measure relayer relayer npm test
+                measure keeper keeper npm test
+                measure ci . node --test scripts/ci/*.test.mjs
+                measure deployment . node --test base-contracts/test/deploymentScripts.test.mjs
+                measure replay frontend ./node_modules/.bin/vitest run --root ../scripts/replay
+                ;;
+              soroban) measure soroban soroban cargo test --locked ;;
+              foundry)
+                measure foundry base-contracts forge test --no-match-path '*.fork.t.sol'
+                measure forks base-contracts forge test --match-path '*.fork.t.sol'
+                ;;
+            esac
+          done
+          test "$failures" -eq 0
