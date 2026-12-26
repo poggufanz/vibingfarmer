@@ -195,9 +195,7 @@ If the AI call fails, a deterministic fallback skill (deposit-only, capped, 1-ho
 }
 ```
 
-**A second, deeper council for strategy-level risk** (`frontend/src/strategy/councilLoop.js`) exists alongside the deposit-gate council above: a bounded (max 2 rounds) proposer / risk-compliance / validator debate loop over VaR/CVaR tail-risk metrics, used to sanity-check a proposed strategy's simulated risk against a compliance corpus before it converges, no-consensuses, or fails fatally (e.g. if the proposer's cited numbers don't match the simulation). This is distinct from the per-deposit Yield/Risk/Market gate above; both exist in the codebase and both are deterministic-first with a single bounded AI call as tie-breaker.
-
-**Key files:** `frontend/src/strategy/council.js`, `frontend/src/strategy/councilLoop.js`, `frontend/src/strategist.js` (`resolveCouncilConflict`, `councilSpecialistVerdict`).
+**Key files:** `frontend/src/strategy/council.js`, `frontend/src/strategy/councilReview.js`, `frontend/src/strategy/councilMonitor.js`, `frontend/src/strategy/strategist.js` (`resolveCouncilConflict`, `councilSpecialistVerdict`).
 
 **For judges:** the council can reject a strategy without ever calling an AI model — the safety-critical path (the Risk Analyst's veto) is pure deterministic code, and AI is used only to break a tie, with a hard-coded safety-first bias.
 
@@ -464,7 +462,7 @@ This is the crux of the "fail-closed" design: **danger without a live mandate pr
 
 **Also surface-only:** every radar tick reads the vault's `pending_upgrade()` view and logs — but never acts on — a scheduled contract upgrade, the same fail-closed "alarm, not action" posture applied to a different kind of risk; see [§3.15](#315-vault-upgrade-timelock).
 
-**Key files:** `keeper/src/radar-runner.mjs`, `keeper/src/radar.js`, `keeper/src/lifeboat.js`, `keeper/src/chain.js`, `soroban/contracts/autofarm_vault/src/vault.rs` (lines ~442–519), `keeper/src/decide.js` (Worker keeper), `frontend/src/components/console/LifeboatZone.jsx`, `frontend/src/stellar/keeperEvents.js`.
+**Key files:** `keeper/src/radar-runner.mjs`, `keeper/src/radar.js`, `keeper/src/lifeboat.js`, `keeper/src/chain.js`, `soroban/contracts/autofarm_vault/src/vault.rs` (lines ~442–519), `keeper/src/decide.js` (Worker keeper), `frontend/src/stellar/keeperEvents.js`.
 
 **For judges:** this is one of the most carefully reasoned pieces of the system — "autonomous" is only true within a scope the user explicitly and repeatedly re-authorizes; an emergency without permission produces a log line, not an action.
 
@@ -532,7 +530,7 @@ Key endpoints (`relayer/src/httpRouter.mjs`, proxied at `/api/vf-cross/*`):
 
 ### 3.12 Wallets + On-Ramp
 
-**What & why.** Users can connect with wallets they may already have (Freighter, xBull, Albedo) or use the project's own VF Wallet, which supports both a modern passkey-based smart account (fingerprint/Face ID instead of a seed phrase) and a classic seed-phrase wallet. A fiat on-ramp (Transak) lets a brand-new user buy USDC directly with a card, no separate exchange account needed.
+**What & why.** Users can connect with wallets they may already have (Freighter, xBull, Albedo) or use the project's own VF Wallet, which supports both a modern passkey-based smart account (fingerprint/Face ID instead of a seed phrase) and a classic seed-phrase wallet.
 
 **Standard wallets** (via `@creit.tech/stellar-wallets-kit`): Freighter, xBull, Albedo — classic `G...` address wallets, each signs Soroban authorization entries through the kit's shared interface. `frontend/src/stellar/walletKitLoader.js` is the single file that imports the kit package, so any upstream API change is a one-file fix.
 
@@ -550,9 +548,9 @@ Key endpoints (`relayer/src/httpRouter.mjs`, proxied at `/api/vf-cross/*`):
 
 **The VF Wallet browser extension:** a Manifest V3 Chrome extension. Because WebAuthn credentials are bound to the origin they were created on, the actual signing ceremony runs in a separate browser tab (not the popup) at the extension's own origin — the popup relays a sign request to a background service worker, which opens the ceremony tab, and the result flows back once signed. The extension also injects a wallet provider into visited pages (`frontend/extension/providerInject.js` + `providerBridge.js`), meaning VF Wallet can serve as the signing wallet for *other* Stellar apps, not only Vibing Farmer.
 
-**On-ramp:** `POST /api/onramp-session` proxies to Transak's session API server-side (the API secret never touches the browser), returning a short-lived widget URL pre-locked to the user's Stellar address and USDC — the user can't accidentally change the destination address inside the widget. A Coinbase fallback path exists in the code but currently returns `501 Not Implemented`.
+**On-ramp (server-side only):** `POST /api/onramp-session` proxies to Transak's session API server-side (the API secret never touches the browser), returning a short-lived widget URL pre-locked to the user's Stellar address and USDC — the user can't accidentally change the destination address inside the widget. A Coinbase fallback path exists in the code but currently returns `501 Not Implemented`; the bundled frontend currently has no on-ramp button wired to it.
 
-**Key files:** `frontend/src/stellar/walletKit.js` + `walletKitLoader.js`, `frontend/src/stellar/vfWalletModule.js`, `frontend/src/wallet/passkeyStellar.js` + `passkey.js` + `account.js`, `frontend/src/wallet/passkeyBase.js`, `frontend/src/wallet/classicKeypair.js`, `frontend/src/wallet/send.js` + `clearSign.js` + `ui/ApproveOverlay.jsx` + `ui/HonestyLabels.jsx`, `frontend/extension/` (manifest, popup, ceremony, background, provider inject/bridge), `frontend/api/onramp-session.js`.
+**Key files:** `frontend/src/stellar/walletKit.js` + `walletKitLoader.js`, `frontend/src/stellar/vfWalletModule.js`, `frontend/src/wallet/passkey.js` + `account.js`, `frontend/src/wallet/passkeyBase.js`, `frontend/src/wallet/classicKeypair.js`, `frontend/src/wallet/send.js` + `clearSign.js` + `ui/ApproveOverlay.jsx` + `ui/HonestyLabels.jsx`, `frontend/extension/` (manifest, popup, ceremony, background, provider inject/bridge), `frontend/api/onramp-session.js`.
 
 **For judges:** three genuinely different wallet trust models are supported side by side — bring-your-own classic wallet, a modern biometric smart account, and a classic-key fallback — without forcing a single choice on the user. And uniquely, the wallet itself is risk-aware: the same fail-closed eligibility engine that screens the strategy also sits at the signing layer, so an unsafe deposit is refused at the last line of defense too, with every approval explained in plain language before it's signed.
 
@@ -636,7 +634,7 @@ The three public pages (`/explorer`, `/ecosystem`, `/replay`) are deliberately r
 
 **A development-only "view-as" override** (`frontend/src/dev/viewAs.js`): behind an `import.meta.env.DEV` gate that is dead-code-eliminated in production builds, `/agent?as=G...` lets a developer impersonate another address to demo the console with real historical positions, without ever touching a real wallet's keys. A build-time script (`frontend/scripts/assert-no-dev-dispatch.mjs`) checks this can't leak into production.
 
-**Key files:** `DESIGN.md` (design system source of truth), `frontend/src/app.jsx` (router), `frontend/src/components/console/OpsConsole.jsx` + its 8 zone components, `frontend/src/agents.jsx` (the `AgentGraph` force-graph component and the `DecisionLogPanel`), `frontend/src/positionsStore.js`, `frontend/src/dev/viewAs.js`.
+**Key files:** `DESIGN.md` (design system source of truth), `frontend/src/app.jsx` (router), `frontend/src/components/money/MyMoneyRoute.jsx`, `frontend/src/components/crew/CrewRoute.jsx`, `frontend/src/agents.jsx`, `frontend/src/store/positionsStore.js`, `frontend/src/dev/viewAs.js`.
 
 **For judges:** the visual complexity scales with the actual stakes of the screen — the money-moving screens are the calmest ones, and the richest visuals are reserved for a read-mostly monitoring surface where extra motion genuinely communicates state rather than just decorating it.
 

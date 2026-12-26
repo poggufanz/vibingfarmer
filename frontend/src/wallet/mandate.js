@@ -41,14 +41,7 @@ const BASE_SEPOLIA_USDC_ADDRESS = '0x036CbD53842c5426634e7929541eC2318f3dCF7e'
  * }} p
  * @returns {Promise<{ serializedApproval: string, sessionKeyAddress: string, sessionPrivateKey: string, permissions: Array<object>, expiry: number }>}
  */
-export async function createMandate({
-  kernelAccount,
-  publicClient,
-  passkeyValidator,
-  pools,
-  expiry,
-  deps = {},
-}) {
+export async function createMandate({ publicClient, passkeyValidator, pools, expiry, deps = {} }) {
   if (!Array.isArray(pools) || pools.length === 0)
     throw new Error('createMandate requires at least one pool')
   if (!expiry || expiry <= Math.floor(Date.now() / 1000))

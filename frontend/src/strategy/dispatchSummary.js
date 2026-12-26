@@ -121,7 +121,7 @@ function executionStatus(raw, branch) {
   return branch ? 'unknown' : 'not-started'
 }
 
-function inferredCustody(raw, branch, status) {
+function inferredCustody(raw) {
   if (raw?.custody && CUSTODY_LOCATIONS.has(raw.custody.location)) {
     return {
       location: raw.custody.location,
@@ -231,7 +231,7 @@ function unmappedCustody(receiptCustody, allocationId) {
  */
 function custodyFor(raw, branch, status, allocationId) {
   const receiptCustody = receiptCustodyEvidence(raw)
-  if (!receiptCustody) return inferredCustody(raw, branch, status)
+  if (!receiptCustody) return inferredCustody(raw)
   return provenCustody(receiptCustody) ?? unmappedCustody(receiptCustody, allocationId)
 }
 

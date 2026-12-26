@@ -2,7 +2,7 @@
 // Global notification bell + modal. Every agent alert lives behind this single
 // top-bar button now — no inline banners, no per-page alert lists. Click the
 // bell anywhere (home, wizard, /agent) to review and act on alerts.
-import React, { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { AlertCard } from './AlertCard.jsx'
 import AgentActionPreview from './AgentActionPreview.jsx'
 import { loadSettings } from '../store/settingsStore.js'
@@ -10,9 +10,6 @@ import { Icon } from '../components.jsx'
 
 export default function NotificationCenter({
   alerts = [],
-  settings = {},
-  positions = {},
-  userAddress,
   onHarvest,
   onEmergencyWithdraw,
   onReview,

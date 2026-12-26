@@ -1,21 +1,12 @@
 // frontend/src/orchestrator.router.test.js
-// Strategy Task 7 (Pocket Crew redesign, Wave 1). Covers TWO call shapes of `dispatch`, both still
-// live: (1) the NEW permission-locked path, `dispatch(strategyPlan, { permissionDecision })` —
-// fresh mode never opportunistically takes cache entries, reuse mode never touches the
-// wallet/grant, both modes reject a stale plan/AgentInit pairing before any movement, reuse
-// revalidates through a freshly captured preflight immediately before the first pull, a confirmed
-// fresh grant emits grant-confirmed before worker movement, every fresh-grant failure mode throws
-// PermissionPhaseError(phase:'fresh-grant'), and the queue/dispatch events carry real order; and
-// (2) the LEGACY `dispatch(strategy, totalAmount)` router path (`setupViaRouter` /
-// `tryReuseAllCached` / `grantFreshAgents`, unchanged — `dispatchLegacy` is a byte-for-byte rename)
-// — restored here (review round 2) after an earlier pass on this file dropped its coverage.
-// CORRECTION (Task 6 chunk C1 fix round 1): this path is NOT reached in production anymore.
-// `dispatch()` (`orchestrator.js:361-364`) picks `dispatchLegacy` only when its second argument is
-// NOT an object, and the sole production call site (`app.jsx:3296`) always passes
-// `{permissionDecision}`. Kept here as defensive/regression coverage for a code path that still
-// exists and is reachable by any caller that passes a bare number, not because anything in
-// production still calls it that way. orchestrator.baseleg.test.js exercises adjacent scenarios
-// but not these directly; orchestrator.test.js covers the separate `setupLegacy` (non-router) path.
+// Strategy Task 7 (Pocket Crew redesign, Wave 1). Covers the live permission-locked dispatch
+// shape, `dispatch(strategyPlan, { permissionDecision })`: fresh mode never opportunistically takes
+// cache entries, reuse mode never touches the wallet/grant, both modes reject a stale plan/AgentInit
+// pairing before any movement, reuse revalidates through a freshly captured preflight immediately
+// before the first pull, a confirmed fresh grant emits grant-confirmed before worker movement,
+// every fresh-grant failure mode throws PermissionPhaseError(phase:'fresh-grant'), and the
+// queue/dispatch events carry real order. The legacy numeric `dispatch(strategy, totalAmount)`
+// overload is removed; orchestrator.unavailable.test.js pins its fail-closed rejection.
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { dispatchWithClock } from './dispatchWithClock.js'
 
@@ -27,7 +18,6 @@ vi.mock('../../base/deploymentFacts.js', async () => {
 
 const submitGrantMock = vi.fn()
 const runAgentPullMock = vi.fn()
-const readAllowanceMock = vi.fn()
 const readConfirmedLedgerMock = vi.fn()
 // Task 5 chunk B: buildAgentPullV3 is dynamically imported from this same module (see
 // orchestrator.js's runAgentPullV3) — it must be reachable through THIS mock factory too, never a
@@ -36,7 +26,6 @@ const buildAgentPullV3Mock = vi.fn()
 vi.mock('../../stellar/grant.js', () => ({
   submitGrant: (...a) => submitGrantMock(...a),
   runAgentPull: (...a) => runAgentPullMock(...a),
-  readAllowance: (...a) => readAllowanceMock(...a),
   readConfirmedLedger: (...a) => readConfirmedLedgerMock(...a),
   buildAgentPullV3: (...a) => buildAgentPullV3Mock(...a),
   AGENT_KIND_DEPOSIT: 0,
@@ -52,21 +41,9 @@ vi.mock('../../stellar/relay.js', () => ({
   submitViaRelay: (...a) => submitViaRelayMock(...a),
 }))
 
-// Legacy per-agent setup helpers must never be called on the permission-locked path.
-const deployAgentForSessionMock = vi.fn()
-const fundAgentMock = vi.fn()
-const registryAuthorizeAgentMock = vi.fn()
-vi.mock('../../stellar/agentSetup.js', () => ({
-  deployAgentForSession: (...a) => deployAgentForSessionMock(...a),
-  fundAgent: (...a) => fundAgentMock(...a),
-  registryAuthorizeAgent: (...a) => registryAuthorizeAgentMock(...a),
-}))
-
-const takeReusableAgentMock = vi.fn(async () => null)
 const saveCachedAgentMock = vi.fn()
 const loadCachedAgentsMock = vi.fn(() => [])
 vi.mock('../../stellar/agentCache.js', () => ({
-  takeReusableAgent: (...a) => takeReusableAgentMock(...a),
   saveCachedAgent: (...a) => saveCachedAgentMock(...a),
   loadCachedAgents: (...a) => loadCachedAgentsMock(...a),
 }))
@@ -98,16 +75,6 @@ vi.mock('../../stellar/config.js', async (importOriginal) => ({
   // (defaults to null), so this addition changes nothing for them.
   NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
 }))
-// My Money Task 1: USE_FUNDING_ROUTER stays true for this whole file, so dispatchLegacy's
-// production-cutoff gate (isLegacyDirectSetupAllowed) should never even be consulted here — the
-// router branch handles everything. Mocked (not left real) so the "never consulted" assertion
-// below is airtight regardless of the gate's own default.
-const isLegacyDirectSetupAllowedMock = vi.fn(() => false)
-vi.mock('../../stellar/agentCreatorManifest.js', () => ({
-  isLegacyDirectSetupAllowed: (...a) => isLegacyDirectSetupAllowedMock(...a),
-}))
-vi.mock('../../strategy/strategist.js', () => ({ generateAgentSkills: vi.fn(async () => ({})) }))
-vi.mock('../../skills/skills.js', () => ({ saveSkill: vi.fn() }))
 vi.mock('../mergeFlowHelpers.js', () => ({ readStoredBaseMandate: vi.fn() }))
 
 const preflightPermissionMock = vi.fn()
@@ -325,18 +292,11 @@ function reuseDecisionV3For(
 beforeEach(() => {
   workerInstances.length = 0
   executeCalls.length = 0
-  isLegacyDirectSetupAllowedMock.mockClear()
   submitGrantMock.mockReset()
   runAgentPullMock.mockReset()
   runAgentPullMock.mockResolvedValue({ hash: 'HP', status: 'SUCCESS' })
-  readAllowanceMock.mockReset()
   readConfirmedLedgerMock.mockReset()
   readConfirmedLedgerMock.mockResolvedValue({ confirmedLedger: 123, confirmedAt: 555 })
-  deployAgentForSessionMock.mockClear()
-  fundAgentMock.mockClear()
-  registryAuthorizeAgentMock.mockClear()
-  takeReusableAgentMock.mockReset()
-  takeReusableAgentMock.mockResolvedValue(null)
   saveCachedAgentMock.mockClear()
   loadCachedAgentsMock.mockReset()
   loadCachedAgentsMock.mockReturnValue([])
@@ -383,7 +343,6 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     freshGrantHappyPath()
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's1', onEvent: () => {} })
     await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
-    expect(takeReusableAgentMock).not.toHaveBeenCalled()
     expect(loadCachedAgentsMock).not.toHaveBeenCalled()
     expect(preflightPermissionMock).not.toHaveBeenCalled()
     expect(submitGrantMock).toHaveBeenCalledTimes(1)
@@ -1105,8 +1064,8 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
   })
 
   // Requirement 4 from the brief: every existing V2 dispatch shape must never touch a V3-only
-  // dependency. Runs the three representative shapes (permission-locked fresh, permission-locked
-  // reuse, legacy router) end to end and asserts the V3-only mocks stayed untouched throughout.
+  // dependency. Runs both live permission-locked shapes (fresh, reuse) end to end and asserts the
+  // V3-only mocks stayed untouched throughout.
   it('never calls any V3-specific dependency (buildAgentPullV3/getRelayerAddress via the V3 path) for any V2 dispatch shape', async () => {
     freshGrantHappyPath()
     const orchFresh = new OrchestratorAgent({
@@ -1127,260 +1086,8 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
     })
     await dispatchWithClock(orchReuse, PLAN, { permissionDecision: reuseDecision })
 
-    readTokenBalanceMock.mockImplementation(async (addr) => (addr === 'GUSER' ? null : 0n))
-    submitGrantMock.mockImplementation(async ({ agentInits }) => ({
-      hash: 'HG',
-      status: 'SUCCESS',
-      agentAddresses: agentInits.map((_, i) => `CFRESH${i + 1}`),
-      expiryLedger: 9999,
-    }))
-    readAllowanceMock.mockResolvedValue({ amount: 0n, liveUntilLedger: null })
-    const orchLegacy = new OrchestratorAgent({
-      user: 'GUSER',
-      sessionId: 'v2guard-legacy',
-      onEvent: () => {},
-    })
-    await dispatchWithClock(orchLegacy, { vaults: [{ address: 'CV1', allocation: 1 }] }, 50)
-
     expect(buildAgentPullV3Mock).not.toHaveBeenCalled()
     expect(getRelayerAddressMock).not.toHaveBeenCalled()
     expect(submitViaRelayMock).not.toHaveBeenCalled()
-  })
-})
-
-// Restored (review round 2, Important 3): the LEGACY `dispatch(strategy, totalAmount)` router
-// path — `setupViaRouter` / `tryReuseAllCached` / `grantFreshAgents`, entirely UNCHANGED by Task 7
-// (`dispatchLegacy` is a byte-for-byte rename) — is STILL PRODUCTION (USE_FUNDING_ROUTER gates it
-// on, same as the new path's tests above) and had its coverage dropped when this file was
-// repurposed for the new dispatchPermissioned path. The shared `beforeEach` above already resets
-// every mock this block needs; only `readTokenBalanceMock`'s default (0n for every address,
-// suited to the new path's "agent needs funding" tests) needs overriding back to the
-// GUSER-precheck-skipped / agents-drained shape these legacy tests expect.
-describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter, still production)', () => {
-  const legacyStrategy = {
-    vaults: [
-      { address: 'CV1', allocation: 0.4 },
-      { address: 'CV2', allocation: 0.4 },
-      { address: 'CV3', allocation: 0.2 },
-    ],
-  }
-  const LEGACY_TOTAL_UNITS = 100_0000000n
-
-  beforeEach(() => {
-    readTokenBalanceMock.mockReset()
-    readTokenBalanceMock.mockImplementation(async (addr) => (addr === 'GUSER' ? null : 0n))
-    submitGrantMock.mockImplementation(async ({ agentInits }) => ({
-      hash: 'HG',
-      status: 'SUCCESS',
-      agentAddresses: agentInits.map((_, i) => `CFRESH${i + 1}`),
-      expiryLedger: 9999,
-    }))
-    readAllowanceMock.mockResolvedValue({ amount: 0n, liveUntilLedger: null }) // 0 -> forces a grant
-  })
-
-  describe('first run (a single signature)', () => {
-    it('keeps a reviewed legacy permission window absolute through grant signing', async () => {
-      const reviewedWindow = { checkedAt: 2_000_000_000, durationSeconds: 900 }
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-reviewed-window',
-        onEvent: () => {},
-        // The reviewed window must win over this legacy default, even if setup/signing is delayed.
-        grantDurationSeconds: 3600,
-      })
-
-      await dispatchWithClock(orch, legacyStrategy, 100, reviewedWindow)
-
-      const grantArgs = submitGrantMock.mock.calls[0][0]
-      expect(grantArgs.durationSeconds).toBe(reviewedWindow.durationSeconds)
-      expect(grantArgs.reviewedExpiryUnix).toBe(2_000_000_900)
-      expect(grantArgs.agentInits.every((init) => init.expiry === 2_000_000_900)).toBe(true)
-    })
-
-    it('issues exactly a single grant signature for N=3 agents, then a relayed pull per worker', async () => {
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s1',
-        onEvent: () => {},
-      })
-      const res = await dispatchWithClock(orch, legacyStrategy, 100)
-
-      expect(submitGrantMock).toHaveBeenCalledTimes(1)
-      const grantArgs = submitGrantMock.mock.calls[0][0]
-      expect(grantArgs.agentInits).toHaveLength(3)
-      expect(grantArgs.budgets).toEqual([{ budget: LEGACY_TOTAL_UNITS, token: 'CTOKEN' }])
-      expect(grantArgs.agentInits).toEqual([
-        expect.objectContaining({
-          cap: 40_0000000n,
-          token: 'CTOKEN',
-          target: 'CACTIVEVAULT',
-          kind: 0,
-        }),
-        expect.objectContaining({ cap: 40_0000000n, kind: 0, target: 'CACTIVEVAULT' }),
-        expect.objectContaining({ cap: 20_0000000n, kind: 0, target: 'CACTIVEVAULT' }),
-      ])
-
-      expect(runAgentPullMock).toHaveBeenCalledTimes(3)
-      expect(deployAgentForSessionMock).not.toHaveBeenCalled()
-      expect(fundAgentMock).not.toHaveBeenCalled()
-      expect(workerInstances.map((w) => w.agentAddress)).toEqual(['CFRESH1', 'CFRESH2', 'CFRESH3'])
-      expect(res.completed).toBe(3)
-    })
-
-    it('pulls funds to every agent BEFORE any worker deposit runs', async () => {
-      const callOrder = []
-      runAgentPullMock.mockImplementation(async ({ agentAddress }) => {
-        callOrder.push(`pull:${agentAddress}`)
-        return { hash: 'HP', status: 'SUCCESS' }
-      })
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s2',
-        onEvent: () => {},
-      })
-      const res = await dispatchWithClock(orch, legacyStrategy, 100)
-      // setupViaRouter (unchanged) pulls funds for every agent BEFORE dispatch's own serial loop
-      // ever calls a worker's execute() — proven by both completing successfully with exactly one
-      // pull per agent, never a deposit attempted against an unfunded agent.
-      expect(callOrder).toEqual(['pull:CFRESH1', 'pull:CFRESH2', 'pull:CFRESH3'])
-      expect(res.completed).toBe(3)
-    })
-
-    it('caches every freshly granted agent (address + session secret) for reuse', async () => {
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s3',
-        onEvent: () => {},
-      })
-      await dispatchWithClock(orch, legacyStrategy, 100)
-      expect(saveCachedAgentMock).toHaveBeenCalledTimes(3)
-      expect(saveCachedAgentMock.mock.calls[0][0]).toMatchObject({
-        owner: 'GUSER',
-        vault: 'CACTIVEVAULT',
-        entry: expect.objectContaining({ agentAddress: 'CFRESH1', cap: '400000000' }),
-      })
-    })
-
-    it('honors a user-chosen budget larger than the run total (signature-free repeat headroom)', async () => {
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s4',
-        onEvent: () => {},
-        grantBudgetUnits: 500_0000000n, // 5x total
-      })
-      await dispatchWithClock(orch, legacyStrategy, 100)
-      expect(submitGrantMock.mock.calls[0][0].budgets).toEqual([
-        { budget: 500_0000000n, token: 'CTOKEN' },
-      ])
-    })
-  })
-
-  describe('repeat run (zero further signatures)', () => {
-    it('skips the grant entirely when allowance covers the run AND every worker reuses a cached agent', async () => {
-      readAllowanceMock.mockResolvedValue({ amount: 500_0000000n, liveUntilLedger: null })
-      let n = 0
-      takeReusableAgentMock.mockImplementation(async () => {
-        n += 1
-        return { agentAddress: `CCACHED${n}`, secret: `SCACHED${n}` }
-      })
-      const events = []
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s5',
-        onEvent: (e, d) => events.push({ e, d }),
-      })
-      const res = await dispatchWithClock(orch, legacyStrategy, 100)
-
-      expect(submitGrantMock).not.toHaveBeenCalled()
-      expect(runAgentPullMock).toHaveBeenCalledTimes(3)
-      expect(workerInstances.map((w) => w.agentAddress)).toEqual([
-        'CCACHED1',
-        'CCACHED2',
-        'CCACHED3',
-      ])
-      const deployed = events.filter((x) => x.e === 'AgentDeployed')
-      expect(deployed.every((x) => x.d.reused === true)).toBe(true)
-      expect(res.completed).toBe(3)
-    })
-
-    it('falls back to the grant signature when allowance is insufficient even if agents are cached', async () => {
-      readAllowanceMock.mockResolvedValue({ amount: 1n, liveUntilLedger: null }) // below run total
-      takeReusableAgentMock.mockResolvedValue({ agentAddress: 'CCACHED', secret: 'S' })
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s6',
-        onEvent: () => {},
-      })
-      await dispatchWithClock(orch, legacyStrategy, 100)
-      expect(submitGrantMock).toHaveBeenCalledTimes(1) // grant signature required
-    })
-
-    it('falls back to the grant signature when even one worker has no reusable cached agent', async () => {
-      readAllowanceMock.mockResolvedValue({ amount: 500_0000000n, liveUntilLedger: null })
-      // Two workers reuse, the third cannot -> all-or-nothing: a grant is required (grant is the
-      // only way to create the missing agent).
-      takeReusableAgentMock
-        .mockResolvedValueOnce({ agentAddress: 'CCACHED1', secret: 'S1' })
-        .mockResolvedValueOnce({ agentAddress: 'CCACHED2', secret: 'S2' })
-        .mockResolvedValue(null)
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s7',
-        onEvent: () => {},
-      })
-      await dispatchWithClock(orch, legacyStrategy, 100)
-      expect(submitGrantMock).toHaveBeenCalledTimes(1)
-      // Fresh grant deploys all three (the two cached picks are not committed on a partial reuse).
-      expect(workerInstances.map((w) => w.agentAddress)).toEqual(['CFRESH1', 'CFRESH2', 'CFRESH3'])
-    })
-  })
-
-  describe('failure isolation', () => {
-    it('aborts the whole run when the single grant fails (no agents get deployed)', async () => {
-      submitGrantMock.mockRejectedValue(new Error('grant signature timed out after 120s'))
-      const events = []
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s8',
-        onEvent: (e, d) => events.push({ e, d }),
-      })
-      await expect(orch.dispatch(legacyStrategy, 100)).rejects.toThrow(
-        /Agent setup failed for all 3 agents/
-      )
-      expect(runAgentPullMock).not.toHaveBeenCalled()
-      const err = events.find((x) => x.e === 'orchestrator-step' && x.d.status === 'error')
-      expect(err.d.step).toBe('authorizing-scope')
-    })
-
-    it("one worker's pull failure isolates that worker; the rest of the run continues", async () => {
-      runAgentPullMock.mockImplementation(async ({ agentAddress }) => {
-        if (agentAddress === 'CFRESH2') throw new Error('router pull reported FAILED')
-        return { hash: 'HP', status: 'SUCCESS' }
-      })
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 'legacy-s9',
-        onEvent: () => {},
-      })
-      const res = await dispatchWithClock(orch, legacyStrategy, 100)
-      expect(res.completed).toBe(2)
-      expect(res.failed).toBe(1)
-      const failed = res.results.find((r) => !r.success)
-      expect(failed.error).toMatch(/Setup failed: .*router pull reported FAILED/)
-    })
-  })
-
-  // My Money Task 1: the production cutoff gate must never even be consulted while the router
-  // (USE_FUNDING_ROUTER, fixed true for this whole file) is available — it exists only to guard
-  // the OTHER branch (the router unset/unhealthy). This is the router-healthy counterpart to the
-  // "production-mode router outage" cutoff behavior covered in orchestrator.test.js.
-  it('never consults the legacy cutoff gate while the funding router is available', async () => {
-    const orch = new OrchestratorAgent({
-      user: 'GUSER',
-      sessionId: 'legacy-s10',
-      onEvent: () => {},
-    })
-    await dispatchWithClock(orch, legacyStrategy, 100)
-    expect(isLegacyDirectSetupAllowedMock).not.toHaveBeenCalled()
   })
 })

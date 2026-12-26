@@ -17,6 +17,7 @@ import { hash, StrKey } from '@stellar/stellar-sdk' // hash: sync sha256 (attest
 // StrKey: encodes a raw ed25519 signer into the G... strkey `signerPub` convention (inspectAgentsV4)
 import { readContract } from './client.js'
 import { NETWORK_PASSPHRASE, SOROBAN_FUNDING_ROUTER_ADDRESS } from './config.js'
+import { createStorageFallback } from '../store/storageFallback.js'
 
 // Native hex-encode (no `Buffer` global — this file is not on the browser-polyfill allowlist in
 // eslint.config.js, and hash()/Uint8Array already give us everything we need without it).
@@ -28,43 +29,9 @@ const CACHE_KEY = 'vf.agentCache.v1'
 // Don't reuse an agent that would expire mid-run: deposits ride a relay + confirmation polls.
 export const EXPIRY_MARGIN_SECONDS = 120
 
-// node test env / SSR has no localStorage — fall back to an in-memory store so callers never
-// have to feature-detect. Tests may also inject their own storage.
-let _memStore = null
-function resolveStorage(injected) {
-  if (injected) return injected
-  try {
-    if (globalThis.localStorage) return globalThis.localStorage
-  } catch {
-    /* SecurityError in some embeds — fall through */
-  }
-  if (!_memStore) {
-    const m = new Map()
-    _memStore = {
-      getItem: (k) => (m.has(k) ? m.get(k) : null),
-      setItem: (k, v) => m.set(k, v),
-      removeItem: (k) => m.delete(k),
-    }
-  }
-  return _memStore
-}
-
-function readAll(storage) {
-  try {
-    return JSON.parse(resolveStorage(storage).getItem(CACHE_KEY) || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
-function writeAll(all, storage) {
-  try {
-    resolveStorage(storage).setItem(CACHE_KEY, JSON.stringify(all))
-    return true
-  } catch {
-    return false
-  }
-}
+const storageFallback = createStorageFallback()
+const readAll = (storage) => storageFallback.readJson(CACHE_KEY, storage)
+const writeAll = (all, storage) => storageFallback.writeJson(CACHE_KEY, all, storage)
 
 /** Cache bucket key: one agent list per (network, owner, vault). */
 export function cacheKeyFor({ owner, vault, network = NETWORK_PASSPHRASE }) {
@@ -119,21 +86,6 @@ export function scopeHeadroom(scope, nowSec) {
   const spent = rolled ? 0n : BigInt(scope.spent_in_period ?? 0)
   const headroom = cap - spent
   return headroom > 0n ? headroom : 0n
-}
-
-/**
- * Can this on-chain scope carry a deposit of `amount` for (owner, vault) right now?
- * Mirrors agent_account::enforce(): revoked, expiry, cap-per-rolling-period — plus an expiry
- * margin so the agent survives the whole run.
- */
-export function isScopeReusable({ scope, owner, vault, amount, nowSec }) {
-  if (!scope) return false
-  if (scope.revoked) return false
-  if (String(scope.owner) !== String(owner)) return false
-  // agent_account v3 renamed AgentScope.vault -> target; both generations are live on testnet.
-  if (String(scope.target ?? scope.vault) !== String(vault)) return false
-  if (Number(scope.expiry ?? 0) <= nowSec + EXPIRY_MARGIN_SECONDS) return false
-  return scopeHeadroom(scope, nowSec) >= BigInt(amount)
 }
 
 /** On-chain session-key signer read via the agent's own getter; null on any RPC/decode failure.
@@ -519,69 +471,4 @@ export async function inspectAgentsV4({
     if (row) rows.push(row)
   }
   return rows
-}
-
-/**
- * Find one reusable cached agent for this run: local expiry pre-filter first (free), then the
- * authoritative on-chain scope_of() check, then the agent->vault SEP-41 allowance check. Invalid
- * scope entries (expired / revoked / drained / wrong owner-vault) are PRUNED from the cache;
- * entries whose scope read failed, or whose allowance read failed / is below `amount`, are kept
- * but not reused (never trust a blind cache hit) and the search continues to the next candidate.
- * The taken entry STAYS cached — its own on-chain scope self-invalidates once this run spends the
- * cap; `exclude` prevents two workers of the SAME run from adopting one agent before any deposit
- * has spent anything.
- * @returns {Promise<CachedAgent|null>}
- */
-export async function takeReusableAgent({
-  owner,
-  vault,
-  amount,
-  network,
-  nowSec = Math.floor(Date.now() / 1000),
-  exclude,
-  server,
-  readScope = readAgentScope,
-  readAllowance = readAgentAllowance,
-  storage,
-}) {
-  const entries = loadCachedAgents({ owner, vault, network, storage })
-  if (entries.length === 0) return null
-  const keep = []
-  let taken = null
-  for (const entry of entries) {
-    if (taken || exclude?.has?.(entry.agentAddress)) {
-      keep.push(entry)
-      continue
-    }
-    // Local pre-filter: a locally-known-expired agent needs no RPC round-trip — drop it.
-    if (Number(entry.expiry ?? 0) <= nowSec + EXPIRY_MARGIN_SECONDS) continue
-    const scope = await readScope(entry.agentAddress, { server })
-    if (scope === null) {
-      keep.push(entry) // transient read failure — retry next run, never reuse blindly
-      continue
-    }
-    if (isScopeReusable({ scope, owner, vault, amount, nowSec })) {
-      const token = scope.token
-      const spender = scope.target ?? scope.vault ?? vault
-      let allowance = null
-      try {
-        allowance = normalizeAllowance(
-          await readAllowance(entry.agentAddress, { token, spender, server })
-        )
-      } catch {
-        allowance = null
-      }
-      if (allowance === null || allowance < BigInt(amount)) {
-        keep.push(entry) // allowance read failed or too small — keep, try the next candidate
-        continue
-      }
-      taken = entry
-      keep.push(entry)
-    }
-    // else: authoritatively invalid on-chain — prune (do not keep)
-  }
-  const all = readAll(storage)
-  all[cacheKeyFor({ owner, vault, network })] = keep
-  writeAll(all, storage)
-  return taken
 }

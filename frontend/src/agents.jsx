@@ -13,13 +13,7 @@
 // components/console/CouncilZone.jsx), `buildAutofarmGraphData`/`rebalancePulseKey` (the `/agent`
 // OpsConsole force-graph), and `buildStrategy`/`makeInitialExecState` (the execution-state
 // contract the orchestrator/keeper machinery depends on).
-import React, {
-  lazy,
-  Suspense,
-  useEffect as useEAg,
-  useRef as useRAg,
-  useState as useSAg,
-} from 'react'
+import { lazy, Suspense, useEffect as useEAg, useRef as useRAg, useState as useSAg } from 'react'
 import { Icon } from './components.jsx'
 import { shortAddr } from './screens.jsx'
 import { RouteArrowMark } from './components/pocket/NetworkIdentity.jsx'
@@ -1170,7 +1164,6 @@ const LoopStatusPanel = ({
   const lastTs = rows && rows.length ? rows[0].ts : null
   const activeIdx = LOOP_PHASES.indexOf(phase)
   const latestVerdict = rows && rows.length ? rows[0].verdict : null
-  const latestReason = rows && rows.length ? rows[0].reason : ''
 
   return (
     <div className={`loop-status embedded ${running ? 'is-running' : 'is-stopped'}`}>

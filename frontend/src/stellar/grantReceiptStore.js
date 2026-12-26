@@ -10,45 +10,15 @@
 import { hash } from '@stellar/stellar-sdk'
 import { canonicalizeStrategy } from '../strategy/canonicalStrategy.js'
 import { NETWORK_PASSPHRASE } from './config.js'
+import { createStorageFallback } from '../store/storageFallback.js'
 
 const STORE_KEY = 'vf.grantReceiptStore.v1'
 // Fixed label, not the raw network passphrase — matches AllowanceExpiryProofV1.network (allowanceProof.js).
 const NETWORK_ID = 'stellar-testnet'
 
-let _memStore = null
-function resolveStorage(injected) {
-  if (injected) return injected
-  try {
-    if (globalThis.localStorage) return globalThis.localStorage
-  } catch {
-    /* SecurityError in some embeds — fall through */
-  }
-  if (!_memStore) {
-    const m = new Map()
-    _memStore = {
-      getItem: (k) => (m.has(k) ? m.get(k) : null),
-      setItem: (k, v) => m.set(k, v),
-      removeItem: (k) => m.delete(k),
-    }
-  }
-  return _memStore
-}
-
-function readAll(storage) {
-  try {
-    return JSON.parse(resolveStorage(storage).getItem(STORE_KEY) || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
-function writeAll(all, storage) {
-  try {
-    resolveStorage(storage).setItem(STORE_KEY, JSON.stringify(all))
-  } catch {
-    /* quota/serialization failure — best-effort, never fatal */
-  }
-}
+const storageFallback = createStorageFallback()
+const readAll = (storage) => storageFallback.readJson(STORE_KEY, storage)
+const writeAll = (all, storage) => storageFallback.writeJson(STORE_KEY, all, storage)
 
 function bucketKey({ owner, router, network = NETWORK_PASSPHRASE }) {
   return `${network}|${owner}|${router}`
@@ -156,21 +126,8 @@ function fingerprintGrantReceiptV3(receipt) {
   return fingerprintGrantReceipt({ lane: 'v3', receipt })
 }
 
-function readAllV3(storage) {
-  try {
-    return JSON.parse(resolveStorage(storage).getItem(STORE_KEY_V3) || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
-function writeAllV3(all, storage) {
-  try {
-    resolveStorage(storage).setItem(STORE_KEY_V3, JSON.stringify(all))
-  } catch {
-    /* quota/serialization failure — best-effort, never fatal */
-  }
-}
+const readAllV3 = (storage) => storageFallback.readJson(STORE_KEY_V3, storage)
+const writeAllV3 = (all, storage) => storageFallback.writeJson(STORE_KEY_V3, all, storage)
 
 /**
  * Assemble a GrantReceiptV3 from confirmed submission data — the V3 lane's shape contract,

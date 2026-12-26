@@ -19,6 +19,7 @@
 // scratchpad probe-approve-topics.mjs / pocket-crew-str-task-5-report.md "Live probe evidence".
 import { fromScVal, symbolScVal, addrScVal } from './scval.js'
 import { NETWORK_PASSPHRASE } from './config.js'
+import { createStorageFallback } from '../store/storageFallback.js'
 
 const CACHE_KEY = 'vf.allowanceEventCache.v1'
 const APPROVE_TOPIC = 'approve'
@@ -27,41 +28,9 @@ const APPROVE_TOPIC = 'approve'
 // scan (gapFree=false), never a silent truncation passed off as complete.
 const MAX_PAGES = 250
 
-// node test env / SSR has no localStorage — same in-memory fallback pattern as agentCache.js.
-let _memStore = null
-function resolveStorage(injected) {
-  if (injected) return injected
-  try {
-    if (globalThis.localStorage) return globalThis.localStorage
-  } catch {
-    /* SecurityError in some embeds — fall through */
-  }
-  if (!_memStore) {
-    const m = new Map()
-    _memStore = {
-      getItem: (k) => (m.has(k) ? m.get(k) : null),
-      setItem: (k, v) => m.set(k, v),
-      removeItem: (k) => m.delete(k),
-    }
-  }
-  return _memStore
-}
-
-function readAll(storage) {
-  try {
-    return JSON.parse(resolveStorage(storage).getItem(CACHE_KEY) || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
-function writeAll(all, storage) {
-  try {
-    resolveStorage(storage).setItem(CACHE_KEY, JSON.stringify(all))
-  } catch {
-    /* quota/serialization failure — cache is best-effort, never fatal */
-  }
-}
+const storageFallback = createStorageFallback()
+const readAll = (storage) => storageFallback.readJson(CACHE_KEY, storage)
+const writeAll = (all, storage) => storageFallback.writeJson(CACHE_KEY, all, storage)
 
 /** Cache bucket key: one approval-event range per (network, owner, router, token). */
 export function cacheKeyFor({ owner, router, token, network = NETWORK_PASSPHRASE }) {

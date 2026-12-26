@@ -2,7 +2,7 @@
 // Pixi-rendered swarm graph — drop-in replacement for the old force-graph AgentGraph.
 // Same props contract; pixi.js is lazy-imported so the main bundle stays lean, and a
 // static DOM fallback renders when WebGL/WebGPU is unavailable (jsdom included).
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { buildGraphData } from './topology.js'
 import { layoutGraph } from './layout.js'
 import { nodeColor, paletteFor } from './palette.js'

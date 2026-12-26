@@ -1,7 +1,7 @@
 // AgentActionPreview.jsx
 // Action preview modal shown before harvest / emergency-withdraw executes.
 // Document-grade receipt layout, same tokens as grant / withdraw modals.
-import React, { useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 
 export default function AgentActionPreview({ preview, onConfirm, onCancel }) {
   const confirmRef = useRef(null)

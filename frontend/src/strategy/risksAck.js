@@ -14,26 +14,11 @@
 // persist (the gate reappears next time, the grant itself is never blocked by a cache write).
 import { loadGrantReceipt } from '../stellar/grantReceiptStore.js'
 import { SOROBAN_FUNDING_ROUTER_ADDRESS } from '../stellar/config.js'
+import { createStorageFallback } from '../store/storageFallback.js'
 
 const ACK_STORE_KEY = 'vf.risksAck.v1'
 
-let _memFallback = null
-
-function resolveStorage(injected) {
-  if (injected) return injected
-  try {
-    if (globalThis.localStorage) return globalThis.localStorage
-  } catch {
-    // Private-mode/SSR: fall through to memory.
-  }
-  if (!_memFallback) _memFallback = new Map()
-  return {
-    getItem: (k) => (_memFallback.has(k) ? _memFallback.get(k) : null),
-    setItem: (k, v) => {
-      _memFallback.set(k, String(v))
-    },
-  }
-}
+const storageFallback = createStorageFallback()
 
 function ackKey(owner) {
   return `${ACK_STORE_KEY}:${owner}`
@@ -45,7 +30,7 @@ function ackKey(owner) {
 export function loadRisksAck({ owner, storage } = {}) {
   if (!owner) return null
   try {
-    const raw = resolveStorage(storage).getItem(ackKey(owner))
+    const raw = storageFallback.getItem(ackKey(owner), storage)
     if (!raw) return null
     const parsed = JSON.parse(raw)
     if (!parsed || !Number.isFinite(parsed.ackedAt)) return null
@@ -62,8 +47,7 @@ export function loadRisksAck({ owner, storage } = {}) {
 export function saveRisksAck({ owner, storage, nowMs = Date.now() } = {}) {
   if (!owner) return false
   try {
-    resolveStorage(storage).setItem(ackKey(owner), JSON.stringify({ ackedAt: nowMs }))
-    return true
+    return storageFallback.setItem(ackKey(owner), JSON.stringify({ ackedAt: nowMs }), storage)
   } catch {
     return false
   }

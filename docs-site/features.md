@@ -103,7 +103,7 @@ Use the passkey-based VF Wallet (no seed phrase, optional browser extension) wit
 
 The passkey wallet is a Soroban smart account secured by a WebAuthn credential — Face ID, Windows Hello, a hardware key — on the secp256r1 curve. The signature it produces is converted and normalized into the exact form Soroban's verifier expects, and the WebAuthn challenge is built directly from the transaction's own authorization hash, so the passkey signature is the on-chain authorization with no separate re-hashing step to get wrong. A separate Base-side passkey account, used only for the optional cross-chain leg, is authorized by a different WebAuthn credential — a second signing prompt — even when the same physical authenticator is doing the signing. A classic seed-phrase wallet exists in code (key generation, import, encrypted storage) but its onboarding flow into the main app isn't wired up yet. The browser extension runs its actual signing ceremony in a separate tab bound to the extension's own origin, since WebAuthn credentials are bound to the origin that created them, and can act as the signing wallet for other Stellar apps, not just this one.
 
-A card on-ramp session lets a new user buy USDC directly, pre-locked server-side to their own Stellar address so the destination can't be changed inside the widget.
+A server-side card on-ramp session proxy can mint a widget URL pre-locked to the user's own Stellar address so the destination can't be changed inside the widget; the bundled frontend has no on-ramp button wired to it.
 
 ## Risk-aware wallet
 

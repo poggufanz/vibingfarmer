@@ -1,10 +1,5 @@
 import { riskComplianceVerdict, validatorVerdict } from './strategist.js'
-import {
-  buildDebateInput,
-  DEBATE_SYSTEM,
-  summarizeToSentence,
-  hardStopGate,
-} from './councilReview.js'
+import { buildDebateInput, DEBATE_SYSTEM, summarizeToSentence } from './councilReview.js'
 
 const STORAGE_KEY = 'yv_council_snapshot'
 const MAX_HISTORY = 20

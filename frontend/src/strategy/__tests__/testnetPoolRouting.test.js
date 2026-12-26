@@ -334,12 +334,16 @@ describe('UI text honesty for the testnet pool', () => {
     }
   })
 
-  it('replaces internal network/rule wording with user-facing copy', () => {
+  it('keeps internal network wording out of app.jsx and user-facing copy in the live pool safety panel', () => {
     const source = fs.readFileSync(path.resolve(here, '../../app.jsx'), 'utf8')
     expect(source).not.toMatch(/Old network eligibility rules applied\./)
     expect(source).not.toMatch(/Not a testnet pool deposit\./)
-    expect(source).toMatch(/standard eligibility checks/i)
-    expect(source).toMatch(/not a deposit into the Stellar testnet pool/i)
+    const panel = fs.readFileSync(
+      path.resolve(here, '../../components/strategy/PoolSafetyPanel.jsx'),
+      'utf8'
+    )
+    expect(panel).toMatch(/not this testnet pool/i)
+    expect(panel).toMatch(/reference only/i)
   })
 
   it('keeps mainnet reputation explicitly separated in the pool safety data layer', () => {

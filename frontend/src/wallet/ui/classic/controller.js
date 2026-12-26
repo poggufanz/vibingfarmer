@@ -54,7 +54,7 @@ export async function doCreate(label, password) {
 export async function confirmBackup(publicKey) {
   const rec = await getWallet(publicKey)
   if (!rec) throw new Error('wallet not found')
-  const { mnemonicBlob, ...rest } = rec
+  const { mnemonicBlob: _mnemonicBlob, ...rest } = rec
   await saveWallet({ ...rest, needsBackup: false })
   return true
 }
