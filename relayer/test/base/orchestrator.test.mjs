@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { decodeFunctionData } from 'viem';
+import { createPublicClient, custom, decodeFunctionData, encodeAbiParameters } from 'viem';
 import {
   APPROVE_ABI,
   YIELD_ROUTER_ABI,
@@ -301,7 +301,7 @@ describe('dispatchDeposits', () => {
     });
   });
 
-  describe('EntryPoint getLogs topic filtering', () => {
+  describe('EntryPoint getLogs topic filtering (real viem client)', () => {
     const reconcileHandle = {
       entryPoint: '0x0000000071727de22e5e9d8baf0edac6f37da032',
       sender: KERNEL_ADDRESS,
@@ -310,28 +310,56 @@ describe('dispatchDeposits', () => {
     };
     const senderTopic = `0x${'0'.repeat(24)}${KERNEL_ADDRESS.slice(2)}`;
 
-    function matchingEntryPointLog(overrides = {}) {
+    function rpcUserOperationLog({
+      userOpHash = USER_OP_HASH,
+      sender = KERNEL_ADDRESS,
+      nonce = 17n,
+      logIndex = '0x0',
+    } = {}) {
       return {
         address: reconcileHandle.entryPoint,
-        topics: [USER_OPERATION_EVENT_TOPIC0],
-        args: {
-          userOpHash: USER_OP_HASH,
-          sender: KERNEL_ADDRESS,
-          nonce: 17n,
-          success: true,
-        },
+        topics: [
+          USER_OPERATION_EVENT_TOPIC0,
+          userOpHash,
+          `0x${'0'.repeat(24)}${sender.slice(2).toLowerCase()}`,
+          `0x${'0'.repeat(64)}`,
+        ],
+        data: encodeAbiParameters(
+          [
+            { type: 'uint256' },
+            { type: 'bool' },
+            { type: 'uint256' },
+            { type: 'uint256' },
+          ],
+          [nonce, true, 1n, 2n],
+        ),
+        blockNumber: '0x10e2',
+        logIndex,
         transactionHash: TX_HASH,
-        blockNumber: 4322n,
-        ...overrides,
+        transactionIndex: '0x0',
+        blockHash: `0x${'c'.repeat(64)}`,
+        removed: false,
       };
     }
 
-    function clientsFor(logs) {
+    function viemPublicClientReturning(logs) {
+      const requests = [];
+      const publicClient = createPublicClient({
+        chain: { id: 84532 },
+        transport: custom({
+          async request({ method, params }) {
+            requests.push({ method, params });
+            if (method === 'eth_blockNumber') return '0x10ea';
+            if (method === 'eth_getLogs') return typeof logs === 'function' ? logs(params) : logs;
+            throw new Error(`unexpected RPC method ${method}`);
+          },
+        }),
+      });
+      return { publicClient, requests };
+    }
+
+    function bundlerFor(logs) {
       const allocation = task10Allocation();
-      const publicClient = {
-        getBlockNumber: vi.fn().mockResolvedValue(4330n),
-        getLogs: vi.fn().mockResolvedValue(logs),
-      };
       const bundlerClient = {
         getUserOperation: vi.fn().mockResolvedValue({
           entryPoint: reconcileHandle.entryPoint,
@@ -349,11 +377,12 @@ describe('dispatchDeposits', () => {
           logs: [depositedLog(allocation)],
         }),
       };
-      return { allocation, publicClient, bundlerClient };
+      return { allocation, bundlerClient };
     }
 
-    it('queries UserOperationEvent with userOpHash and sender topics when hash is known', async () => {
-      const { allocation, publicClient, bundlerClient } = clientsFor([matchingEntryPointLog()]);
+    it('sends the UserOperationEvent topic, userOpHash, and sender for eth_getLogs', async () => {
+      const { publicClient, requests } = viemPublicClientReturning([rpcUserOperationLog()]);
+      const { allocation, bundlerClient } = bundlerFor();
       const result = await readBaseDepositEvidence({
         publicClient,
         bundlerClient,
@@ -365,16 +394,21 @@ describe('dispatchDeposits', () => {
       });
 
       expect(result).toMatchObject({ status: 'fulfilled', userOpHash: USER_OP_HASH });
-      expect(publicClient.getLogs).toHaveBeenCalledWith({
-        address: reconcileHandle.entryPoint,
-        topics: [USER_OPERATION_EVENT_TOPIC0, USER_OP_HASH, senderTopic],
-        fromBlock: 4321n,
-        toBlock: 4330n,
-      });
+      const getLogsRequests = requests.filter(({ method }) => method === 'eth_getLogs');
+      expect(getLogsRequests).toEqual([{
+        method: 'eth_getLogs',
+        params: [{
+          address: reconcileHandle.entryPoint,
+          topics: [USER_OPERATION_EVENT_TOPIC0, USER_OP_HASH, senderTopic, null],
+          fromBlock: '0x10e1',
+          toBlock: '0x10ea',
+        }],
+      }]);
     });
 
-    it('uses null wildcard for an unknown userOpHash while still filtering by sender', async () => {
-      const { allocation, publicClient, bundlerClient } = clientsFor([matchingEntryPointLog()]);
+    it('leaves the userOpHash topic position empty for eth_getLogs when the hash is unknown', async () => {
+      const { publicClient, requests } = viemPublicClientReturning([rpcUserOperationLog()]);
+      const { allocation, bundlerClient } = bundlerFor();
       const result = await readBaseDepositEvidence({
         publicClient,
         bundlerClient,
@@ -385,26 +419,23 @@ describe('dispatchDeposits', () => {
       });
 
       expect(result).toMatchObject({ status: 'fulfilled', userOpHash: USER_OP_HASH });
-      expect(publicClient.getLogs).toHaveBeenCalledWith({
-        address: reconcileHandle.entryPoint,
-        topics: [USER_OPERATION_EVENT_TOPIC0, null, senderTopic],
-        fromBlock: 4321n,
-        toBlock: 4330n,
-      });
+      const getLogsRequests = requests.filter(({ method }) => method === 'eth_getLogs');
+      expect(getLogsRequests).toEqual([{
+        method: 'eth_getLogs',
+        params: [{
+          address: reconcileHandle.entryPoint,
+          topics: [USER_OPERATION_EVENT_TOPIC0, null, senderTopic, null],
+          fromBlock: '0x10e1',
+          toBlock: '0x10ea',
+        }],
+      }]);
     });
 
-    it('rejects a returned log whose hash or sender does not match the requested operation', async () => {
-      const wrongHash = `0x${'c'.repeat(64)}`;
-      const { allocation, publicClient, bundlerClient } = clientsFor([
-        matchingEntryPointLog({
-          args: {
-            userOpHash: wrongHash,
-            sender: KERNEL_ADDRESS,
-            nonce: 17n,
-            success: true,
-          },
-        }),
+    it('rejects a returned EntryPoint log whose userOpHash does not match the requested operation', async () => {
+      const { publicClient } = viemPublicClientReturning([
+        rpcUserOperationLog({ userOpHash: `0x${'d'.repeat(64)}` }),
       ]);
+      const { allocation, bundlerClient } = bundlerFor();
       const result = await readBaseDepositEvidence({
         publicClient,
         bundlerClient,
@@ -423,10 +454,11 @@ describe('dispatchDeposits', () => {
     });
 
     it('still treats duplicate matching EntryPoint logs as ambiguous', async () => {
-      const { allocation, publicClient, bundlerClient } = clientsFor([
-        matchingEntryPointLog(),
-        matchingEntryPointLog({ logIndex: 8 }),
+      const { publicClient } = viemPublicClientReturning([
+        rpcUserOperationLog(),
+        rpcUserOperationLog({ logIndex: '0x1' }),
       ]);
+      const { allocation, bundlerClient } = bundlerFor();
 
       await expect(readBaseDepositEvidence({
         publicClient,
