@@ -37,7 +37,7 @@ The Playwright job now runs two shards in parallel. Each shard installs the same
 
 ## After numbers
 
-The post-change local frontend run reports 385 files and 6,922 tests after the two deletions. Its wall time is recorded in the PR verification notes. The ten-run baseline had zero flakes.
+The post-change local frontend run reports 385 files and 6,922 tests after the two deletions. Its wall time was 123 seconds (121.88 seconds Vitest duration). The ten-run baseline had zero flakes.
 
 The sharded PR workflow run `51945490851` passed all required jobs. Its end-to-end wall time was 357 seconds. The prior ten completed workflow runs averaged 413.6 seconds with a 415-second median, so this run was 56.6 seconds faster than the prior mean, a 13.7% reduction. The two Playwright shards took 151 and 202 seconds independently, and the slowest remaining required job was frontend-unit-build at 337 seconds.
 
