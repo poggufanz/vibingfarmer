@@ -3,7 +3,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './src/config.mjs';
-import { createRelayerServer } from './src/server.mjs';
+import { createRelayerServer, DEFAULT_SHUTDOWN_TIMEOUT_MS } from './src/server.mjs';
 import { runtimePreflight } from './src/runtimePreflight.mjs';
 import { createSafeLogger } from './src/safeLogger.mjs';
 
@@ -15,9 +15,17 @@ export async function runRelayer({
   preflightFn = runtimePreflight,
   logger = createSafeLogger({ mode: env.NODE_ENV || 'development' }),
   processLike = process,
+  shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
 } = {}) {
   let server = null;
   let serverClosed = false;
+  let signalShutdown = null;
+  const signalHandlers = [];
+  const cleanupSignalHandlers = () => {
+    for (const [signal, handler] of signalHandlers) {
+      try { processLike.removeListener?.(signal, handler); } catch {}
+    }
+  };
   const closeServer = () => {
     if (!server || serverClosed) return;
     serverClosed = true;
@@ -47,10 +55,52 @@ export async function runRelayer({
       await preflightFn({ config, env, logger });
       server = createServerFn(config);
     }
+    const requestShutdown = () => {
+      if (signalShutdown) return signalShutdown;
+      signalShutdown = (async () => {
+        let exitCode = 0;
+        try {
+          if (typeof server?.shutdown === 'function') {
+            await server.shutdown({ timeoutMs: shutdownTimeoutMs });
+          } else {
+            closeServer();
+          }
+        } catch (error) {
+          exitCode = 1;
+          try { logger.error('RELAYER_SHUTDOWN_FAILED', {}); } catch {}
+        } finally {
+          cleanupSignalHandlers();
+        }
+        try {
+          if (typeof processLike.exit === 'function') processLike.exit(exitCode);
+          else processLike.exitCode = exitCode;
+        } catch {}
+        return exitCode;
+      })();
+      return signalShutdown;
+    };
+    // Install signal handlers before listener startup can have launched recovery work. A signal
+    // arriving while startup is still pending still drives the same production shutdown path.
+    if (typeof processLike.on === 'function') {
+      for (const signal of ['SIGTERM', 'SIGINT']) {
+        const handler = () => { void requestShutdown(); };
+        signalHandlers.push([signal, handler]);
+        processLike.on(signal, handler);
+      }
+    }
     const listener = await server.listen(port);
+    if (signalShutdown) {
+      await signalShutdown;
+      return { ok: false, code: 'RELAYER_SHUTDOWN_REQUESTED' };
+    }
     try { logger.info('RELAYER_LISTENING', { port }); } catch {}
-    return { ok: true, config, server, listener };
+    return { ok: true, config, server, listener, shutdown: requestShutdown };
   } catch (error) {
+    cleanupSignalHandlers();
+    if (signalShutdown) {
+      try { await signalShutdown; } catch {}
+      return { ok: false, code: 'RELAYER_SHUTDOWN_REQUESTED' };
+    }
     closeServer();
     const code = error?.code === 'RUNTIME_PREFLIGHT_FAILED'
       ? error.reasonCode || 'RUNTIME_PREFLIGHT_FAILED'

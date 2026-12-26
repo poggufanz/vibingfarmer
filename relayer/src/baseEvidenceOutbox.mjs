@@ -600,59 +600,72 @@ export function startBaseEvidenceOutboxWorker({
   }
   let draining = false;
   let stopped = false;
+  let currentDrain = null;
+
   async function drain() {
     if (draining || stopped) return 0;
     draining = true;
-    let handled = 0;
-    try {
-      while (handled < batchSize) {
-        const leased = outbox.leaseNext({ now: now(), leaseMs });
-        if (!leased) break;
-        try {
-          await reporter.reportBaseEvidence(leased.report);
+    currentDrain = (async () => {
+      let handled = 0;
+      try {
+        while (handled < batchSize) {
+          const leased = outbox.leaseNext({ now: now(), leaseMs });
+          if (!leased) break;
           try {
-            outbox.markDelivered({
-              id: leased.id,
-              leaseToken: leased.leaseToken,
-              now: now(),
-            });
-          } catch {
-            // D1 may already have committed. Preserve the leased immutable report for redelivery.
-          }
-        } catch (error) {
-          try {
-            if (error instanceof AgentIndexEvidenceConflictError) {
-              outbox.markConflict({
+            await reporter.reportBaseEvidence(leased.report);
+            try {
+              outbox.markDelivered({
                 id: leased.id,
                 leaseToken: leased.leaseToken,
                 now: now(),
-                block: () => onConflict?.(leased),
               });
-            } else if (error instanceof AgentIndexReporterRetryableError) {
-              const delay = Math.min(60_000, 1_000 * (2 ** Math.max(0, leased.attempts - 1)));
-              outbox.markRetry({
-                id: leased.id, leaseToken: leased.leaseToken, now: now(),
-                retryAt: now() + delay, reasonCode: 'temporary_failure',
-              });
-            } else {
-              outbox.markDead({
-                id: leased.id, leaseToken: leased.leaseToken, now: now(),
-                reasonCode: 'permanent_failure',
-              });
+            } catch {
+              // D1 may already have committed. Preserve the leased immutable report for redelivery.
             }
-          } catch {
-            // A foreign/stale lease owns the next durable transition.
+          } catch (error) {
+            try {
+              if (error instanceof AgentIndexEvidenceConflictError) {
+                outbox.markConflict({
+                  id: leased.id,
+                  leaseToken: leased.leaseToken,
+                  now: now(),
+                  block: () => onConflict?.(leased),
+                });
+              } else if (error instanceof AgentIndexReporterRetryableError) {
+                const delay = Math.min(60_000, 1_000 * (2 ** Math.max(0, leased.attempts - 1)));
+                outbox.markRetry({
+                  id: leased.id, leaseToken: leased.leaseToken, now: now(),
+                  retryAt: now() + delay, reasonCode: 'temporary_failure',
+                });
+              } else {
+                outbox.markDead({
+                  id: leased.id, leaseToken: leased.leaseToken, now: now(),
+                  reasonCode: 'permanent_failure',
+                });
+              }
+            } catch {
+              // A foreign/stale lease owns the next durable transition.
+            }
           }
+          handled += 1;
         }
-        handled += 1;
+        return handled;
+      } finally {
+        draining = false;
+        currentDrain = null;
       }
-      return handled;
-    } finally {
-      draining = false;
-    }
+    })();
+    return currentDrain;
   }
   const timer = setInterval(() => { void drain().catch(() => {}); }, intervalMs);
   timer.unref?.();
   if (autoStart) void drain().catch(() => {});
-  return Object.freeze({ drain, stop() { stopped = true; clearInterval(timer); } });
+  return Object.freeze({
+    drain,
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      return currentDrain ?? Promise.resolve(0);
+    },
+  });
 }

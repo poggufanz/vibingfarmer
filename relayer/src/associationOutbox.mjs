@@ -327,46 +327,51 @@ export function startAssociationOutboxWorker({
   if (!outbox || !reporter?.reportLifecycle) throw new Error('association outbox worker is not configured');
   let draining = false;
   let stopped = false;
+  let currentDrain = null;
 
   async function drain() {
     if (draining || stopped) return 0;
     draining = true;
-    let handled = 0;
-    try {
-      while (handled < batchSize) {
-        const leased = outbox.leaseNext({ now: now(), leaseMs });
-        if (!leased) break;
-        try {
-          await reporter.reportLifecycle(leased.report);
-        } catch (error) {
-          const attempt = Math.max(1, leased.attempts);
-          const delay = Math.min(60_000, 1_000 * (2 ** (attempt - 1)));
+    currentDrain = (async () => {
+      let handled = 0;
+      try {
+        while (handled < batchSize) {
+          const leased = outbox.leaseNext({ now: now(), leaseMs });
+          if (!leased) break;
           try {
-            outbox.markRetry({
-              id: leased.id,
-              leaseToken: leased.leaseToken,
-              error: 'reporter delivery failed',
-              now: now(),
-              retryAt: now() + delay,
-            });
+            await reporter.reportLifecycle(leased.report);
+          } catch (error) {
+            const attempt = Math.max(1, leased.attempts);
+            const delay = Math.min(60_000, 1_000 * (2 ** (attempt - 1)));
+            try {
+              outbox.markRetry({
+                id: leased.id,
+                leaseToken: leased.leaseToken,
+                error: 'reporter delivery failed',
+                now: now(),
+                retryAt: now() + delay,
+              });
+            } catch {
+              // Lease ownership is uncertain. Leave the durable row for expiry reconciliation.
+            }
+            handled += 1;
+            continue;
+          }
+          try {
+            outbox.markDelivered({ id: leased.id, leaseToken: leased.leaseToken, now: now() });
           } catch {
-            // Lease ownership is uncertain. Leave the durable row for expiry reconciliation.
+            // The reporter may already have committed. Never turn that acknowledgement into a retry;
+            // the immutable row remains leased until bounded expiry reconciliation can inspect it.
           }
           handled += 1;
-          continue;
         }
-        try {
-          outbox.markDelivered({ id: leased.id, leaseToken: leased.leaseToken, now: now() });
-        } catch {
-          // The reporter may already have committed. Never turn that acknowledgement into a retry;
-          // the immutable row remains leased until bounded expiry reconciliation can inspect it.
-        }
-        handled += 1;
+        return handled;
+      } finally {
+        draining = false;
+        currentDrain = null;
       }
-      return handled;
-    } finally {
-      draining = false;
-    }
+    })();
+    return currentDrain;
   }
 
   const timer = setInterval(() => { void drain().catch(() => {}); }, intervalMs);
@@ -377,6 +382,7 @@ export function startAssociationOutboxWorker({
     stop() {
       stopped = true;
       clearInterval(timer);
+      return currentDrain ?? Promise.resolve(0);
     },
   });
 }

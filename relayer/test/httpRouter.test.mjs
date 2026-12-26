@@ -189,6 +189,8 @@ describe('Task 14 Base recovery HTTP boundary', () => {
     farmIntents = null,
     executor = null,
     baseAvailable = true,
+    trackBackgroundWork = null,
+    isShuttingDown = null,
   } = {}) {
     const calls = { reporter: [], works: [] };
     const fakeReporter = reporter ?? {
@@ -226,6 +228,8 @@ describe('Task 14 Base recovery HTTP boundary', () => {
       baseRecoveryExecutor: executor,
       farmIntents: localFarmIntents,
       nowSeconds: () => 2_000_000_000,
+      ...(trackBackgroundWork ? { trackBackgroundWork } : {}),
+      ...(isShuttingDown ? { isShuttingDown } : {}),
     });
     calls.reporter = fakeReporter;
     calls.works = fakeWorks;
@@ -430,6 +434,69 @@ describe('Task 14 Base recovery HTTP boundary', () => {
     await expect(executor.run.mock.results[0].value).resolves.toMatchObject({
       state: 'done',
     });
+  });
+
+  it('registers detached Base recovery work before its microtask and gates queue/start during shutdown', async () => {
+    const workId = '817ea368c0b0ee3fd533b03ca3421421cf8a10e818dce5ba7de9ec8c3908376e';
+    {
+      const order = [];
+      let releaseRun;
+      const running = new Promise((resolve) => { releaseRun = resolve; });
+      const tracked = [];
+      const executor = { run: vi.fn(async () => { order.push('run'); return running; }) };
+      const { router } = harness({
+        executor,
+        trackBackgroundWork: (promise) => { order.push('track'); tracked.push(promise); },
+        isShuttingDown: () => false,
+      });
+      const response = mockRes();
+      await router(requestFor(), response);
+      expect(response.statusCode).toBe(202);
+      expect(order[0]).toBe('track');
+      expect(tracked).toHaveLength(1);
+      await vi.waitFor(() => expect(executor.run).toHaveBeenCalledTimes(1));
+      expect(order).toEqual(['track', 'run']);
+      releaseRun({ workId, state: 'done' });
+      await expect(tracked[0]).resolves.toBeTruthy();
+    }
+    {
+      let shuttingDown = false;
+      const tracked = [];
+      const executor = { run: vi.fn(async () => ({ state: 'done' })) };
+      const { router } = harness({
+        executor,
+        trackBackgroundWork: (promise) => { tracked.push(promise); shuttingDown = true; },
+        isShuttingDown: () => shuttingDown,
+      });
+      const response = mockRes();
+      await router(requestFor(), response);
+      expect(response.statusCode).toBe(202);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(executor.run).not.toHaveBeenCalled();
+      expect(tracked).toHaveLength(1);
+      await expect(tracked[0]).resolves.toBe(null);
+    }
+    {
+      let shuttingDown = true;
+      const tracked = [];
+      const executor = { run: vi.fn(async () => ({ state: 'done' })) };
+      const works = {
+        enqueue: vi.fn((input) => ({ ...input, workId, state: 'pending' })),
+      };
+      const { router } = harness({
+        works,
+        executor,
+        trackBackgroundWork: (promise) => { tracked.push(promise); },
+        isShuttingDown: () => shuttingDown,
+      });
+      const response = mockRes();
+      await router(requestFor(), response);
+      expect(response.statusCode).toBe(202);
+      await Promise.resolve();
+      expect(executor.run).not.toHaveBeenCalled();
+      expect(tracked).toHaveLength(0);
+    }
   });
 
   it('continues bounded startup recovery after one malformed work item fails', async () => {
@@ -974,6 +1041,8 @@ function makeHarness({
   baseCrossChainAvailable = true,
   recoveryConcurrency = 4,
   recoveryLimit = 100,
+  trackBackgroundWork = null,
+  isShuttingDown = null,
 } = {}) {
   const events = [];
   const real =
@@ -1042,6 +1111,8 @@ function makeHarness({
     },
     recoveryConcurrency,
     recoveryLimit,
+    ...(trackBackgroundWork ? { trackBackgroundWork } : {}),
+    ...(isShuttingDown ? { isShuttingDown } : {}),
   });
   return {
     clock,
@@ -1232,6 +1303,48 @@ describe('v3 mandate registration and activation worker', () => {
       releaseActivation();
       await vi.waitFor(() => expect(calls).toBe(3));
       for (const body of bodies) await waitForStatus(harness, body, 'active');
+    } finally {
+      releaseActivation?.();
+      if (harness) await harness.router.stopMandateActivationQueue({ cancelPending: true });
+      vi.useRealTimers();
+    }
+  });
+
+  it('tracks activation retry scans and skips them once shutdown starts', async () => {
+    vi.useFakeTimers();
+    let releaseActivation;
+    const gate = new Promise((resolve) => { releaseActivation = resolve; });
+    let markStarted;
+    const firstStarted = new Promise((resolve) => { markStarted = resolve; });
+    let shuttingDown = false;
+    const tracked = [];
+    const activator = vi.fn(async (_approval, { onSubmitted }) => {
+      markStarted();
+      await onSubmitted(USER_OP_HASH);
+      await gate;
+      return { userOpHash: USER_OP_HASH, txHash: TX_HASH };
+    });
+    let harness;
+    try {
+      harness = makeHarness({
+        activateMandate: activator,
+        recoveryConcurrency: 1,
+        recoveryLimit: 1,
+        trackBackgroundWork: (promise) => { tracked.push(promise); },
+        isShuttingDown: () => shuttingDown,
+      });
+      const bodies = [11, 12, 13].map((index) => registrationBody({
+        mandateId: mandateIdAt(index),
+        capability: capabilityAt(index),
+        expiresAt: VALID_UNTIL_SECONDS - index,
+      }));
+      await Promise.all(bodies.map((body) => postMandate(harness, body)));
+      await firstStarted;
+      shuttingDown = true;
+      await vi.advanceTimersByTimeAsync(25 * 6);
+      expect(tracked).toHaveLength(0);
+      expect(harness.events.filter((event) => event === 'store:listRecoverable')).toHaveLength(0);
+      releaseActivation();
     } finally {
       releaseActivation?.();
       if (harness) await harness.router.stopMandateActivationQueue({ cancelPending: true });
@@ -2192,6 +2305,8 @@ describe('v3 mandate route authorization and execution gates', () => {
     sanitizeErrors = false,
     poolTargets: providedPoolTargets = null,
     baseCrossChainAvailable = true,
+    trackBackgroundWork = null,
+    isShuttingDown = null,
   } = {}) {
     const events = [];
     const requestUrls = [];
@@ -2385,6 +2500,8 @@ describe('v3 mandate route authorization and execution gates', () => {
       forwardFarmDeployment,
       relayForwardMint,
       sanitizeErrors,
+      ...(trackBackgroundWork ? { trackBackgroundWork } : {}),
+      ...(isShuttingDown ? { isShuttingDown } : {}),
     });
     const router = async (req, res) => {
       requestUrls.push(req.url);
@@ -3657,6 +3774,90 @@ describe('v3 mandate route authorization and execution gates', () => {
     expect(retry.json).toEqual(attach.json);
     expect(relayForwardMint).toHaveBeenCalledTimes(1);
     stores.db.close();
+  });
+
+  it('tracks /farm/attach background mint before microtask start and suppresses it during shutdown', async () => {
+    const deploy = {
+      networkId: 'stellar-testnet',
+      sourceDomain: 27,
+      destinationDomain: 6,
+      tokenMessengerMinter: 'CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP',
+      baseTokenMessenger: '0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA',
+      stellarUsdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+      poolTargets: new Map([[POOL_ADDRESS.toLowerCase(), 'aave-v3']]),
+    };
+    const makeOne = async ({ preShutdown = false, shutdownOnTrack = false } = {}) => {
+      const path = join(mkdtempSync(join(tmpdir(), 'vf-bg-attach-')), 'relayer.db');
+      const stores = createSqliteStores(path, { sessionKeyCipher: routeCipher() });
+      let shuttingDown = preShutdown;
+      const order = [];
+      const tracked = [];
+      let releaseRelay;
+      const relayPromise = new Promise((resolve) => { releaseRelay = resolve; });
+      const relayForwardMint = vi.fn(async () => {
+        order.push('relay');
+        await relayPromise;
+        return { status: 'attestation_pending' };
+      });
+      const harness = makeRouteHarness({
+        realStores: stores,
+        jobs: stores.jobs,
+        farmIntents: stores.farmIntents,
+        associationOutbox: stores.associationOutbox,
+        baseEvidenceOutbox: stores.baseEvidenceOutbox,
+        forwardFarmDeployment: deploy,
+        relayForwardMint,
+        trackBackgroundWork: (promise) => {
+          order.push('track');
+          tracked.push(promise);
+          if (shutdownOnTrack) shuttingDown = true;
+        },
+        isShuttingDown: () => shuttingDown,
+      });
+      const body = routeBody();
+      seedActiveMandate(harness, body);
+      const farm = await postProtected(harness, '/farm', {
+        requestId: '01'.repeat(16),
+        mandateId: body.mandateId,
+        stellarOwner: body.stellarOwner,
+        kernelAddress: body.kernelAddress,
+        bridgeAgent: 'CAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQMCJ',
+        runId: 'run-42',
+        grantTxHash: 'aa'.repeat(32),
+        allocations: [routeAllocations()[0]],
+      });
+      expect(farm.res.statusCode).toBe(201);
+      const attach = await postProtected(harness, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: farm.json.jobId,
+        burnTxHash: 'bb'.repeat(32),
+      });
+      expect(attach.res.statusCode).toBe(202);
+      return { stores, harness, relayForwardMint, tracked, order, releaseRelay };
+    };
+
+    const normal = await makeOne();
+    expect(normal.order[0]).toBe('track');
+    expect(normal.tracked).toHaveLength(1);
+    await vi.waitFor(() => expect(normal.relayForwardMint).toHaveBeenCalledTimes(1));
+    expect(normal.order.slice(0, 2)).toEqual(['track', 'relay']);
+    normal.releaseRelay();
+    await expect(normal.tracked[0]).resolves.toBeUndefined();
+    normal.stores.db.close();
+
+    const queuedStop = await makeOne({ shutdownOnTrack: true });
+    expect(queuedStop.tracked).toHaveLength(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(queuedStop.relayForwardMint).not.toHaveBeenCalled();
+    await expect(queuedStop.tracked[0]).resolves.toBeUndefined();
+    queuedStop.stores.db.close();
+
+    const stopped = await makeOne({ preShutdown: true });
+    await Promise.resolve();
+    expect(stopped.relayForwardMint).not.toHaveBeenCalled();
+    expect(stopped.tracked).toHaveLength(0);
+    stopped.stores.db.close();
   });
 
   // Defect caught: startup ignored durable intent_pending v2 work and instead replayed only the
@@ -6618,6 +6819,114 @@ describe('v3 mandate route authorization and execution gates', () => {
       }),
     );
     expect(buildFarm).not.toHaveBeenCalled();
+  });
+
+  it('tracks /unwind/attach background mint before microtask start and suppresses it during shutdown', async () => {
+    const jobId = 'ab'.repeat(16);
+    const proof = Object.freeze({ synthetic: 'verified-proof', userOpHash: USER_OP_HASH, unwindTxHash: TX_HASH });
+    const expectation = Object.freeze({ sourceDomain: 6, direction: 'base-to-stellar' });
+    const makeRouterAndRequest = ({
+      preShutdown = false,
+      shutdownOnTrack = false,
+    } = {}) => {
+      let shuttingDown = preShutdown;
+      const order = [];
+      const tracked = [];
+      let releaseRelay;
+      const relayPromise = new Promise((resolve) => { releaseRelay = resolve; });
+      const relayReverseMint = vi.fn(async () => {
+        order.push('relay');
+        await relayPromise;
+        return { status: 'in-progress' };
+      });
+      const router = createRelayerRouter({
+        buildFarm: vi.fn(),
+        jobs: new Map(),
+        genId: vi.fn(),
+        unwindJobs: {
+          reserve: vi.fn(),
+          getAuthority: vi.fn(() => ({
+            jobId,
+            kernelAddress: KERNEL,
+            recipientHint: OWNER,
+            state: 'awaiting_burn',
+            capabilityHash: CAPABILITY_HASH,
+            capabilityExpiresAt: 1_700_003_600_000,
+            userOpHash: null,
+            unwindTxHash: null,
+          })),
+          status: vi.fn(),
+          claimEvidence: vi.fn(() => ({
+            jobId,
+            kernelAddress: KERNEL,
+            recipientHint: OWNER,
+            leaseToken: 'evidence-lease',
+            leaseExpiresAt: 1_700_000_030_000,
+          })),
+          renewEvidence: vi.fn(),
+          releaseEvidence: vi.fn(),
+          attachAndEnqueue: vi.fn(() => ({
+            duplicate: false,
+            record: { jobId, status: 'relay_pending', unwindTxHash: TX_HASH },
+          })),
+          finishBlocked: vi.fn(),
+          finishUncertain: vi.fn(),
+          reconcileFromCctp: vi.fn(),
+          reconcileExpired: vi.fn(),
+          listForResume: vi.fn(),
+        },
+        readUnwindEvidence: vi.fn(async () => ({ proof, expectation })),
+        relayReverseMint,
+        unwindPublicClient: UNWIND_PUBLIC_CLIENT,
+        unwindBundlerClient: UNWIND_BUNDLER_CLIENT,
+        unwindEvidenceFacts: UNWIND_FACTS,
+        nowMs: () => 1_700_000_000_000,
+        publicRuntime: { baseCrossChainAvailable: true },
+        trackBackgroundWork: (promise) => {
+          order.push('track');
+          tracked.push(promise);
+          if (shutdownOnTrack) shuttingDown = true;
+        },
+        isShuttingDown: () => shuttingDown,
+      });
+      const response = mockRes();
+      const pendingRequest = router(
+        {
+          method: 'POST',
+          url: '/api/vf-cross/unwind/attach',
+          headers: { authorization: `Bearer ${CAPABILITY}` },
+          body: { jobId, userOpHash: USER_OP_HASH, unwindTxHash: TX_HASH },
+        },
+        response,
+      );
+      return { response, pendingRequest, relayReverseMint, tracked, order, releaseRelay };
+    };
+
+    const normal = makeRouterAndRequest();
+    await normal.pendingRequest;
+    expect(normal.response.statusCode).toBe(202);
+    expect(normal.order[0]).toBe('track');
+    expect(normal.tracked).toHaveLength(1);
+    await vi.waitFor(() => expect(normal.relayReverseMint).toHaveBeenCalledTimes(1));
+    expect(normal.order.slice(0, 2)).toEqual(['track', 'relay']);
+    normal.releaseRelay();
+    await expect(normal.tracked[0]).resolves.toBeUndefined();
+
+    const queuedStop = makeRouterAndRequest({ shutdownOnTrack: true });
+    await queuedStop.pendingRequest;
+    expect(queuedStop.response.statusCode).toBe(202);
+    expect(queuedStop.tracked).toHaveLength(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(queuedStop.relayReverseMint).not.toHaveBeenCalled();
+    await expect(queuedStop.tracked[0]).resolves.toBeUndefined();
+
+    const stopped = makeRouterAndRequest({ preShutdown: true });
+    await stopped.pendingRequest;
+    expect(stopped.response.statusCode).toBe(202);
+    await Promise.resolve();
+    expect(stopped.relayReverseMint).not.toHaveBeenCalled();
+    expect(stopped.tracked).toHaveLength(0);
   });
 
   it('attaches through the real SQLite authority from a fresh reservation with nullable hashes', async () => {

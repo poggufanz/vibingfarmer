@@ -164,6 +164,7 @@ function productionListenHarness({
   startBaseEvidenceWorkerFn = null,
   startBaseRecoveryWorkerFn = null,
   sweepStuck = null,
+  holdClose = false,
 }) {
   const config = serverConfig({
     mode: 'production',
@@ -209,9 +210,19 @@ function productionListenHarness({
     closeCallbacks: [],
     order: [],
     routerDeps: null,
+    dbCloses: 0,
+    confirmReleases: 0,
+    serverCloses: 0,
+    forceCloses: 0,
+    holdCloseResolve: null,
   };
   const sqlite = {
     probe: async () => local,
+    db: {
+      close() {
+        state.dbCloses += 1;
+      },
+    },
     jobs: new Map(),
     mandatesV3: {},
     mandateActivations: {},
@@ -262,8 +273,20 @@ function productionListenHarness({
       if (event === 'close') state.closeCallbacks.push(callback);
       return this;
     },
-    close() {
-      for (const callback of state.closeCallbacks) callback();
+    close(callback) {
+      state.serverCloses += 1;
+      for (const closeCallback of state.closeCallbacks) closeCallback();
+      if (holdClose) state.holdCloseResolve = callback;
+      else if (typeof callback === 'function') callback();
+    },
+    closeIdleConnections() {},
+    closeAllConnections() {
+      state.forceCloses += 1;
+    },
+    completeClose() {
+      const callback = state.holdCloseResolve;
+      state.holdCloseResolve = null;
+      if (typeof callback === 'function') callback();
     },
   };
   const relayer = serverModule.createRelayerServer(config, {
@@ -299,6 +322,10 @@ function productionListenHarness({
         state.sweepCalls.push(options);
         if (sweepStuck) return sweepStuck(options);
         return { redriven: [], held: [], blocked: [], uncertain: [] };
+      },
+      releaseConfirmingLeases() {
+        state.confirmReleases += 1;
+        return ['fake-confirm'];
       },
     }),
     startUnwindRecoveryWorkerFn(options) {
@@ -1562,6 +1589,203 @@ describe('runtimeServerConfig', () => {
     }
   });
 
+  it('shutdown aborts sweep, stops workers once, waits for in-flight work before closing SQLite, and is idempotent', async () => {
+    let releaseSweep;
+    const sweepGate = new Promise((resolve) => { releaseSweep = resolve; });
+    const { relayer, state } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      sweepStuck: () => sweepGate,
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    expect(typeof relayer.shutdown).toBe('function');
+    expect(state.sweepCalls).toHaveLength(1);
+    expect(state.sweepCalls[0].signal.aborted).toBe(false);
+
+    const first = relayer.shutdown({ timeoutMs: 250 });
+    const second = relayer.shutdown({ timeoutMs: 250 });
+    expect(second).toBe(first);
+    expect(state.sweepCalls[0].signal.aborted).toBe(true);
+    expect(state.workerStops).toBe(1);
+    expect(state.serverCloses).toBe(1);
+    expect(state.dbCloses).toBe(0);
+
+    releaseSweep({ redriven: [], held: [], blocked: [], uncertain: [] });
+    const result = await first;
+    expect(result).toMatchObject({ timedOut: false });
+    expect(state.dbCloses).toBe(1);
+    expect(state.confirmReleases).toBe(0);
+    expect(state.forceCloses).toBe(0);
+    await expect(relayer.shutdown()).resolves.toBe(result);
+    expect(state.dbCloses).toBe(1);
+    expect(state.workerStops).toBe(1);
+  });
+
+  it('shutdown deadline releases pending confirmation leases before closing SQLite and forces pending server close', async () => {
+    const never = new Promise(() => {});
+    const { relayer, state } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      sweepStuck: () => never,
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    const startedAt = Date.now();
+    const result = await relayer.shutdown({ timeoutMs: 25 });
+    expect(result).toMatchObject({ timedOut: true });
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(state.dbCloses).toBe(1);
+    expect(state.confirmReleases).toBe(1);
+    expect(state.forceCloses).toBe(1);
+  });
+
+  it('shutdown waits for an in-flight periodic worker stop before closing SQLite', async () => {
+    let releaseStop;
+    let workerStopCalls = 0;
+    const stopGate = new Promise((resolve) => { releaseStop = resolve; });
+    const { relayer, state } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      includeRecovery: true,
+      startBaseRecoveryWorkerFn: () => ({
+        stop() {
+          workerStopCalls += 1;
+          return stopGate;
+        },
+      }),
+      sweepStuck: async () => ({ redriven: [], held: [], blocked: [], uncertain: [] }),
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    const shutdown = relayer.shutdown({ timeoutMs: 250 });
+    await vi.waitFor(() => expect(workerStopCalls).toBe(1));
+    await Promise.resolve();
+    expect(state.dbCloses).toBe(0);
+    releaseStop();
+    expect(await shutdown).toMatchObject({ timedOut: false });
+    expect(state.dbCloses).toBe(1);
+    expect(state.forceCloses).toBe(0);
+  });
+
+  it('shutdown waits for a pending HTTP server close until deadline and forces it afterwards', async () => {
+    const { relayer, state, httpServer } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      holdClose: true,
+      sweepStuck: async () => ({ redriven: [], held: [], blocked: [], uncertain: [] }),
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    const waiting = relayer.shutdown({ timeoutMs: 250 });
+    await vi.waitFor(() => expect(state.serverCloses).toBe(1));
+    await Promise.resolve();
+    expect(state.dbCloses).toBe(0);
+    httpServer.completeClose();
+    expect(await waiting).toMatchObject({ timedOut: false });
+    expect(state.dbCloses).toBe(1);
+    expect(state.forceCloses).toBe(0);
+
+    // Second run proves the deadline branch forces a still-pending HTTP close.
+    const { relayer: timedRelayer, state: timedState, httpServer: timedServer } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      holdClose: true,
+      sweepStuck: async () => ({ redriven: [], held: [], blocked: [], uncertain: [] }),
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+    await timedRelayer.listen(8788);
+    const timedResult = await timedRelayer.shutdown({ timeoutMs: 25 });
+    expect(timedResult).toMatchObject({ timedOut: true });
+    expect(timedState.forceCloses).toBe(1);
+    expect(timedState.dbCloses).toBe(1);
+    timedServer.completeClose();
+  });
+
   it('serves /config from the real composed handler', async () => {
     const config = serverConfig({ dbPath: null, mode: 'test' });
     config.publicRuntime = { ...config.publicRuntime, sweepStartupMarker: 'config-ready' };
@@ -2376,6 +2600,106 @@ describe('Task 14 bounded Base recovery startup composition', () => {
     });
     expect(order).toEqual(['task8-fence', 'dual-renew', 'send', 'task8-checkpoint']);
     expect(wallet.writeContract).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds direct submitMintBase when shutdown starts before the submit fence', async () => {
+    const fixture = validMintCctpFixture();
+    const messageDigest = createHash('sha256')
+      .update(Buffer.from(fixture.messageHex.slice(2), 'hex'))
+      .digest('hex');
+    const attestationDigest = createHash('sha256')
+      .update(Buffer.from(fixture.attestationHex.slice(2), 'hex'))
+      .digest('hex');
+    const claimed = {
+      ...fixture,
+      state: 'attested',
+      leaseToken: 'cc'.repeat(32),
+      burnTxHash: '66'.repeat(32),
+      expectationDigest: '77'.repeat(32),
+      messageDigest,
+      attestationDigest,
+    };
+    const send = vi.fn(async () => `0x${'aa'.repeat(32)}`);
+    const markMintSubmitting = vi.fn(() => ({ ...claimed, state: 'mint_submitting' }));
+    const cctpRelays = {
+      get: vi.fn(() => claimed),
+      claim: vi.fn(() => claimed),
+      markMintSubmitting,
+      release: vi.fn(),
+    };
+    const operations = serverModule.createConcreteBaseRecoveryOperations({
+      config: { base: { baseCrossChainAvailable: true, walletClient: { writeContract: send } } },
+      cctpRelays,
+      farmIntents: { getByJob: () => ({ relayExecId: 'exec-1' }) },
+      isShuttingDown: () => true,
+    });
+    const result = await operations.submitMint(recoveryCctpContext());
+    expect(result).toEqual({ state: 'held', reasonCode: 'cctp-mint-shutdown' });
+    expect(markMintSubmitting).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('holds direct submitMintBase when shutdown starts during pre-send authority renewal', async () => {
+    const fixture = validMintCctpFixture();
+    const messageDigest = createHash('sha256')
+      .update(Buffer.from(fixture.messageHex.slice(2), 'hex'))
+      .digest('hex');
+    const attestationDigest = createHash('sha256')
+      .update(Buffer.from(fixture.attestationHex.slice(2), 'hex'))
+      .digest('hex');
+    const immutableBundle = {
+      ...recoveryCctpBundle(),
+      phases: {
+        cctp_burn: {
+          evidence: {
+            burnTxHash: '66'.repeat(32),
+            expectationDigest: '77'.repeat(32),
+          },
+        },
+        cctp_attestation: {
+          evidence: {
+            burnTxHash: '66'.repeat(32),
+            expectationDigest: '77'.repeat(32),
+            messageDigest: `0x${messageDigest}`,
+            attestationDigest: `0x${attestationDigest}`,
+            nonce: fixture.nonceHex,
+          },
+        },
+      },
+    };
+    const claimed = {
+      ...fixture,
+      state: 'attested',
+      leaseToken: 'cc'.repeat(32),
+      burnTxHash: '66'.repeat(32),
+      expectationDigest: '77'.repeat(32),
+      messageDigest,
+      attestationDigest,
+    };
+    let shuttingDown = false;
+    const send = vi.fn(async () => `0x${'aa'.repeat(32)}`);
+    const markMintSubmitting = vi.fn(() => ({ ...claimed, state: 'mint_submitting' }));
+    const cctpRelays = {
+      get: vi.fn(() => claimed),
+      claim: vi.fn(() => claimed),
+      markMintSubmitting,
+      release: vi.fn(),
+    };
+    const operations = serverModule.createConcreteBaseRecoveryOperations({
+      config: { base: { baseCrossChainAvailable: true, walletClient: { writeContract: send } } },
+      cctpRelays,
+      farmIntents: { getByJob: () => ({ relayExecId: 'exec-1' }) },
+      isShuttingDown: () => shuttingDown,
+    });
+    const result = await operations.submitMint(
+      recoveryCctpContext({
+        bundle: immutableBundle,
+        renewAuthority: vi.fn(async () => { shuttingDown = true; }),
+      }),
+    );
+    expect(result).toEqual({ state: 'held', reasonCode: 'cctp-mint-shutdown' });
+    expect(markMintSubmitting).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('projects a pre-send dual-lease loss as D1 unknown without sending', async () => {

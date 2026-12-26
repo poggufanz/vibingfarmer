@@ -80,6 +80,7 @@ function parseCompose(text) {
       } else if (key === 'security_opt') {
         entry.securityOpt = value.replace(/^\[|\]$/g, '').split(',').map((v) => v.trim()).filter(Boolean);
       } else if (key === 'command') entry.command = value;
+      else if (key === 'stop_grace_period') entry.stopGracePeriod = value;
       else if (key === 'ports') entry.ports.push(value);
       continue;
     }
@@ -168,6 +169,14 @@ describe('Task 16 container contract', () => {
     }
     expect(compose.relayer.volumes).toContain('relayer-data:/data');
     expect(compose.cloudflared.command).toContain('${CLOUDFLARED_TUNNEL_TOKEN}');
+  });
+
+  it('keeps the graceful shutdown deadline below Compose relayer stop grace (default 10s)', async () => {
+    const { DEFAULT_SHUTDOWN_TIMEOUT_MS } = await import('../src/server.mjs');
+    expect(Number.isSafeInteger(DEFAULT_SHUTDOWN_TIMEOUT_MS)).toBe(true);
+    expect(compose.relayer.stopGracePeriod).toBeUndefined();
+    const composeDefaultStopGraceMs = 10_000;
+    expect(DEFAULT_SHUTDOWN_TIMEOUT_MS).toBeLessThan(composeDefaultStopGraceMs);
   });
 
   it('keeps .env limited to the tunnel token and rejects real env files while tracking examples', () => {

@@ -24,11 +24,12 @@
 //   {status:'blocked', reasonCode}  {status:'uncertain', reasonCode}
 
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWatcher } from '../../src/cctp/watcher.mjs';
 import { createMemoryStore, createFileStore } from '../../src/store.mjs';
+import { createSqliteStores } from '../../src/sqliteStores.mjs';
 import { pollAttestation } from '../../src/cctp/iris.mjs';
 
 // ---------------------------------------------------------------------------
@@ -1561,6 +1562,285 @@ describe('sweepStuck confirmation ordering and lease expiry', () => {
     expect(recovered.redriven).toEqual(['lane-holder', 'expired-waiter']);
     expect(realStore.get('expired-waiter').state).toBe('minted');
     expect(realStore.get('lane-holder').state).toBe('minted');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Graceful shutdown over real SQLite (revision: signal/deadline lease handoff)
+// ---------------------------------------------------------------------------
+
+describe('graceful shutdown of sweep and persistent recovery', () => {
+  const deferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+  const cipher = Object.freeze({
+    seal() { return 'unused-cipher'; },
+    open() { return { plaintext: 'unused', needsRotation: false }; },
+  });
+  const openDb = (path) => createSqliteStores(path, { sessionKeyCipher: cipher });
+
+  it('releases an unfinished SQLite confirmation lease at deadline so immediate restart confirms the same hash only', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vf-shutdown-confirm-'));
+    const dbPath = join(dir, 'relayer.db');
+    let sqlite = openDb(dbPath);
+    try {
+      const OLD_MINT = `0x${'ee'.repeat(32)}`;
+      seedSubmitted(sqlite.cctpRelays, 'confirm-sqlite', {
+        now: T0,
+        mintTxHash: OLD_MINT,
+        args: forwardArgs('confirm-sqlite', { burnTxHash: 'a9'.repeat(32) }),
+      });
+      const confirmGate = deferred();
+      let confirms = 0;
+      let submits = 0;
+      const { watcher } = buildWatcher({
+        store: sqlite.cctpRelays,
+        config: { nowFn: () => T0 + 1_000 },
+        fakes: {
+          pollAttestationFn: async () => { throw new Error('no poll expected for mint_submitted'); },
+          submitMintBaseFn: async () => { submits += 1; return MINT_BASE; },
+          confirmMintBaseFn: async ({ hash }) => { confirms += 1; await confirmGate.promise; return hash; },
+        },
+      });
+
+      const pending = watcher.sweepStuck({ now: T0 + 1_000, limit: 10 });
+      await vi.waitFor(() => expect(confirms).toBe(1));
+      watcher.beginShutdown();
+      const released = watcher.releaseConfirmingLeases();
+      expect(released).toEqual(['confirm-sqlite']);
+      expect(sqlite.cctpRelays.get('confirm-sqlite')).toMatchObject({
+        state: 'mint_submitted',
+        mintTxHash: OLD_MINT,
+        leaseToken: null,
+      });
+      expect(submits).toBe(0);
+
+      sqlite.db.close();
+      sqlite = openDb(dbPath);
+      let restartedPolls = 0;
+      let restartedSubmits = 0;
+      let restartedConfirms = 0;
+      const { watcher: restarted } = buildWatcher({
+        store: sqlite.cctpRelays,
+        config: { nowFn: () => T0 + 1_000 },
+        fakes: {
+          pollAttestationFn: async () => { restartedPolls += 1; throw new Error('no poll on restart'); },
+          submitMintBaseFn: async () => { restartedSubmits += 1; return MINT_BASE; },
+          confirmMintBaseFn: async ({ hash }) => { restartedConfirms += 1; return hash; },
+        },
+      });
+      const restartedSweep = await restarted.sweepStuck({ now: T0 + 1_000, limit: 10 });
+      expect(restartedSweep.redriven).toEqual(['confirm-sqlite']);
+      expect({ restartedPolls, restartedSubmits, restartedConfirms }).toEqual({
+        restartedPolls: 0, restartedSubmits: 0, restartedConfirms: 1,
+      });
+      expect(sqlite.cctpRelays.get('confirm-sqlite')).toMatchObject({
+        state: 'minted', mintTxHash: OLD_MINT,
+      });
+
+      confirmGate.resolve();
+      await pending;
+      expect(sqlite.cctpRelays.get('confirm-sqlite').state).toBe('minted');
+    } finally {
+      try { sqlite.db.close(); } catch {}
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('abort of an in-flight SQLite submit persists the returned hash before DB close for immediate restart', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vf-shutdown-submit-'));
+    const dbPath = join(dir, 'relayer.db');
+    let sqlite = openDb(dbPath);
+    try {
+      seedAttested(sqlite.cctpRelays, 'submit-sqlite', {
+        now: T0,
+        args: forwardArgs('submit-sqlite', { burnTxHash: 'a7'.repeat(32) }),
+      });
+      const submitGate = deferred();
+      let submitStarted = false;
+      let submits = 0;
+      const { watcher } = buildWatcher({
+        store: sqlite.cctpRelays,
+        config: { nowFn: () => T0 + 1_000 },
+        fakes: {
+          pollAttestationFn: async () => ({ message: FORWARD_MESSAGE, attestation: ATTESTATION }),
+          submitMintBaseFn: async () => {
+            submits += 1;
+            submitStarted = true;
+            await submitGate.promise;
+            return MINT_BASE;
+          },
+          confirmMintBaseFn: async ({ hash }) => hash,
+        },
+      });
+
+      const pending = watcher.sweepStuck({ now: T0 + 1_000, limit: 10 });
+      await vi.waitFor(() => expect(submitStarted).toBe(true));
+      expect(sqlite.cctpRelays.get('submit-sqlite')).toMatchObject({
+        state: 'mint_submitting', leaseToken: expect.any(String),
+      });
+      watcher.beginShutdown();
+      expect(sqlite.cctpRelays.get('submit-sqlite').state).toBe('mint_submitting');
+      submitGate.resolve();
+      await pending;
+      expect(submits).toBe(1);
+      expect(sqlite.cctpRelays.get('submit-sqlite')).toMatchObject({
+        state: 'mint_submitted',
+        mintTxHash: MINT_BASE,
+        leaseToken: null,
+      });
+
+      sqlite.db.close();
+      sqlite = openDb(dbPath);
+      let restartedPolls = 0;
+      let restartedSubmits = 0;
+      let restartedConfirms = 0;
+      const { watcher: restarted } = buildWatcher({
+        store: sqlite.cctpRelays,
+        config: { nowFn: () => T0 + 1_000 },
+        fakes: {
+          pollAttestationFn: async () => { restartedPolls += 1; throw new Error('no poll on restart'); },
+          submitMintBaseFn: async () => { restartedSubmits += 1; return MINT_BASE; },
+          confirmMintBaseFn: async ({ hash }) => { restartedConfirms += 1; return hash; },
+        },
+      });
+      await restarted.sweepStuck({ now: T0 + 1_000, limit: 10 });
+      expect({ restartedPolls, restartedSubmits, restartedConfirms }).toEqual({
+        restartedPolls: 0, restartedSubmits: 0, restartedConfirms: 1,
+      });
+      expect(sqlite.cctpRelays.get('submit-sqlite').state).toBe('minted');
+    } finally {
+      try { sqlite.db.close(); } catch {}
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('beginShutdown cancels in-flight polling and skips queued rows without starting any submit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vf-shutdown-queue-'));
+    const dbPath = join(dir, 'relayer.db');
+    const sqlite = openDb(dbPath);
+    try {
+      sqlite.cctpRelays.enqueue({
+        ...forwardArgs('queued-poll', { burnTxHash: 'b7'.repeat(32) }),
+        now: T0,
+      });
+      seedAttested(sqlite.cctpRelays, 'queued-attested', {
+        now: T0 + 1,
+        args: forwardArgs('queued-attested', { burnTxHash: 'b8'.repeat(32) }),
+      });
+      const pollStarted = deferred();
+      const pollGate = deferred();
+      let polls = 0;
+      let submits = 0;
+      const { watcher } = buildWatcher({
+        store: sqlite.cctpRelays,
+        config: { nowFn: () => T0 + 1_000, sweepConcurrency: 1 },
+        fakes: {
+          pollAttestationFn: async () => {
+            polls += 1;
+            pollStarted.resolve();
+            await pollGate.promise;
+            return { message: FORWARD_MESSAGE, attestation: ATTESTATION };
+          },
+          submitMintBaseFn: async () => {
+            submits += 1;
+            return MINT_BASE;
+          },
+        },
+      });
+
+      const pending = watcher.sweepStuck({ now: T0 + 1_000, limit: 10 });
+      await pollStarted.promise;
+      watcher.beginShutdown();
+      await Promise.race([
+        pending,
+        new Promise((_, reject) => setTimeout(() => reject(new Error('aborted SQLite sweep did not settle')), 250)),
+      ]);
+      pollGate.resolve();
+
+      expect(polls).toBe(1);
+      expect(submits).toBe(0);
+      expect(sqlite.cctpRelays.get('queued-poll')).toMatchObject({
+        state: 'attestation_pending', leaseToken: null,
+      });
+      expect(sqlite.cctpRelays.get('queued-attested')).toMatchObject({
+        state: 'attested', leaseToken: null,
+      });
+    } finally {
+      try { sqlite.db.close(); } catch {}
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the mint_submitting lease when deadline closes SQLite before submit returns, and lease expiry becomes uncertain without resend', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vf-shutdown-deadline-'));
+    const dbPath = join(dir, 'relayer.db');
+    let sqlite = openDb(dbPath);
+    try {
+      seedAttested(sqlite.cctpRelays, 'deadline-sqlite', {
+        now: T0,
+        args: forwardArgs('deadline-sqlite', { burnTxHash: 'a5'.repeat(32) }),
+      });
+      const submitGate = deferred();
+      let submitStarted = false;
+      const { watcher } = buildWatcher({
+        store: sqlite.cctpRelays,
+        config: { nowFn: () => T0 + 1_000 },
+        fakes: {
+          pollAttestationFn: async () => ({ message: FORWARD_MESSAGE, attestation: ATTESTATION }),
+          submitMintBaseFn: async () => {
+            submitStarted = true;
+            await submitGate.promise;
+            return MINT_BASE;
+          },
+        },
+      });
+      const pending = watcher.sweepStuck({ now: T0 + 1_000, limit: 10 });
+      await vi.waitFor(() => expect(submitStarted).toBe(true));
+      watcher.beginShutdown();
+      expect(watcher.releaseConfirmingLeases()).toEqual([]);
+      expect(sqlite.cctpRelays.get('deadline-sqlite').state).toBe('mint_submitting');
+      const leaseExpiresAt = sqlite.cctpRelays.get('deadline-sqlite').leaseExpiresAt;
+      sqlite.db.close();
+      submitGate.resolve();
+      await pending;
+
+      sqlite = openDb(dbPath);
+      const persisted = sqlite.cctpRelays.get('deadline-sqlite');
+      expect(persisted).toMatchObject({
+        state: 'mint_submitting',
+        leaseToken: expect.any(String),
+        leaseExpiresAt,
+        mintTxHash: null,
+      });
+
+      let relookedSubmits = 0;
+      let relookedPolls = 0;
+      const { watcher: recovered } = buildWatcher({
+        store: sqlite.cctpRelays,
+        config: { nowFn: () => leaseExpiresAt },
+        fakes: {
+          pollAttestationFn: async () => { relookedPolls += 1; throw new Error('no poll'); },
+          submitMintBaseFn: async () => { relookedSubmits += 1; return MINT_BASE; },
+        },
+      });
+      const held = await recovered.sweepStuck({ now: T0 + 1_001, limit: 10 });
+      expect(held.held).toContain('deadline-sqlite');
+      const expired = await recovered.sweepStuck({ now: leaseExpiresAt, limit: 10 });
+      expect(expired.uncertain).toContain('deadline-sqlite');
+      expect({ relookedSubmits, relookedPolls }).toEqual({ relookedSubmits: 0, relookedPolls: 0 });
+      expect(sqlite.cctpRelays.get('deadline-sqlite')).toMatchObject({
+        state: 'uncertain',
+        reasonCode: 'submission_lease_expired',
+        leaseToken: null,
+      });
+    } finally {
+      try { sqlite.db.close(); } catch {}
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
