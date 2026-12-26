@@ -21,6 +21,7 @@ import { loadCachedAgents, readAgentScope } from './agentCache.js'
 import { fetchRouterDeployedEvents } from './routerEvents.js'
 import { queryAgentsByOwner } from './events.js'
 import { toSummary } from '../strategy/permissionScope.js'
+import { mapSettledWithConcurrency } from '../async/mapSettledWithConcurrency.js'
 
 // Longest grant preset (GrantPanel DURATION_PRESETS 7d). RPC retention below this means a
 // cross-device rehydrate can silently miss an old-but-live grant — a deployment invariant we
@@ -113,8 +114,10 @@ export async function rehydrateScopes({
 
   // Chain is authoritative: re-read each scope. allSettled + null-drop so one dead RPC read
   // (or a self-destructed agent) never fabricates a row or aborts the batch.
-  const settled = await Promise.allSettled(
-    addresses.map((agent) => readScope(agent, { server: s }).then((scope) => ({ agent, scope })))
+  const settled = await mapSettledWithConcurrency(
+    addresses,
+    (agent) => readScope(agent, { server: s }).then((scope) => ({ agent, scope })),
+    { concurrency: 8 }
   )
 
   const rows = []
