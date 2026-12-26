@@ -2247,6 +2247,15 @@ export function createAgentIndexStore(db, { enableLegacyBaseChildWrites = false 
     }
   }
 
+  async function readSources({ networkId }) {
+    if (!networkId) throw new Error('readSources requires networkId')
+    const result = await db
+      .prepare(`SELECT * FROM agent_index_sources WHERE network_id = ? ORDER BY source_id ASC`)
+      .bind(networkId)
+      .all()
+    return (result.results ?? []).map(parseSourceRow)
+  }
+
   /** One D1 batch/transaction: membership writes + the contiguous cursor advance for `sourceId`
    * either all commit or none commit. `fromLedger` must equal the source's current
    * indexed_through_ledger + 1 (or be the source's very first page) — commitSourcePage never
@@ -2502,6 +2511,7 @@ export function createAgentIndexStore(db, { enableLegacyBaseChildWrites = false 
     readOwnerMaximumCreationLedger,
     readMembershipsByAgentAddresses,
     readCoverage,
+    readSources,
     ensureSourceRow,
     commitSourcePage,
     recordGap,

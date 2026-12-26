@@ -87,6 +87,42 @@ describe('reconcilePositionsFromChain (explicit agent list, no demo-agent defaul
   })
 })
 
+describe('reconcilePositionsFromChain (bounded RPC fan-out)', () => {
+  it('keeps large account reads within the RPC concurrency budget and preserves order', async () => {
+    const agents = Array.from({ length: 500 }, (_, i) => `CAGENT${i}`)
+    let active = 0
+    let peak = 0
+    readVaultShares.mockImplementation(async () => {
+      active += 1
+      peak = Math.max(peak, active)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      active -= 1
+      return 0n
+    })
+
+    const out = await reconcilePositionsFromChain('GOWNER', { agents })
+
+    expect(peak).toBeLessThanOrEqual(8)
+    expect(out.agentStatus).toHaveLength(500)
+    expect(out.agentStatus[0]).toEqual({ agent: 'CAGENT0', status: 'ok' })
+    expect(out.agentStatus[499]).toEqual({ agent: 'CAGENT499', status: 'ok' })
+    expect(readVaultShares).toHaveBeenCalledTimes(500)
+  })
+
+  it('isolates a dropped connection without losing successful sibling reads', async () => {
+    const agents = Array.from({ length: 24 }, (_, i) => `CAGENT${i}`)
+    readVaultShares.mockImplementation(async (agent) => {
+      if (agent === 'CAGENT11') throw new Error('connection dropped')
+      return 0n
+    })
+
+    const out = await reconcilePositionsFromChain('GOWNER', { agents })
+
+    expect(out.agentStatus[11]).toEqual({ agent: 'CAGENT11', status: 'failed' })
+    expect(out.agentStatus.filter(({ status }) => status === 'ok')).toHaveLength(23)
+  })
+})
+
 describe('pickDisplayAgents / pickRecoverableVaultAgents / buildBulkExitTarget (discovery-driven)', () => {
   const VAULT = SOROBAN_ACTIVE_VAULT_ADDRESS
 
