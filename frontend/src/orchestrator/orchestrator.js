@@ -74,7 +74,7 @@ function hexToBytes32(hex) {
   const clean = hex.startsWith('0x') ? hex.slice(2) : hex
   const bytes = new Uint8Array(32)
   for (let i = 0; i < 32 && i * 2 < clean.length; i++)
-    bytes[i] = parseInt(clean.substr(i * 2, 2), 16)
+    bytes[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16)
   return bytes
 }
 
