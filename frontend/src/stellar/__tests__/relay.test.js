@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { submitViaRelay, getRelayerAddress } from '../relay.js'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { submitViaRelay, getRelayerAddress, _clearRelayerAddressCache } from '../relay.js'
 
 describe('stellar client relay', () => {
   beforeEach(() => {
@@ -161,7 +161,70 @@ describe('stellar client relay', () => {
   )
 
   it('getRelayerAddress returns the relayer pubkey', async () => {
+    _clearRelayerAddressCache()
     global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ address: 'GREL' }) }))
     expect(await getRelayerAddress()).toBe('GREL')
+  })
+})
+
+describe('getRelayerAddress cache', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    _clearRelayerAddressCache()
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    _clearRelayerAddressCache()
+  })
+
+  it('caches a successful address for at most 5 minutes', async () => {
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ address: 'GREL' }) }))
+    expect(await getRelayerAddress()).toBe('GREL')
+    expect(await getRelayerAddress()).toBe('GREL')
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(5 * 60_000 - 1)
+    expect(await getRelayerAddress()).toBe('GREL')
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(1)
+    expect(await getRelayerAddress()).toBe('GREL')
+    expect(global.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('coalesces concurrent requests into one fetch', async () => {
+    let resolveFetch
+    global.fetch = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve
+        })
+    )
+    const first = getRelayerAddress()
+    const second = getRelayerAddress()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    resolveFetch({ ok: true, json: async () => ({ address: 'GREL' }) })
+    expect(await Promise.all([first, second])).toEqual(['GREL', 'GREL'])
+  })
+
+  it('never caches failures (network error, non-ok, or missing address)', async () => {
+    global.fetch = vi.fn(async () => {
+      throw new Error('offline')
+    })
+    expect(await getRelayerAddress()).toBeNull()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+
+    global.fetch = vi.fn(async () => ({ ok: false, json: async () => ({}) }))
+    expect(await getRelayerAddress()).toBeNull()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    expect(await getRelayerAddress()).toBeNull()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ address: 'GREL' }) }))
+    expect(await getRelayerAddress()).toBe('GREL')
+    expect(global.fetch).toHaveBeenCalledTimes(1)
   })
 })

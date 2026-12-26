@@ -44,6 +44,9 @@ const FEE_MARGIN = 1_000_000n
 
 export class RelayError extends Error {}
 
+/** The sponsor quota failed closed before signing/submitting (503 already sent by handler). */
+export class RelaySponsorLimitError extends RelayError {}
+
 /** The RPC submission may have landed, but no terminal chain result was proved. */
 export class RelaySubmissionUnknownError extends RelayError {
   constructor(message, { result = null, httpStatus = 502, cause } = {}) {
@@ -618,6 +621,10 @@ async function pollResult(rpcServer, hash, tries, intervalMs) {
  * @param {object} p.sdk            { TransactionBuilder, FeeBumpTransaction, Keypair, Address,
  *                                    scValToNative }
  * @param {object} p.rpcServer      { sendTransaction, getTransaction }
+ * @param {Function} [p.beforeSubmit] optional async () => boolean; called only after
+ *                                  assertRelayableTransaction and the replay guard pass,
+ *                                  immediately before signing/submitting. A false result
+ *                                  throws RelaySponsorLimitError and nothing is signed or sent.
  * @returns {Promise<{ hash, status, relayer }>}
  */
 export async function feeBumpAndSubmit({
@@ -641,6 +648,7 @@ export async function feeBumpAndSubmit({
   rpcServer,
   pollTries = 10,
   pollIntervalMs = 2000,
+  beforeSubmit = null,
 }) {
   const { TransactionBuilder, FeeBumpTransaction, Keypair } = sdk
 
@@ -704,6 +712,16 @@ export async function feeBumpAndSubmit({
   let submissionStarted = false
   let pendingResult = null
   try {
+    // Cost-bearing path: global daily sponsorship quota is reserved ONLY for a transaction that
+    // already passed assertRelayableTransaction + the replay guard, immediately before signing
+    // and sending. Non-transaction requests (wallet, malformed body, unknown action) and rejected
+    // tx shapes never touch it. The callback writes the existing 503 + Retry-After on false.
+    if (beforeSubmit) {
+      const allowed = await beforeSubmit()
+      if (allowed === false) {
+        throw new RelaySponsorLimitError('sponsor quota unavailable')
+      }
+    }
     // Agent-deposit / owner-C-auth path: the inner tx's source IS the relayer (the client cannot
     // sign as the relayer), so the relay signs the inner envelope here. This is tx-level
     // source/sequence auth only — the action itself is authorized by whichever Soroban auth entry
@@ -906,7 +924,8 @@ export default async function handler(req, res) {
   if (!applyCors(req, res)) return
   // ≤15/min/IP, durable across isolates (one D1 counter per IP — an isolate fan-out can
   // no longer multiply the allowance). See the fixed-window note above for the residual
-  // ~2x boundary burst; the global backstop below is the binding treasury bound.
+  // ~2x boundary burst. This per-IP tier applies to ALL requests; the global daily sponsor
+  // backstop is reserved inside feeBumpAndSubmit for allowlisted transactions only.
   if (
     !(await durableRateLimit(req, res, {
       max: STELLAR_RELAY_PER_IP_MAX,
@@ -917,7 +936,6 @@ export default async function handler(req, res) {
     ensureRelayRetryAfter(res)
     return
   }
-  if (!(await checkSponsorGlobalLimit(req, res))) return
   res.setHeader('Content-Type', 'application/json')
 
   const secret = RELAYER_SECRET()
@@ -1006,11 +1024,13 @@ export default async function handler(req, res) {
           messengerAddr: TOKEN_MESSENGER(),
           sdk,
           rpcServer,
+          beforeSubmit: () => checkSponsorGlobalLimit(req, res),
         })
         const response = relayResultHttpResponse(out)
         res.statusCode = response.status
         return res.end(JSON.stringify(response.body))
       } catch (e) {
+        if (e instanceof RelaySponsorLimitError) return
         if (e instanceof RelaySubmissionUnknownError) {
           const response = relayUnknownHttpResponse(e)
           res.statusCode = response.status
