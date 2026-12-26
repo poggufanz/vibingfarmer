@@ -1448,6 +1448,123 @@ describe('sweepStuck concurrency, exclusion, ordering, and cancellation', () => 
 });
 
 // ---------------------------------------------------------------------------
+// Revision #2: standalone confirmations do not hold the transaction lane
+// ---------------------------------------------------------------------------
+
+describe('sweepStuck confirmation ordering and lease expiry', () => {
+  const deferred = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return { promise, resolve, reject };
+  };
+
+  it('a stuck old mint_submitted confirmation does not block a new attested mint', async () => {
+    const realStore = createMemoryStore();
+    const OLD_MINT = `0x${'ee'.repeat(32)}`;
+    seedSubmitted(realStore, 'old-submitted', {
+      now: T0,
+      mintTxHash: OLD_MINT,
+      args: forwardArgs('old-submitted', { burnTxHash: 'e1'.repeat(32) }),
+    });
+    seedAttested(realStore, 'new-attested', {
+      now: T0 + 1,
+      args: forwardArgs('new-attested', { burnTxHash: 'e2'.repeat(32) }),
+    });
+    const oldConfirm = deferred();
+    let submits = 0;
+    const { watcher, calls } = buildWatcher({
+      store: realStore,
+      config: { nowFn: () => T0 + 1_000, sweepConcurrency: 2 },
+      fakes: {
+        pollAttestationFn: async () => ({ message: FORWARD_MESSAGE, attestation: ATTESTATION }),
+        submitMintBaseFn: async (args) => {
+          submits += 1;
+          calls.submitBase.push(args);
+          return MINT_BASE;
+        },
+        confirmMintBaseFn: async ({ hash }) => {
+          if (hash === OLD_MINT) await oldConfirm.promise;
+          return hash;
+        },
+      },
+    });
+
+    const pending = watcher.sweepStuck({ now: T0 + 1_000, limit: 10 });
+    await vi.waitFor(() => expect(realStore.get('new-attested').state).toBe('minted'));
+    expect(submits).toBe(1);
+    expect(calls.submitBase).toHaveLength(1);
+    expect(realStore.get('old-submitted').state).toBe('mint_submitted');
+
+    oldConfirm.resolve();
+    const sweep = await pending;
+    expect(realStore.get('old-submitted').state).toBe('minted');
+    expect(sweep.redriven).toEqual(['old-submitted', 'new-attested']);
+  });
+
+  it('an expired lease while waiting in the transaction lane stops before submit and never becomes uncertain', async () => {
+    let now = T0 + 1_000;
+    const realStore = createMemoryStore();
+    seedAttested(realStore, 'lane-holder', {
+      now: T0,
+      args: forwardArgs('lane-holder', { burnTxHash: 'f1'.repeat(32) }),
+    });
+    seedAttested(realStore, 'expired-waiter', {
+      now: T0 + 1,
+      args: forwardArgs('expired-waiter', { burnTxHash: 'f2'.repeat(32) }),
+    });
+    const holderConfirm = deferred();
+    let confirmStarted = false;
+    const submitted = [];
+    const { watcher, calls } = buildWatcher({
+      store: realStore,
+      config: {
+        nowFn: () => now,
+        pollMaxAttempts: 2,
+        pollIntervalMs: 1_000,
+        sweepConcurrency: 2,
+      },
+      fakes: {
+        pollAttestationFn: async () => ({ message: FORWARD_MESSAGE, attestation: ATTESTATION }),
+        submitMintBaseFn: async (args) => {
+          const active = [...submitted];
+          submitted.push(active.length + 1);
+          calls.submitBase.push(args);
+          return MINT_BASE;
+        },
+        confirmMintBaseFn: async ({ hash }) => {
+          if (!confirmStarted) {
+            confirmStarted = true;
+            await holderConfirm.promise;
+          }
+          return hash;
+        },
+      },
+    });
+
+    const pending = watcher.sweepStuck({ now, limit: 10 });
+    await vi.waitFor(() => expect(confirmStarted).toBe(true));
+    expect(submitted).toHaveLength(1);
+    now = T0 + 200_000;
+    holderConfirm.resolve();
+    await pending;
+
+    expect(submitted).toHaveLength(1);
+    expect(calls.submitBase).toHaveLength(1);
+    expect(realStore.get('expired-waiter')).toMatchObject({
+      state: 'attested',
+      leaseToken: expect.any(String),
+    });
+    expect(realStore.get('expired-waiter').state).not.toBe('uncertain');
+
+    const recovered = await watcher.sweepStuck({ now, limit: 10 });
+    expect(recovered.redriven).toEqual(['lane-holder', 'expired-waiter']);
+    expect(realStore.get('expired-waiter').state).toBe('minted');
+    expect(realStore.get('lane-holder').state).toBe('minted');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Task 7 integration: the REAL pollAttestation + matcher against the literal message
 // ---------------------------------------------------------------------------
 

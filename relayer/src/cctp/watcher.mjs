@@ -336,6 +336,15 @@ export function createWatcher(config) {
     }
     const { leaseToken } = claimed;
     try {
+      if (claimed.state === 'mint_submitted') {
+        // Confirming an already-persisted hash is read-only and needs no signer nonce, so a
+        // stuck old confirmation must never hold the transaction lane for new attested mints.
+        if (signal?.aborted) {
+          releaseQuietly(execId, leaseToken);
+          return { status: 'in-progress' };
+        }
+        return await confirmPhase(record, claimed, leaseToken);
+      }
       let working = claimed;
       if (claimed.state === 'attestation_pending' || claimed.state === 'attested') {
         // Resumed attested work re-polls and revalidates before any submit fence.
