@@ -43,7 +43,7 @@
     }
   },
   "mainnetAdapter": {
-    "note": "AaveV3Adapter4626 is the MAINNET-READY replacement for the testnet demo vaults (unit-tested + proven against real Aave via Base-mainnet fork test — base-contracts/test/AaveV3Adapter.fork.t.sol). NOT deployed on testnet (Aave Base Sepolia lists faucet USDC, not Circle USDC). At the mainnet flip: deploy 3× AaveV3Adapter4626 against the targets below and swap YieldRouter.allowedPools to the adapter addresses (script pattern: base-contracts/script/DeployAdapters.s.sol).",
+    "note": "AaveV3Adapter4626 is the MAINNET-READY replacement for the testnet demo vaults (unit-tested + proven against real Aave via Base-mainnet fork test — base-contracts/test/AaveV3Adapter.fork.t.sol). NOT deployed on testnet (Aave Base Sepolia lists faucet USDC, not Circle USDC). At the mainnet flip: deploy 3× AaveV3Adapter4626 against the targets below via base-contracts/script/DeployAdapters.s.sol (Base-mainnet chain 8453 only; ROUTER has no default and must be provided explicitly; the script stops before broadcast if chain/router/USDC checks fail) and swap YieldRouter.allowedPools to the adapter addresses.",
     "chain": "base-mainnet",
     "chainId": 8453,
     "aavePool": "0xA238Dd80C259a72e81d7e4664a9801593F98d1c5",

@@ -29,6 +29,11 @@ on:
         default: ""
         type: string
 
+# Least privilege: every job only reads repository content unless a job proves it needs more.
+# `deploy` is the sole exception (deployments: write for environment deployment records).
+permissions:
+  contents: read
+
 # Avoid wasting hosted runners when a PR or dev branch is pushed repeatedly.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -151,6 +156,18 @@ jobs:
             ~/.cargo/.crates.toml
             ~/.cargo/.crates2.json
           key: stellar-cli-26.1.0-${{ runner.os }}
+      # Cache Cargo's dependency downloads and build output. Keyed on Cargo.lock AND the pinned
+      # toolchain AND the Rust sources: source/lock/toolchain changes get a fresh key (no
+      # restore-keys fallback), so funding_router's tests cannot compile against a stale
+      # agent_account.wasm or cached target artifact from an older contract revision.
+      - name: Cache Cargo dependencies and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            soroban/target
+          key: soroban-${{ runner.os }}-rust-1.93.0-${{ hashFiles('soroban/Cargo.lock') }}-${{ hashFiles('soroban/**/*.rs', 'soroban/**/Cargo.toml') }}
       # stellar-cli's default `additional-libs` feature pulls libdbus-sys (OS keyring/secret
       # service). Its build script does not probe -- it panics outright when `dbus-1.pc` is
       # absent, which is the stock ubuntu-24.04 image ("The system library `dbus-1` required by
@@ -172,6 +189,31 @@ jobs:
       - run: stellar contract build
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+
+  # Base contracts: Solidity unit/fuzz/invariant tests (fork tests excluded — they require live
+  # Base mainnet/sepolia RPC) plus the Node deployment-script tests. Foundry action commit and
+  # binary version stay pinned; checkout initializes forge-std/openzeppelin submodules.
+  base-contracts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: base-contracts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: v1.11.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: base-contracts/package-lock.json
+      - run: forge build
+      - run: forge test --no-match-path '*.fork.t.sol'
+      - run: npm ci
+      - run: node --test test/deploymentScripts.test.mjs
 
   playwright:
     runs-on: ubuntu-latest
@@ -269,6 +311,7 @@ jobs:
       - relayer
       - keeper
       - soroban
+      - base-contracts
       - playwright
       - claim-evidence
     if: always()

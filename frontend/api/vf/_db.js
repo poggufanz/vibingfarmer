@@ -3,11 +3,27 @@
 //  - memoryStore(): Maps (vitest + vite dev, non-persistent)
 // Import-only (underscore prefix — never routed).
 
+// Bounded, amortized counter retention: at most one bounded DELETE per database per interval,
+// never an unbounded scan on every request. usage_counters has no index on window_start (schema
+// change deliberately out of scope), so the rowid subquery caps rows removed per run and the
+// interval caps how often the scan happens at all.
+export const COUNTER_PRUNE_INTERVAL_MS = 10 * 60_000
+export const COUNTER_PRUNE_LIMIT = 500
+
+const d1PruneState = new WeakMap()
+
 export function memoryStore() {
   const rows = new Map() // id -> row
   const counters = new Map() // `${keyId}|${window}` -> count
   const usage = new Map() // `${keyId}|${day}|${endpoint}` -> count
+  const pruneState = { lastPruneAt: -Infinity }
   const pub = ({ key_hash: _omit, ...rest }) => rest // strip the hash from public rows
+  const bump = (keyId, windowStart) => {
+    const k = `${keyId}|${windowStart}`
+    const n = (counters.get(k) || 0) + 1
+    counters.set(k, n)
+    return n
+  }
   return {
     _usage: usage,
     keys: {
@@ -34,13 +50,25 @@ export function memoryStore() {
     },
     counters: {
       async bump(keyId, windowStart) {
-        const k = `${keyId}|${windowStart}`
-        const n = (counters.get(k) || 0) + 1
-        counters.set(k, n)
-        return n
+        return bump(keyId, windowStart)
       },
-      async pruneBefore(ts) {
-        for (const k of counters.keys()) if (Number(k.split('|')[1]) < ts) counters.delete(k)
+      // Per-key bump plus conditional owner bump: if the per-key count exceeded its rate_limit
+      // the owner counter is NOT consumed (the caller will return 429). Mirrors the D1 batch SQL.
+      async bumpRequestCounters({ keyId, windowStart, ownerKey, dayStart }) {
+        const count = bump(keyId, windowStart)
+        const row = rows.get(keyId)
+        const ownerCount = row && count > row.rate_limit ? 0 : bump(ownerKey, dayStart)
+        return { count, ownerCount }
+      },
+      async pruneBefore(ts, limit = COUNTER_PRUNE_LIMIT) {
+        let removed = 0
+        for (const k of counters.keys()) {
+          if (removed >= limit) break
+          if (Number(k.split('|')[1]) < ts) {
+            counters.delete(k)
+            removed++
+          }
+        }
       },
     },
     usage: {
@@ -60,6 +88,22 @@ export function memoryStore() {
           a.day === b.day ? (a.endpoint < b.endpoint ? -1 : 1) : a.day < b.day ? 1 : -1
         )
       },
+    },
+    async recordRequest({ keyId, day, endpoint, touchTs, nowMs, pruneCutoff }) {
+      usage.set(`${keyId}|${day}|${endpoint}`, (usage.get(`${keyId}|${day}|${endpoint}`) || 0) + 1)
+      const r = rows.get(keyId)
+      if (r) r.last_used_at = touchTs
+      if (pruneCutoff != null && nowMs - pruneState.lastPruneAt >= COUNTER_PRUNE_INTERVAL_MS) {
+        let removed = 0
+        for (const k of counters.keys()) {
+          if (removed >= COUNTER_PRUNE_LIMIT) break
+          if (Number(k.split('|')[1]) < pruneCutoff) {
+            counters.delete(k)
+            removed++
+          }
+        }
+        pruneState.lastPruneAt = nowMs
+      }
     },
   }
 }
@@ -125,8 +169,53 @@ export function d1Store(db) {
           .first()
         return row?.count ?? 1
       },
-      async pruneBefore(ts) {
-        await db.prepare(`DELETE FROM usage_counters WHERE window_start < ?`).bind(ts).run()
+      // The key and owner counters are independent writes; one D1 batch returns both counts while
+      // still preserving the old side effect: a request past the per-key limit returns 429 before
+      // the owner daily counter is touched (the conditional INSERT skips it).
+      async bumpRequestCounters({ keyId, windowStart, ownerKey, dayStart }) {
+        const keyStmt = db
+          .prepare(
+            `INSERT INTO usage_counters (key_id, window_start, count) VALUES (?,?,1)
+             ON CONFLICT(key_id, window_start) DO UPDATE SET count = count + 1
+             RETURNING count`
+          )
+          .bind(keyId, windowStart)
+        const ownerStmt = db
+          .prepare(
+            `INSERT INTO usage_counters (key_id, window_start, count)
+             SELECT ?, ?, 1
+             WHERE (
+               SELECT count FROM usage_counters WHERE key_id = ? AND window_start = ?
+             ) <= (
+               SELECT rate_limit FROM api_keys WHERE id = ?
+             )
+             ON CONFLICT(key_id, window_start) DO UPDATE SET count = count + 1
+             RETURNING count`
+          )
+          .bind(ownerKey, dayStart, keyId, windowStart, keyId)
+        const countOf = (result) => {
+          const row = result?.results?.[0]
+          const count = row?.count ?? row?.COUNT
+          return count == null ? 0 : Number(count)
+        }
+        if (typeof db.batch === 'function') {
+          const results = await db.batch([keyStmt, ownerStmt])
+          return { count: countOf(results?.[0]) || 1, ownerCount: countOf(results?.[1]) }
+        }
+        const keyRow = await keyStmt.first()
+        const count = keyRow?.count ?? 1
+        const ownerRow = await ownerStmt.first()
+        return { count, ownerCount: ownerRow?.count ?? 0 }
+      },
+      async pruneBefore(ts, limit = COUNTER_PRUNE_LIMIT) {
+        await db
+          .prepare(
+            `DELETE FROM usage_counters WHERE rowid IN (
+               SELECT rowid FROM usage_counters WHERE window_start < ? LIMIT ?
+             )`
+          )
+          .bind(ts, limit)
+          .run()
       },
     },
     usage: {
@@ -151,6 +240,43 @@ export function d1Store(db) {
           .all()
         return results ?? []
       },
+    },
+    // The accepted-request writes (usage row, last-used timestamp, optional bounded prune) do not
+    // depend on each other; one db.batch commits them in a single round-trip. Pruning is amortized
+    // per database binding and bounded, never a full-table DELETE on every request.
+    async recordRequest({ keyId, day, endpoint, touchTs, nowMs, pruneCutoff }) {
+      const stmts = [
+        db
+          .prepare(
+            `INSERT INTO usage_log (key_id, day, endpoint, count) VALUES (?,?,?,1)
+             ON CONFLICT(key_id, day, endpoint) DO UPDATE SET count = count + 1`
+          )
+          .bind(keyId, day, endpoint),
+        db.prepare(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`).bind(touchTs, keyId),
+      ]
+      let pruned = false
+      const state = d1PruneState.get(db) || { lastPruneAt: -Infinity }
+      if (pruneCutoff != null && nowMs - state.lastPruneAt >= COUNTER_PRUNE_INTERVAL_MS) {
+        stmts.push(
+          db
+            .prepare(
+              `DELETE FROM usage_counters WHERE rowid IN (
+                 SELECT rowid FROM usage_counters WHERE window_start < ? LIMIT ?
+               )`
+            )
+            .bind(pruneCutoff, COUNTER_PRUNE_LIMIT)
+        )
+        pruned = true
+      }
+      if (typeof db.batch === 'function') {
+        await db.batch(stmts)
+      } else {
+        for (const stmt of stmts) await stmt.run()
+      }
+      if (pruned) {
+        state.lastPruneAt = nowMs
+        d1PruneState.set(db, state)
+      }
     },
   }
 }
