@@ -45,8 +45,6 @@ The verdict is synthesized in order:
 
 The returned verdict carries the resolution path (`veto` / `unanimous` / `weighted` / `ai-conflict`), each specialist's signal and cited rules, and the overall confidence — all logged so you can see exactly why a strategy was kept or discarded.
 
-A second, deeper council (`frontend/src/strategy/councilLoop.js`) runs alongside this per-deposit gate: a bounded (max 2 rounds) proposer / risk-compliance / validator debate over VaR/CVaR tail-risk metrics, sanity-checking a proposed strategy's simulated risk against a compliance corpus before it converges, no-consensuses, or fails outright. Both councils are deterministic-first with a single bounded AI call as tie-breaker.
-
 **Before any of this, a fail-closed eligibility gate ("F8") has already screened every candidate protocol.** It requires ten facts per protocol (claimed APY, actual protocol revenue, audit status, age, TVL, admin-key type, oracle type, collateral liquidity depth, pool class, supplier concentration), none older than 30 days — missing or stale data means rejection, not a shrug-and-proceed. Two tests decide eligibility:
 
 - **Yield-reality (anti-Ponzi)**: `ratio = annualizedDistributed / protocolRevenue`. Below 1.5 passes as "real"; at or above 1.5 it's flagged "ponzi" (paying more than it earns); if either number is missing the verdict is "unknown" — and unknown is rejected, not trusted.

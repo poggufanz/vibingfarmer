@@ -195,9 +195,7 @@ If the AI call fails, a deterministic fallback skill (deposit-only, capped, 1-ho
 }
 ```
 
-**A second, deeper council for strategy-level risk** (`frontend/src/strategy/councilLoop.js`) exists alongside the deposit-gate council above: a bounded (max 2 rounds) proposer / risk-compliance / validator debate loop over VaR/CVaR tail-risk metrics, used to sanity-check a proposed strategy's simulated risk against a compliance corpus before it converges, no-consensuses, or fails fatally (e.g. if the proposer's cited numbers don't match the simulation). This is distinct from the per-deposit Yield/Risk/Market gate above; both exist in the codebase and both are deterministic-first with a single bounded AI call as tie-breaker.
-
-**Key files:** `frontend/src/strategy/council.js`, `frontend/src/strategy/councilLoop.js`, `frontend/src/strategist.js` (`resolveCouncilConflict`, `councilSpecialistVerdict`).
+**Key files:** `frontend/src/strategy/council.js`, `frontend/src/strategy/councilReview.js`, `frontend/src/strategy/councilMonitor.js`, `frontend/src/strategy/strategist.js` (`resolveCouncilConflict`, `councilSpecialistVerdict`).
 
 **For judges:** the council can reject a strategy without ever calling an AI model — the safety-critical path (the Risk Analyst's veto) is pure deterministic code, and AI is used only to break a tie, with a hard-coded safety-first bias.
 
