@@ -2,7 +2,9 @@
 // real pending-interest so the MIN_COMPOUND gate in decide.js's decideCompound stops being dead).
 // No RPC, no @stellar/stellar-sdk network calls — computePendingInterest is a plain function of
 // (positions, reserveIndex, bRate, principal).
+import http from 'node:http';
 import { describe, it, expect } from 'vitest';
+import { rpc } from '@stellar/stellar-sdk';
 import { computePendingInterest, computeStrategyLiquidity } from '../src/chain.js';
 
 const SCALAR_12 = 1_000_000_000_000n;
@@ -167,5 +169,52 @@ describe('computeStrategyLiquidity — mirrors blend_strategy partial-withdraw c
     expect(
       computeStrategyLiquidity({ data: { b_rate: 'garbage' } }, 0n, 0n),
     ).toBeNull();
+  });
+});
+
+// Real testnet protocol 30 ledger (sequence 6443805) captured from getLatestLedger.
+// metadataXdr is synthetic: a minimal v0 LedgerCloseMeta with a neutral StellarValue ext,
+// present only because the SDK response parser unconditionally decodes metadataXdr (the
+// real 577KB metadataXdr is deliberately not copied here). headerXdr is the real header
+// whose StellarValue ext member 3 (stellarValueSignedMs) 16.0.1 cannot decode.
+const PROTOCOL_30_LEDGER = {
+  id: '6127115b319b7afd1b0a84a1d1425159cf40030e2d113ce7b6e8e15039655f97',
+  protocolVersion: 30,
+  sequence: 6443805,
+  closeTime: '1798242684',
+  headerXdr:
+    'AAAAHrI3Isf921gN08a+t/F4hQCg0Jzm2bZMmk/SDxe/22M5Jbc09WnTDxE8PflY96nYox7SbTuOMNRcKHJid8pj1fEAAAAAay8BfAAAAAAAAAADAAABoq+d0BcAAAAAqCTNGLyddQZNKZpbW6ykO8OqLzJpOBU9jC+btctt8DMAAABApXNDCQuU3Tuo2HsU3Ax3sg1++gBr2pyaqSfX5R6SECo6J9Zgl0i43ONszERSbmFzZuGaVfPc95fNxdCH08LcAgxx8fcIqLnjJmwd2Va1Y8jWG1bM19BC2zil5qSq610w8QlFC5CD82pCV+CDSptJcwIWk0jmrzx/OcLIwsyQE/sAYlMdDeC2s6dkAAAAAHSBRn0PiAAAAAAAAAAAABZCPAAAAGQATEtAAAAAyO+dQiOuOkIeQuKZI8EIw/KL44iJpsToNoVV2eup6n1XMph4YT2vmt94WYqZClGcuw4GOEFOYgmzMKPN6vdeBXob/S4Ol5iUjZkLLzDbNJt2ZEvTRY4q1wKSSGRm3LkiudagLr30gwHyZqrZeJzjR4hxJnYj1fqpC48clitFun9VAAAAAA==',
+  metadataXdr:
+    'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHrI3Isf921gN08a+t/F4hQCg0Jzm2bZMmk/SDxe/22M5Jbc09WnTDxE8PflY96nYox7SbTuOMNRcKHJid8pj1fEAAAAAay8BfAAAAAAAAAAADHHx9wioueMmbB3ZVrVjyNYbVszX0ELbOKXmpKrrXTDxCUULkIPzakJX4INKm0lzAhaTSOavPH85wsjCzJAT+wBiUx0N4Lazp2QAAAAAdIFGfQ+IAAAAAAAAAAAAFkI8AAAAZABMS0AAAADI751CI646Qh5C4pkjwQjD8ovjiImmxOg2hVXZ66nqfVcymHhhPa+a33hZipkKUZy7DgY4QU5iCbMwo83q914Fehv9Lg6XmJSNmQsvMNs0m3ZkS9NFjirXApJIZGbcuSK51qAuvfSDAfJmqtl4nONHiHEmdiPV+qkLjxyWK0W6f1UAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==',
+};
+
+describe('rpc.Server.getLatestLedger protocol 30', () => {
+  it('decodes the protocol 30 headerXdr and returns sequence and closeTime', async () => {
+    let seenMethod;
+    const httpServer = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        seenMethod = JSON.parse(body).method;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, result: PROTOCOL_30_LEDGER }));
+      });
+    });
+    await new Promise((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const { port } = httpServer.address();
+    try {
+      const server = new rpc.Server(`http://127.0.0.1:${port}`, { allowHttp: true });
+      const latest = await server.getLatestLedger();
+      expect(seenMethod).toBe('getLatestLedger');
+      expect(latest.sequence).toBe(6443805);
+      expect(latest.closeTime).toBe('1798242684');
+      expect(latest.protocolVersion).toBe(30);
+      expect(latest.headerXdr.ledgerVersion()).toBe(30);
+    } finally {
+      httpServer.closeAllConnections();
+      await new Promise((resolve) => httpServer.close(resolve));
+    }
   });
 });
