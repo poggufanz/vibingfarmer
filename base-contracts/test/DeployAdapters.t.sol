@@ -28,7 +28,7 @@ contract DeployAdaptersTest is Test {
     // parallel); every other guard is exercised through the explicit-argument harness.
     function test_revertsWhenRouterEnvIsEmpty() public {
         vm.setEnv("ROUTER", "");
-        vm.expectRevert("vm.envAddress: failed parsing $ROUTER");
+        vm.expectRevert("vm.envAddress: failed parsing $ROUTER as type `address`");
         script.run();
     }
 
