@@ -365,7 +365,7 @@ export async function ingestAgentIndexPage({
     throw new Error('ingestAgentIndexPage requires an integer finalizedLedger')
   }
   const sourceId = sourceIdFor({ networkId: source.networkId, creatorAddress: source.address })
-  const { sources } = await store.readCoverage({ networkId: source.networkId })
+  const sources = await store.readSources({ networkId: source.networkId })
   const existing = sources.find((s) => s.sourceId === sourceId)
   let fromLedger = existing ? existing.indexedThroughLedger + 1 : source.coverageStartLedger
 

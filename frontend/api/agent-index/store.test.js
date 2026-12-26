@@ -152,6 +152,7 @@ describe('createAgentIndexStore', () => {
         'readOwnerMaximumCreationLedger',
         'readMembershipsByAgentAddresses',
         'readCoverage',
+        'readSources',
         'ensureSourceRow',
         'commitSourcePage',
         'recordGap',
@@ -999,6 +1000,23 @@ describe('ensureSourceRow', () => {
       indexedThroughLedger: 499,
       finalizedThroughLedger: 499,
       status: 'ok',
+    })
+  })
+
+  it('readSources returns the parsed source rows with one sources query', async () => {
+    await store.ensureSourceRow({
+      sourceId: SOURCE_ID,
+      networkId: NETWORK,
+      creatorAddress: CREATOR,
+      fromLedger: 500,
+    })
+    const sources = await store.readSources({ networkId: NETWORK })
+    expect(sources).toHaveLength(1)
+    expect(sources[0]).toMatchObject({
+      sourceId: SOURCE_ID,
+      networkId: NETWORK,
+      creatorAddress: CREATOR,
+      indexedThroughLedger: 499,
     })
   })
 
