@@ -73,6 +73,7 @@ test("findBannedPublicClaims rejects the required zero-fee claim fixtures", () =
     "gas cost to user: 0 USDC",
     "Base gas — 0 ETH",
     "network fees you pay: Zero",
+    "Vibing Farmer: 1 to start · 0 to repeat",
   ];
 
   for (const fixture of fixtures) {
@@ -157,6 +158,14 @@ test("surface selection excludes internal library modules and test files", () =>
   assert.equal(
     isPublicSurface("frontend/src/wallet/ui/classic/OnboardingScreen.jsx"),
     true,
+  );
+  assert.equal(
+    isPublicSurface("frontend/src/landing/sections/SetOnce.jsx"),
+    true,
+  );
+  assert.equal(
+    isPublicSurface("frontend/src/landing/__tests__/SetOnce.test.jsx"),
+    false,
   );
   assert.equal(isPublicSurface("docs-site/features.md"), true);
 });

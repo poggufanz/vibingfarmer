@@ -99,21 +99,49 @@ export async function submitViaRelay({ xdr, signal }) {
   return result
 }
 
+const RELAYER_ADDRESS_CACHE_MS = 5 * 60_000
+let relayerAddressCache = null // { address, at }
+let relayerAddressInFlight = null
+
+/** Test helper: drop the cached relayer address and any shared in-flight request. */
+export function _clearRelayerAddressCache() {
+  relayerAddressCache = null
+  relayerAddressInFlight = null
+}
+
 /**
  * Relayer (fee source) public key — fund it with testnet XLM. null if unconfigured.
+ * Successful results are cached for at most 5 minutes; concurrent callers share one fetch.
+ * Failures are never cached so the next call can retry.
  * @returns {Promise<string | null>}
  */
 export async function getRelayerAddress() {
-  try {
-    const res = await fetch(RELAY_PROXY_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'wallet' }),
-    })
-    if (!res.ok) return null
-    const d = await res.json()
-    return d.address || null
-  } catch {
-    return null
+  const now = Date.now()
+  if (relayerAddressCache) {
+    const age = now - relayerAddressCache.at
+    if (age >= 0 && age < RELAYER_ADDRESS_CACHE_MS) return relayerAddressCache.address
   }
+  if (relayerAddressInFlight) return relayerAddressInFlight
+
+  let pending
+  pending = (async () => {
+    try {
+      const res = await fetch(RELAY_PROXY_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'wallet' }),
+      })
+      if (!res.ok) return null
+      const d = await res.json()
+      const address = d.address || null
+      if (address) relayerAddressCache = { address, at: Date.now() }
+      return address
+    } catch {
+      return null
+    } finally {
+      if (relayerAddressInFlight === pending) relayerAddressInFlight = null
+    }
+  })()
+  relayerAddressInFlight = pending
+  return pending
 }

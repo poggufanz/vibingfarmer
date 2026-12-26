@@ -5,11 +5,13 @@ import {
   divergenceBps,
   runRadar,
   RETRY_NO_PROGRESS_COOLDOWN_LEDGERS,
+  ORACLE_BLIND_LOG_INTERVAL_LEDGERS,
 } from '../src/radar.js';
 import { defaultConfig, REASON } from '../src/lifeboat.js';
+import { createRefPrices } from '../src/refprices.js';
 
-const mkCtx = (read, submit = vi.fn(async () => 'txhash')) => ({
-  env: {},
+const mkCtx = (read, submit = vi.fn(async () => 'txhash'), env = {}) => ({
+  env,
   deps: { read, submit, log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
   config: { ...defaultConfig(), allClearLedgers: 3 },
   memo: { prevLiq: null, normalStreak: 0, inFlight: false },
@@ -408,6 +410,163 @@ describe('radarTick - derisk retry + old-vault no-progress backoff', () => {
     release('tx');
     await first;
     expect(ctx.memo.inFlight).toBe(false);
+  });
+});
+
+describe('radarTick - oracle feed blind state', () => {
+  const ORACLE_ENV = { POOL_ORACLE: 'CORACLE', LIFEBOAT_REF_URLS: 'https://ref.example/price' };
+
+  it('configured ref feeds failing keeps the ledger NOT normal and blocks resume', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(async () => ({ ...calm, derisked: true }), submit, ORACLE_ENV);
+    ctx.refPrices = null;
+    ctx.refPricesError = new Error('all reference sources failed');
+    for (let i = 0; i < 5; i++) {
+      const { action } = await radarTick(ctx);
+      expect(action).toBeNull();
+    }
+    expect(ctx.memo.normalStreak).toBe(0);
+    expect(submit).not.toHaveBeenCalled();
+    expect(ctx.deps.log.error).toHaveBeenCalledWith(expect.stringMatching(/oracle.*blind/i));
+  });
+
+  it('configured POOL_ORACLE with unreadable pool price is blind even when refs are healthy', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(async () => ({ ...calm, derisked: true, poolPrice: null }), submit, ORACLE_ENV);
+    ctx.refPrices = [1.0];
+    for (let i = 0; i < 5; i++) {
+      const { action } = await radarTick(ctx);
+      expect(action).toBeNull();
+    }
+    expect(ctx.memo.normalStreak).toBe(0);
+    expect(submit).not.toHaveBeenCalled();
+    expect(ctx.deps.log.error).toHaveBeenCalled();
+  });
+
+  it('empty POOL_ORACLE leaves the detector off: not blind, streak still resumes', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({ ...calm, derisked: true, poolPrice: null }),
+      submit,
+      { LIFEBOAT_REF_URLS: 'https://ref.example/price' },
+    );
+    ctx.refPrices = null; // even if feeds are not read, an unconfigured oracle stays off
+    await radarTick(ctx);
+    await radarTick(ctx);
+    const { action } = await radarTick(ctx);
+    expect(action).toEqual({ type: 'resume' });
+    expect(ctx.memo.normalStreak).toBe(3);
+    expect(ctx.deps.log.error).not.toHaveBeenCalled();
+  });
+
+  it('blind condition never triggers derisk by itself', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(async () => ({ ...calm, poolPrice: null }), submit, ORACLE_ENV);
+    ctx.refPrices = null;
+    const { action } = await radarTick(ctx);
+    expect(action).toBeNull();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it('blind condition does not block the first derisk from another signal', async () => {
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({ ...calm, poolPrice: null, utilizationBps: 9900 }),
+      submit,
+      ORACLE_ENV,
+    );
+    ctx.refPrices = null;
+    const { action } = await radarTick(ctx);
+    expect(action).toEqual({ type: 'derisk', reason: REASON.UTIL_SPIKE });
+    expect(submit).toHaveBeenCalledWith(ORACLE_ENV, {
+      type: 'derisk',
+      reason: REASON.UTIL_SPIKE,
+    });
+  });
+
+  it('blind condition does not block an in-progress derisk retry', async () => {
+    const U7 = 10_000_000n;
+    const submit = vi.fn(async () => 'tx');
+    const ctx = mkCtx(
+      async () => ({
+        ...calm,
+        derisked: true,
+        utilizationBps: 9900,
+        remaining: 100n * U7,
+        freeLiquidity: 30n * U7,
+        withdrawable: 30n * U7,
+        poolPrice: null,
+      }),
+      submit,
+      ORACLE_ENV,
+    );
+    ctx.refPrices = null;
+    ctx.memo.retryReason = REASON.UTIL_SPIKE;
+    const { action } = await radarTick(ctx);
+    expect(action).toEqual({ type: 'derisk', reason: REASON.UTIL_SPIKE });
+    expect(submit).toHaveBeenCalledWith(ORACLE_ENV, {
+      type: 'derisk',
+      reason: REASON.UTIL_SPIKE,
+    });
+  });
+
+  it('logs once when blind starts, periodically while blind, and once on recovery', async () => {
+    const ctx = mkCtx(async () => ({ ...calm, poolPrice: null }), vi.fn(), ORACLE_ENV);
+    ctx.refPrices = null;
+    await radarTick(ctx);
+    expect(ctx.deps.log.error).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < ORACLE_BLIND_LOG_INTERVAL_LEDGERS - 1; i++) await radarTick(ctx);
+    expect(ctx.deps.log.error).toHaveBeenCalledTimes(1);
+    await radarTick(ctx);
+    expect(ctx.deps.log.error).toHaveBeenCalledTimes(2);
+
+    // Recovery: healthy refs + healthy pool price clears the blind state and logs once.
+    const healthy = mkCtx(async () => ({ ...calm, poolPrice: 1.0 }), vi.fn(), ORACLE_ENV);
+    healthy.memo = ctx.memo;
+    healthy.refPrices = [1.0];
+    await radarTick(healthy);
+    expect(healthy.deps.log.info).toHaveBeenCalledWith(expect.stringMatching(/oracle/i));
+    await radarTick(healthy);
+    expect(healthy.deps.log.info).toHaveBeenCalledTimes(1);
+    expect(healthy.deps.log.error).not.toHaveBeenCalled();
+  });
+});
+
+describe('runRadar - configured ref feeds failing are blind, not normal', () => {
+  const ENV = { POOL_ORACLE: 'CORACLE', LIFEBOAT_REF_URLS: 'https://ref.example/price' };
+
+  it('logs an oracle error and never resumes from an unreadable configured feed', async () => {
+    let seq = 100;
+    const read = vi.fn(async () => ({ ...calm, derisked: true }));
+    const submit = vi.fn(async () => 'tx');
+    const refPrices = createRefPrices(ENV, {
+      fetchImpl: vi.fn(async () => {
+        throw new Error('feed down');
+      }),
+      now: () => 0,
+    });
+    const ac = new AbortController();
+    const deps = {
+      read,
+      submit,
+      latestLedger: vi.fn(async () => seq),
+      refPrices,
+      log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    };
+    const p = runRadar({
+      env: ENV,
+      deps,
+      config: { ...defaultConfig(), allClearLedgers: 1 },
+      pollMs: 5,
+      signal: ac.signal,
+    });
+    await vi.waitFor(() => expect(deps.log.error).toHaveBeenCalled());
+    seq = 101;
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    ac.abort();
+    await p;
+    expect(submit).not.toHaveBeenCalled();
+    expect(deps.log.error).toHaveBeenCalledWith(expect.stringMatching(/oracle/i));
   });
 });
 

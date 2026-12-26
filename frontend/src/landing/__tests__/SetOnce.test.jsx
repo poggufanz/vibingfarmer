@@ -33,7 +33,8 @@ describe('SetOnce', () => {
     const { container } = render(<SetOnce />)
     expect(container.querySelectorAll('.vf-sigs__glyph')).toHaveLength(8)
     expect(screen.getByText('Manual cycle: 8+ signatures')).toBeTruthy()
-    expect(screen.getByText('Vibing Farmer: 1 to start · 0 to repeat')).toBeTruthy()
+    expect(screen.getByText('Vibing Farmer: 1 to start')).toBeTruthy()
+    expect(screen.queryByText(/0 to repeat/)).toBeNull()
   })
 
   // SVG elements have no offsetLeft; measuring with it made every x NaN and the collapse froze.

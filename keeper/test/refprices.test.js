@@ -30,10 +30,10 @@ describe('createRefPrices', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
-  it('all sources failing -> null (radar alarms rather than acts)', async () => {
+  it('configured but all sources failing rejects (distinct from unconfigured null)', async () => {
     const fetchImpl = vi.fn(async () => { throw new Error('down'); });
     const refPrices = createRefPrices({ LIFEBOAT_REF_URLS: CG }, { fetchImpl, now: () => 0 });
-    expect(await refPrices()).toBeNull();
+    await expect(refPrices()).rejects.toThrow(/reference price/i);
   });
 
   it('no env -> null (detector off, same as today)', async () => {

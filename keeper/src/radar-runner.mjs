@@ -30,7 +30,9 @@ async function latestLedger() {
 }
 
 // Reference prices for the oracle-divergence detector — real feeds (per-URL #dot.path fragment,
-// 60s cache, all-failed -> null). Demo: LIFEBOAT_REF_PRICE=1.0 (static). See refprices.js.
+// 60s cache). Configured-but-unreadable feeds throw, which runRadar passes to radarTick as a
+// blind oracle state (resume blocked + error log, no derisk); unconfigured returns null (off).
+// Demo: LIFEBOAT_REF_PRICE=1.0 (static). See refprices.js / radar.js.
 const refPrices = createRefPrices(env);
 
 console.log('[radar] lifeboat radar starting — one evaluation per ledger (~6s), 2s poll');

@@ -38,6 +38,10 @@ export const BANNED_PUBLIC_CLAIM_PATTERNS = Object.freeze([
     regex: /\byou\s+don[\u0027\u2019]t\s*\./i,
   }),
   Object.freeze({
+    label: "zero-to-repeat",
+    regex: /\b(?:0|zero)\s+to\s+repeat\b/i,
+  }),
+  Object.freeze({
     label: "fee-bump-sponsored",
     regex: /\bfee[-\s]?bump\s+sponsored\b/i,
   }),
@@ -67,6 +71,7 @@ export function isPublicSurface(file) {
       file.startsWith("frontend/src/components/") ||
       file.startsWith("frontend/src/screens/") ||
       file.startsWith("frontend/src/developers/") ||
+      file.startsWith("frontend/src/landing/") ||
       file.startsWith("frontend/src/wallet/ui/"))
   );
 }
