@@ -26,12 +26,14 @@ export function defaultConfig(env = {}) {
 
 // A ledger counts "normal" (feeds the all-clear streak) only when every LIVE signal is under
 // its RESUME threshold (hysteresis: stricter than engage, prevents flapping). A failed
-// utilization read is conservatively NOT normal — it blocks the resume streak. A null oracle
-// divergence means the detector is off (no refs configured) and a null liqDrop means there is
-// no previous ledger to compare — neither blocks resume.
+// utilization read is conservatively NOT normal — it blocks the resume streak. A configured oracle
+// feed that is unreadable (oracleBlind) is also NOT normal. A null oracle divergence with the
+// detector OFF (POOL_ORACLE/refs unconfigured) and a null liqDrop (no previous ledger) do not
+// block resume.
 export function isNormal(signals, config) {
   if (signals.utilizationBps === null || signals.utilizationBps >= config.utilResumeBps) return false;
   if (signals.liqDropBps !== null && signals.liqDropBps >= config.liqDropEngageBps) return false;
+  if (signals.oracleBlind === true) return false;
   if (signals.oracleDivergenceBps !== null && signals.oracleDivergenceBps >= config.oracleDivResumeBps) {
     return false;
   }

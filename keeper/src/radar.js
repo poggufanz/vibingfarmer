@@ -10,8 +10,13 @@ import { decideLifeboat, isNormal } from './lifeboat.js';
 // one ledger, so this prevents a no-op transaction from being submitted every ~6s.
 export const RETRY_NO_PROGRESS_COOLDOWN_LEDGERS = 100;
 
+// While a configured oracle feed is unreadable, log once when blindness starts, then once every
+// N ledgers (one tick == one ledger), and once on recovery — never every ledger.
+export const ORACLE_BLIND_LOG_INTERVAL_LEDGERS = 100;
+
 /** Pool price vs the median of reference prices, in bps. null when either side is missing —
- * the oracle detector is simply OFF, never a trigger. */
+ * no divergence signal (radar.js separately distinguishes a configured-but-blind feed from an
+ * intentionally off detector, never a trigger). */
 export function divergenceBps(poolPrice, refPrices) {
   if (poolPrice === null || poolPrice === undefined) return null;
   const refs = (refPrices ?? []).filter((p) => Number.isFinite(p) && p > 0);
@@ -19,6 +24,55 @@ export function divergenceBps(poolPrice, refPrices) {
   const sorted = [...refs].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
   return Math.round((Math.abs(poolPrice - median) / median) * 10_000);
+}
+
+function oracleFeedStatus(ctx, chain) {
+  const env = ctx.env ?? {};
+  const refsConfigured = Boolean(env.LIFEBOAT_REF_PRICE || env.LIFEBOAT_REF_URLS);
+  const oracleConfigured = Boolean(env.POOL_ORACLE);
+  // Either side unconfigured keeps the oracle detector OFF (not blind), as before.
+  if (!refsConfigured || !oracleConfigured) return { blind: false, reason: null };
+  const refs = Array.isArray(ctx.refPrices)
+    ? ctx.refPrices.filter((p) => Number.isFinite(p) && p > 0)
+    : [];
+  if (ctx.refPricesError || refs.length === 0) {
+    const detail = ctx.refPricesError?.message || ctx.refPricesError || 'no usable reference prices';
+    return { blind: true, reason: `reference prices unavailable (${detail})` };
+  }
+  const poolPrice = chain.poolPrice;
+  if (typeof poolPrice !== 'number' || !Number.isFinite(poolPrice) || poolPrice <= 0) {
+    return { blind: true, reason: 'pool oracle price unavailable' };
+  }
+  return { blind: false, reason: null };
+}
+
+function logOracleBlind(deps, memo, status) {
+  if (status.blind) {
+    if (!memo.oracleBlind) {
+      memo.oracleBlind = true;
+      memo.oracleBlindLedgers = 0;
+      memo.oracleBlindReason = status.reason;
+      deps.log.error(
+        `[radar] ORACLE FEED BLIND — ${status.reason}; oracle divergence disabled and resume streak blocked (first derisk/retries from other signals still run)`,
+      );
+    } else {
+      memo.oracleBlindLedgers = (memo.oracleBlindLedgers ?? 0) + 1;
+      if (memo.oracleBlindLedgers >= ORACLE_BLIND_LOG_INTERVAL_LEDGERS) {
+        memo.oracleBlindLedgers = 0;
+        memo.oracleBlindReason = status.reason;
+        deps.log.error(
+          `[radar] ORACLE FEED STILL BLIND after ${ORACLE_BLIND_LOG_INTERVAL_LEDGERS} ledgers — ${status.reason}; resume streak remains blocked`,
+        );
+      }
+    }
+  } else if (memo.oracleBlind) {
+    memo.oracleBlind = false;
+    memo.oracleBlindLedgers = 0;
+    memo.oracleBlindReason = null;
+    deps.log.info(
+      '[radar] oracle feed recovered — oracle divergence signal and resume streak restored',
+    );
+  }
 }
 
 function liqDropBpsFrom(prevLiq, currentLiq) {
@@ -82,10 +136,16 @@ export async function radarTick(ctx) {
   const retryReady = (memo.retryBackoff ?? 0) === 0;
   if ((memo.retryBackoff ?? 0) > 0) memo.retryBackoff -= 1;
 
+  const oracleStatus = oracleFeedStatus(ctx, chain);
+  logOracleBlind(deps, memo, oracleStatus);
+
   const signals = {
     utilizationBps: chain.utilizationBps,
     liqDropBps: liqDropBpsFrom(memo.prevLiq, chain.availableLiquidity),
-    oracleDivergenceBps: divergenceBps(chain.poolPrice, ctx.refPrices ?? null),
+    oracleDivergenceBps: oracleStatus.blind
+      ? null
+      : divergenceBps(chain.poolPrice, ctx.refPrices ?? null),
+    oracleBlind: oracleStatus.blind,
   };
   memo.prevLiq = chain.availableLiquidity;
   // Exactly origin/main: the all-clear streak depends only on live pool signals, never on
@@ -158,7 +218,17 @@ export async function runRadar({ env, deps, config, pollMs = 2000, signal }) {
       const seq = await deps.latestLedger(env);
       if (seq > lastSeq) {
         lastSeq = seq;
-        ctx.refPrices = deps.refPrices ? await deps.refPrices(env) : null;
+        let refPrices = null;
+        let refPricesError = null;
+        if (deps.refPrices) {
+          try {
+            refPrices = await deps.refPrices(env);
+          } catch (err) {
+            refPricesError = err;
+          }
+        }
+        ctx.refPrices = refPrices;
+        ctx.refPricesError = refPricesError;
         await radarTick(ctx);
       }
     } catch (err) {

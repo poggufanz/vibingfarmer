@@ -444,6 +444,11 @@ describe('isNormal — hysteresis (resume thresholds, stricter than engage)', ()
   it('null oracle divergence (detector off) and null liqDrop (no prev ledger) count normal', () => {
     expect(isNormal({ utilizationBps: 4000, liqDropBps: null, oracleDivergenceBps: null }, cfg)).toBe(true);
   });
+  it('a blind configured oracle feed is NOT normal (blocks the resume streak)', () => {
+    expect(
+      isNormal({ utilizationBps: 4000, liqDropBps: null, oracleDivergenceBps: null, oracleBlind: true }, cfg),
+    ).toBe(false);
+  });
 });
 
 describe('defaultConfig', () => {
