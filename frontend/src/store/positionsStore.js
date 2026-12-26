@@ -389,10 +389,8 @@ export async function reconcilePositionsFromChain(address, { agents, server, dep
   if (!address) return null
   if (!Array.isArray(agents) || agents.length === 0) return null
 
-  const results = await settledMapWithConcurrency(
-    agents,
-    RECONCILE_READ_CONCURRENCY,
-    (agent) => readVaultShares(agent, { server })
+  const results = await settledMapWithConcurrency(agents, RECONCILE_READ_CONCURRENCY, (agent) =>
+    readVaultShares(agent, { server })
   )
 
   let anyOk = false
