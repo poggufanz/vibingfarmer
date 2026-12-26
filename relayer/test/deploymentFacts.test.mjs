@@ -108,6 +108,23 @@ describe('tracked relayer identities', () => {
     expect(facts.raw.stellar.relayer).toBe(SITE_RELAYER);
     expect(facts.raw.stellar.crossChainRelayer).toBe(CROSS_CHAIN_RELAYER);
     expect(facts.raw.stellar.crossChainRelayer).not.toBe(facts.raw.stellar.relayer);
+    expect(facts.stellar.relayerPublic).toBe(CROSS_CHAIN_RELAYER);
+  });
+
+  it.each([
+    ['missing', (stellar) => { delete stellar.crossChainRelayer; }],
+    ['empty', (stellar) => { stellar.crossChainRelayer = ''; }],
+    ['invalid account', (stellar) => { stellar.crossChainRelayer = 'not-a-g-address'; }],
+    ['contract address', (stellar) => {
+      stellar.crossChainRelayer = 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU';
+    }],
+  ])('rejects a %s crossChainRelayer without falling back to relayer', (_label, mutate) => {
+    const loaded = loadDeploymentFacts();
+    const stellar = clone(loaded.raw.stellar);
+    const base = clone(loaded.raw.base);
+    mutate(stellar);
+
+    expect(() => validateDeploymentFacts({ stellar, base })).toThrow(/crossChainRelayer/);
   });
 });
 
