@@ -890,6 +890,39 @@ test('workflow: base-contracts job is gated, pinned, checks out submodules, and 
   )
 })
 
+test('workflow: soroban caches cargo dependencies and target without stale wasm reuse', () => {
+  const workflow = loadWorkflow()
+  const job = workflow.jobs.soroban
+  const cacheStep = job.steps.find(
+    (s) =>
+      typeof s.uses === 'string' &&
+      s.uses.startsWith('actions/cache') &&
+      String(s.with?.path ?? '').includes('soroban/target')
+  )
+  assert.ok(cacheStep, 'soroban must cache the cargo target and dependency caches')
+  const cachePaths = String(cacheStep.with?.path ?? '')
+  assert.match(cachePaths, /~\/\.cargo\/registry/)
+  assert.match(cachePaths, /~\/\.cargo\/git/)
+  assert.match(cachePaths, /soroban\/target/)
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(cacheStep.with ?? {}, 'restore-keys'),
+    false,
+    'cargo cache must not fall back to stale keys'
+  )
+  const key = String(cacheStep.with?.key ?? '')
+  assert.match(key, /\$\{\{\s*hashFiles\('soroban\/Cargo\.lock'\)\s*\}\}/)
+  assert.ok(key.includes('1.93.0'), 'cache key must carry the pinned Rust toolchain version')
+  assert.match(
+    key,
+    /\$\{\{\s*hashFiles\('soroban\/\*\*\/\*\.rs'/,
+    'cache key must include source hashes so changed contracts cannot reuse stale wasm/target artifacts'
+  )
+  const cacheIdx = job.steps.indexOf(cacheStep)
+  const buildIdx = job.steps.findIndex((s) => s.run === 'stellar contract build')
+  const testIdx = job.steps.findIndex((s) => s.run === 'cargo test --locked')
+  assert.ok(cacheIdx < buildIdx && buildIdx < testIdx, 'cache must restore before build and tests')
+})
+
 test('workflow: release-gate verifies its own tooling (node --test) before or independently of gate evaluation', () => {
   const workflow = loadWorkflow()
   const releaseGate = workflow.jobs['release-gate']

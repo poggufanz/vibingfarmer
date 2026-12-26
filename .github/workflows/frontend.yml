@@ -156,6 +156,18 @@ jobs:
             ~/.cargo/.crates.toml
             ~/.cargo/.crates2.json
           key: stellar-cli-26.1.0-${{ runner.os }}
+      # Cache Cargo's dependency downloads and build output. Keyed on Cargo.lock AND the pinned
+      # toolchain AND the Rust sources: source/lock/toolchain changes get a fresh key (no
+      # restore-keys fallback), so funding_router's tests cannot compile against a stale
+      # agent_account.wasm or cached target artifact from an older contract revision.
+      - name: Cache Cargo dependencies and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            soroban/target
+          key: soroban-${{ runner.os }}-rust-1.93.0-${{ hashFiles('soroban/Cargo.lock') }}-${{ hashFiles('soroban/**/*.rs', 'soroban/**/Cargo.toml') }}
       # stellar-cli's default `additional-libs` feature pulls libdbus-sys (OS keyring/secret
       # service). Its build script does not probe -- it panics outright when `dbus-1.pc` is
       # absent, which is the stock ubuntu-24.04 image ("The system library `dbus-1` required by
