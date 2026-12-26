@@ -29,6 +29,11 @@ on:
         default: ""
         type: string
 
+# Avoid wasting hosted runners when a PR or dev branch is pushed repeatedly.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'dev' }}
+
 jobs:
   frontend-unit-build:
     runs-on: ubuntu-latest
