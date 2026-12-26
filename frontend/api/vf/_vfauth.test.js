@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { memoryStore } from './_db.js'
+import { memoryStore, d1Store } from './_db.js'
 import { issueKey } from './_keystore.js'
 import { signJwt } from './_jwt.js'
 import { requireVfKey, requireJwt } from './_vfauth.js'
@@ -105,6 +105,253 @@ describe('requireVfKey', () => {
     ).toBeNull()
     expect(res.statusCode).toBe(503)
     expect(Number(res.headers['Retry-After'])).toBeGreaterThan(0)
+  })
+})
+
+describe('D1 round-trip budget', () => {
+  function fakeD1() {
+    const apiKeys = new Map()
+    const counters = new Map()
+    const usage = new Map()
+    const ops = []
+    const rows = []
+    const db = {
+      roundTrips: 0,
+      ops,
+      rows,
+      counters,
+      usage,
+      apiKeys,
+      prepare(sql) {
+        const stmt = {
+          sql,
+          binds: [],
+          bind(...args) {
+            this.binds = args
+            return this
+          },
+          async first() {
+            db.roundTrips++
+            db.ops.push({ kind: 'first', sql, binds: this.binds })
+            return executeFirst(sql, this.binds)
+          },
+          async run() {
+            db.roundTrips++
+            db.ops.push({ kind: 'run', sql, binds: this.binds })
+            return execute(sql, this.binds)
+          },
+          async all() {
+            db.roundTrips++
+            db.ops.push({ kind: 'all', sql, binds: this.binds })
+            return { results: [] }
+          },
+        }
+        return stmt
+      },
+      async batch(stmts) {
+        db.roundTrips++
+        const results = []
+        for (const stmt of stmts) {
+          db.ops.push({ kind: 'batch', sql: stmt.sql, binds: stmt.binds })
+          results.push(execute(stmt.sql, stmt.binds))
+        }
+        return results
+      },
+    }
+    function executeFirst(sql, binds) {
+      if (sql.includes('SELECT * FROM api_keys WHERE key_hash = ?')) {
+        for (const r of apiKeys.values()) if (r.key_hash === binds[0]) return { ...r }
+        return null
+      }
+      if (sql.includes('INSERT INTO usage_counters')) {
+        const key = `${binds[0]}|${binds[1]}`
+        const n = (counters.get(key) || 0) + 1
+        counters.set(key, n)
+        return { count: n }
+      }
+      throw new Error('unhandled first: ' + sql)
+    }
+    function execute(sql, binds) {
+      if (sql.startsWith('INSERT INTO api_keys')) {
+        const [
+          id,
+          key_hash,
+          key_hint,
+          owner,
+          scopes,
+          rate_limit,
+          expires_at,
+          enabled,
+          created_at,
+          last_used_at,
+        ] = binds
+        apiKeys.set(id, {
+          id,
+          key_hash,
+          key_hint,
+          owner,
+          scopes,
+          rate_limit,
+          expires_at,
+          enabled,
+          created_at,
+          last_used_at,
+        })
+        rows.push(sql)
+        return { success: true, meta: { changes: 1 }, results: [] }
+      }
+      if (sql.startsWith('INSERT INTO usage_counters') && sql.includes('SELECT ?, ?, 1')) {
+        const [ownerKey, dayStart, keyId, windowStart] = binds
+        const keyCount = counters.get(`${keyId}|${windowStart}`) || 0
+        const keyRow = apiKeys.get(keyId)
+        if (!keyRow || keyCount > keyRow.rate_limit) {
+          return { success: true, results: [] }
+        }
+        const ownerCounterKey = `${ownerKey}|${dayStart}`
+        const n = (counters.get(ownerCounterKey) || 0) + 1
+        counters.set(ownerCounterKey, n)
+        return { success: true, results: [{ count: n }] }
+      }
+      if (sql.includes('INSERT INTO usage_counters')) {
+        const key = `${binds[0]}|${binds[1]}`
+        const n = (counters.get(key) || 0) + 1
+        counters.set(key, n)
+        return { success: true, results: [{ count: n }] }
+      }
+      if (sql.startsWith('INSERT INTO usage_log')) {
+        const key = `${binds[0]}|${binds[1]}|${binds[2]}`
+        usage.set(key, (usage.get(key) || 0) + 1)
+        return { success: true, meta: { changes: 1 }, results: [] }
+      }
+      if (sql.startsWith('UPDATE api_keys SET last_used_at')) {
+        const row = apiKeys.get(binds[1])
+        if (row) row.last_used_at = binds[0]
+        return { success: true, meta: { changes: row ? 1 : 0 }, results: [] }
+      }
+      if (sql.startsWith('DELETE FROM usage_counters')) {
+        return { success: true, meta: { changes: 0 }, results: [] }
+      }
+      throw new Error('unhandled run: ' + sql)
+    }
+    return db
+  }
+
+  async function seededFakeD1(overrides = {}) {
+    const db = fakeD1()
+    const store = d1Store(db)
+    const { key, id } = await issueKey(store, {
+      owner: 'GAAA',
+      scopes: ['market'],
+      rateLimit: overrides.rateLimit ?? 100,
+      env: 'test',
+      expiresAt: overrides.expiresAt ?? null,
+    })
+    db.roundTrips = 0
+    db.ops.length = 0
+    return { db, store, key, id }
+  }
+
+  it('accepted request uses 4 D1 round-trips and batches independent writes', async () => {
+    process.env.VF_GLOBAL_DAILY_CAP = '5000'
+    process.env.VF_OWNER_DAILY_CAP = '1000'
+    const { db, store, key } = await seededFakeD1()
+    const nowMs = 4_100_000_000_000
+    const res = mockRes()
+    const ctx = await requireVfKey(reqWith(`Bearer ${key}`), res, store, {
+      scope: 'market',
+      nowMs,
+    })
+    expect(ctx).not.toBeNull()
+    expect(res.statusCode).toBe(200)
+    expect(db.roundTrips).toBe(4)
+    const batchOps = db.ops.filter((o) => o.kind === 'batch')
+    expect(batchOps.length).toBeGreaterThanOrEqual(1)
+    expect(batchOps.some((o) => o.sql.includes('INSERT INTO usage_log'))).toBe(true)
+    expect(batchOps.some((o) => o.sql.includes('UPDATE api_keys SET last_used_at'))).toBe(true)
+    const counterOps = db.ops.filter((o) => o.sql.includes('INSERT INTO usage_counters'))
+    expect(counterOps.length).toBe(3)
+    expect(counterOps.filter((o) => o.kind === 'batch').length).toBe(2)
+    expect(Array.from(db.usage.values())).toContain(1)
+  })
+
+  it('denied requests do not bypass limits or revocation because of batching', async () => {
+    process.env.VF_GLOBAL_DAILY_CAP = '5000'
+    process.env.VF_OWNER_DAILY_CAP = '1000'
+    const { db, store, key, id } = await seededFakeD1({ rateLimit: 1 })
+    const nowMs = 4_200_000_000_000
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), mockRes(), store, { scope: 'market', nowMs })
+    ).not.toBeNull()
+    const limited = mockRes()
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), limited, store, { scope: 'market', nowMs })
+    ).toBeNull()
+    expect(limited.statusCode).toBe(429)
+    expect(db.usage.get(`${id}|${new Date(nowMs).toISOString().slice(0, 10)}|market`)).toBe(1)
+
+    db.apiKeys.get(id).enabled = 0
+    const revoked = mockRes()
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), revoked, store, { scope: 'market', nowMs })
+    ).toBeNull()
+    expect(revoked.statusCode).toBe(401)
+  })
+
+  it('expired keys are rejected before any counter write', async () => {
+    process.env.VF_GLOBAL_DAILY_CAP = '5000'
+    process.env.VF_OWNER_DAILY_CAP = '1000'
+    const { db, store, key } = await seededFakeD1({ expiresAt: 1 })
+    const res = mockRes()
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), res, store, {
+        scope: 'market',
+        nowMs: 4_200_000_000_000,
+      })
+    ).toBeNull()
+    expect(res.statusCode).toBe(401)
+    expect(db.ops.some((o) => o.sql.includes('usage_counters'))).toBe(false)
+  })
+
+  it('a rate-limited request does not consume the owner daily counter', async () => {
+    process.env.VF_GLOBAL_DAILY_CAP = '5000'
+    process.env.VF_OWNER_DAILY_CAP = '2'
+    const { db, store, key, id } = await seededFakeD1({ rateLimit: 1 })
+    const nowMs = 4_400_000_000_000
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), mockRes(), store, { scope: 'market', nowMs })
+    ).not.toBeNull()
+    const limited = mockRes()
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), limited, store, { scope: 'market', nowMs })
+    ).toBeNull()
+    expect(limited.statusCode).toBe(429)
+    const dayStart = Date.parse(new Date(nowMs).toISOString().slice(0, 10))
+    expect(db.counters.get(`__owner:market:GAAA|${dayStart}`)).toBe(1)
+    // Next window: key limit resets; owner has one slot left if 429 didn't burn it.
+    const res = mockRes()
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), res, store, {
+        scope: 'market',
+        nowMs: nowMs + 60_000,
+      })
+    ).not.toBeNull()
+    expect(res.statusCode).toBe(200)
+    expect(db.counters.get(`__owner:market:GAAA|${dayStart}`)).toBe(2)
+    expect(id).toBeTruthy()
+  })
+
+  it('runs bounded counter pruning at most once per interval, never on every request', async () => {
+    process.env.VF_GLOBAL_DAILY_CAP = '5000'
+    process.env.VF_OWNER_DAILY_CAP = '1000'
+    const { db, store, key } = await seededFakeD1()
+    const nowMs = 4_300_000_000_000
+    await requireVfKey(reqWith(`Bearer ${key}`), mockRes(), store, { scope: 'market', nowMs })
+    await requireVfKey(reqWith(`Bearer ${key}`), mockRes(), store, { scope: 'market', nowMs })
+    const deletes = db.ops.filter((o) => o.sql.startsWith('DELETE FROM usage_counters'))
+    expect(deletes.length).toBe(1)
+    expect(deletes[0].sql).toMatch(/LIMIT \?/)
+    expect(deletes[0].binds.length).toBe(2)
+    expect(deletes[0].binds[1]).toBeGreaterThan(0)
   })
 })
 
