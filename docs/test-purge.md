@@ -6,7 +6,7 @@ Measured on 2026-12-26 from this checkout with the repository's CI commands. The
 
 | suite | files | tests | wall time | result |
 | --- | ---: | ---: | ---: | --- |
-| frontend Vitest | 386 | 6,924 | 147s first run | pending ten-run aggregate |
+| frontend Vitest | 386 | 6,924 | 121–148s per run, 1,286s total across 10 runs | 10/10 pass |
 | relayer Vitest | 38 | 1,680 | 32s | pass |
 | keeper Vitest | 8 | 102 | 7s | pass |
 
@@ -37,4 +37,7 @@ The Playwright job now runs two shards in parallel. Each shard installs the same
 
 ## After numbers
 
-To be filled from the PR run and the post-change frontend repetitions.
+The post-change local frontend run reports 385 files and 6,922 tests after the two deletions. Its wall time is recorded in the PR verification notes. The ten-run baseline had zero flakes.
+
+The sharded PR workflow run `51945490851` passed all required jobs. Its end-to-end wall time was 357 seconds. The prior ten completed workflow runs averaged 413.6 seconds with a 415-second median, so this run was 56.6 seconds faster than the prior mean, a 13.7% reduction. The two Playwright shards took 151 and 202 seconds independently, and the slowest remaining required job was frontend-unit-build at 337 seconds.
+
