@@ -2,13 +2,15 @@
 # No public ports: the relayer is reachable ONLY through the tunnel (the Cloudflare Pages proxy
 # adds origin allowlist + rate limit + the shared key the relayer enforces on x-vf-relayer-key).
 # The relayer image needs the repository-root deployment facts as immutable runtime authority.
+# .env holds only the tunnel token compose interpolates; relayer and radar have separate env files
+# (override paths with RELAYER_ENV_FILE / RADAR_ENV_FILE).
 services:
   relayer:
     build:
       context: ..
       dockerfile: relayer/Dockerfile
     restart: unless-stopped
-    env_file: ${RELAYER_ENV_FILE:-.env}
+    env_file: ${RELAYER_ENV_FILE:-relayer.env}
     user: "1000:1000"
     read_only: true
     cap_drop: [ALL]
@@ -16,6 +18,7 @@ services:
     tmpfs:
       - /tmp
     environment:
+      NODE_ENV: production
       RELAYER_DB_PATH: /data/relayer.db
     volumes:
       - relayer-data:/data
@@ -26,7 +29,14 @@ services:
       context: ../keeper
       dockerfile: Dockerfile
     restart: unless-stopped
-    env_file: ${RELAYER_ENV_FILE:-.env}
+    env_file: ${RADAR_ENV_FILE:-radar.env}
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    # Radar writes no files; read-only rootfs is safe with only /tmp mounted.
 
   cloudflared:
     image: cloudflare/cloudflared:latest

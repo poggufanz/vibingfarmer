@@ -79,8 +79,8 @@ if phase checklist; then
       autofarmVault, vault, token, blendPool, blendUsdc, registry, demoAgent, attestation, keeper
   [ ] Cloudflare Pages env: SOROBAN_VAULT_ADDRESS (= new AUTOFARM vault), SOROBAN_TOKEN_ADDRESS,
       SOROBAN_AGENT_ALLOWLIST
-  [ ] relayer VM deploy/.env: any Stellar contract refs + re-fund RELAYER_STELLAR keypair (friendbot)
-  [ ] keeper VM deploy/.env: VAULT_ADDRESS (= new autofarm vault), POOL_1 (= new Blend pool), USDC
+  [ ] relayer VM deploy/relayer.env: any Stellar contract refs + re-fund RELAYER_STELLAR keypair (friendbot)
+  [ ] keeper VM deploy/radar.env: VAULT_ADDRESS (= new autofarm vault), POOL_1 (= new Blend pool), USDC
       (= BLEND_USDC) + re-fund the keeper keypair (friendbot)
   [ ] Re-fund + re-authorize demo agent (deploy scripts do the authorize) and any smoke agents
   [ ] CCTP contracts (Circle-operated) survive a Stellar reset? VERIFY at

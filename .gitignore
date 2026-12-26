@@ -13,6 +13,9 @@ coverage/
 .env.local
 .env.*.local
 
+# Deploy VM env files (tracked examples end in .env.example)
+deploy/*.env
+
 # Cloudflare Pages / Wrangler
 .dev.vars
 .dev.vars.*

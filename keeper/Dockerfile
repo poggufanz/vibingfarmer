@@ -3,7 +3,8 @@
 # node:24-slim for the same @stellar/stellar-sdk native-crypto reason as the relayer image.
 FROM node:24-slim
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
-COPY src ./src
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --omit=dev && chown -R node:node /app
+COPY --chown=node:node src ./src
+USER node
 CMD ["node", "src/radar-runner.mjs"]
