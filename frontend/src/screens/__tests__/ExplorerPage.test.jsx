@@ -6,6 +6,7 @@ import { normalizeAmount } from '../../design/pocket-crew-foundation.js'
 import manifest from '../../../../deployments/stellar-testnet.json'
 import ExplorerPage from '../ExplorerPage.jsx'
 import * as vaultReads from '../../stellar/vaultReads.js'
+import { pollEvents } from '../../stellar/events.js'
 
 vi.mock('../../stellar/vaultReads.js', () => ({
   readTotalAssets: vi.fn(() => Promise.resolve(null)),
@@ -182,6 +183,22 @@ describe('ExplorerPage', () => {
     await waitFor(() => expect(vaultReads.readTotalAssets).toHaveBeenCalled())
     expect(screen.queryByText(/\d+ USDC/)).toBeNull()
     expect(screen.getAllByText('Not available').length).toBeGreaterThan(0)
+  })
+})
+
+describe('ExplorerPage on-chain attestation polling', () => {
+  it('passes an abort signal to pollEvents and aborts it on unmount', async () => {
+    let capturedSignal
+    vi.mocked(pollEvents).mockImplementationOnce(async ({ signal }) => {
+      capturedSignal = signal
+      return { events: [] }
+    })
+    const { unmount } = renderExplorer(readResult('current'))
+    await waitFor(() => expect(pollEvents).toHaveBeenCalled())
+    expect(capturedSignal).toBeInstanceOf(AbortSignal)
+    expect(capturedSignal.aborted).toBe(false)
+    unmount()
+    expect(capturedSignal.aborted).toBe(true)
   })
 })
 

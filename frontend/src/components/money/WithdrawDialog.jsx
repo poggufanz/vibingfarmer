@@ -18,7 +18,7 @@
 // Hardened BaseExitSweeper checks YieldRouter.knownPool, not the owner-revocable new-deposit
 // allowlist. A pool disabled after deposit therefore remains sweepable; the preview names the
 // known target set it was given without reviving the obsolete "disabled pools are skipped" copy.
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Dialog, VenueTruth } from '../pocket/Primitives.jsx'
 import { NetworkRoute } from '../pocket/NetworkIdentity.jsx'
 import {
@@ -209,6 +209,12 @@ export function WithdrawDialog({
   const [mode, setMode] = useState('full')
   const [chosenAddress, setChosenAddress] = useState(null)
   const [amountInput, setAmountInput] = useState('')
+  useEffect(() => {
+    if (!open) return
+    setMode('full')
+    setChosenAddress(null)
+    setAmountInput('')
+  }, [open])
   const basePositions = Array.isArray(basePlan?.positions) ? basePlan.positions : []
   const hasBaseHistory = basePositions.length > 0
   const basePositionSetValid = (() => {

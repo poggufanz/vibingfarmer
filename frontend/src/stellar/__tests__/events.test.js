@@ -1,7 +1,13 @@
 import http from 'node:http'
 import { afterAll, beforeAll, describe, it, expect, vi } from 'vitest'
 import { nativeToScVal, Keypair, rpc } from '@stellar/stellar-sdk'
-import { decodeEvent, eventToGraphDelta, pollEvents, discoverAgentsFromVault } from '../events.js'
+import {
+  decodeEvent,
+  eventToGraphDelta,
+  pollEvents,
+  discoverAgentsFromVault,
+  queryAgentsByOwner,
+} from '../events.js'
 
 // Build a fake getEvents record the way the RPC returns one: topics[] + value as ScVals.
 function fakeRecord({ type, fields, contractId, pagingToken, ledger }) {
@@ -18,6 +24,58 @@ function fakeRecord({ type, fields, contractId, pagingToken, ledger }) {
 
 const VAULT = 'CCDXZ6BUA7TPR3EXQWJWUD7EYR6OUMJRYIKYXPE53HRJOJFY5CXEHTN5'
 const agent = Keypair.random().publicKey()
+
+function deferred() {
+  let resolve
+  let reject
+  const promise = new Promise((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+async function waitUntil(predicate) {
+  for (let attempts = 0; attempts < 100; attempts += 1) {
+    if (predicate()) return
+    await Promise.resolve()
+  }
+  throw new Error('condition was not reached')
+}
+
+function pagedServer(records, calls = [], latestLedger = 100) {
+  return {
+    getLatestLedger: vi.fn(async () => ({ sequence: latestLedger })),
+    getEvents: vi.fn(async (req) => {
+      calls.push(req)
+      if ('startLedger' in req && 'cursor' in req) {
+        throw new Error('startLedger and cursor cannot be sent together')
+      }
+      const offset = req.cursor ? Number(req.cursor) : 0
+      const limit = req.limit ?? records.length
+      const events = records.slice(offset, offset + limit)
+      const next = offset + limit
+      return {
+        events,
+        ...(next < records.length ? { cursor: String(next) } : {}),
+        latestLedger,
+      }
+    }),
+  }
+}
+
+function endlessServer(limit = 2) {
+  return {
+    getEvents: vi.fn(async (req) => {
+      if ('startLedger' in req && 'cursor' in req) {
+        throw new Error('startLedger and cursor cannot be sent together')
+      }
+      const offset = req.cursor ? Number(req.cursor) : 0
+      const next = offset + (req.limit ?? limit)
+      return { events: [], cursor: String(next), latestLedger: 100 }
+    }),
+  }
+}
 
 describe('event indexer', () => {
   it('decodes a vault_deposit record into a typed event', () => {
@@ -86,6 +144,177 @@ describe('event indexer', () => {
     const out = await pollEvents({ server: fakeServer, startLedger: 40, seen })
     expect(out.events.map((e) => e.type)).toEqual(['vault_claim'])
     expect(out.seen.has('0011')).toBe(true)
+  })
+
+  it('pollEvents follows cursor pages with limit, never mixing startLedger and cursor', async () => {
+    const records = ['0010', '0011', '0012'].map((pt, index) =>
+      fakeRecord({
+        type: 'vault_drip',
+        fields: { amount: BigInt(index + 1) },
+        contractId: VAULT,
+        pagingToken: pt,
+        ledger: 50 + index,
+      })
+    )
+    const calls = []
+    const server = pagedServer(records, calls, 70)
+
+    const out = await pollEvents({ server, startLedger: 40, limit: 2 })
+
+    expect(out.events.map((e) => e.cursor)).toEqual(['0010', '0011', '0012'])
+    expect(out.complete).toBe(true)
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ startLedger: 40, limit: 2 })
+    expect(calls[0].cursor).toBeUndefined()
+    expect(calls[1]).toMatchObject({ cursor: '2', limit: 2 })
+    expect(calls[1].startLedger).toBeUndefined()
+  })
+
+  it('pollEvents reports an incomplete page-capped scan and resumes from its cursor', async () => {
+    const records = ['0010', '0011', '0012'].map((pt, index) =>
+      fakeRecord({
+        type: 'vault_drip',
+        fields: { amount: BigInt(index + 1) },
+        contractId: VAULT,
+        pagingToken: pt,
+        ledger: 50 + index,
+      })
+    )
+    const calls = []
+    const server = pagedServer(records, calls, 70)
+
+    const first = await pollEvents({ server, startLedger: 40, limit: 2, maxPages: 1 })
+    expect(first.events.map((e) => e.cursor)).toEqual(['0010', '0011'])
+    expect(first.complete).toBe(false)
+    expect(first.cursor).toBe('2')
+
+    const second = await pollEvents({
+      server,
+      startLedger: 40,
+      cursor: first.cursor,
+      seen: first.seen,
+      limit: 2,
+    })
+    expect(second.events.map((e) => e.cursor)).toEqual(['0012'])
+    expect(second.complete).toBe(true)
+    expect(calls[1]).toMatchObject({ cursor: '2', limit: 2 })
+    expect(calls[1].startLedger).toBeUndefined()
+  })
+
+  it('pollEvents keeps earlier page results but marks a failed continuation incomplete', async () => {
+    const rec = fakeRecord({
+      type: 'vault_drip',
+      fields: { amount: 1n },
+      contractId: VAULT,
+      pagingToken: '0010',
+      ledger: 50,
+    })
+    const server = {
+      getEvents: vi
+        .fn()
+        .mockResolvedValueOnce({ events: [rec], cursor: 'C1', latestLedger: 60 })
+        .mockRejectedValueOnce(new Error('page 2 unavailable')),
+    }
+
+    const out = await pollEvents({ server, startLedger: 40, limit: 2 })
+
+    expect(out.events.map((e) => e.cursor)).toEqual(['0010'])
+    expect(out.complete).toBe(false)
+    expect(out.cursor).toBe('C1')
+    expect(out.error?.message).toBe('page 2 unavailable')
+  })
+
+  it('pollEvents throws on a first-page failure and honors abort between pages', async () => {
+    const firstPageFailure = {
+      getEvents: vi.fn().mockRejectedValueOnce(new Error('rpc down')),
+    }
+    await expect(
+      pollEvents({ server: firstPageFailure, startLedger: 40, limit: 2 })
+    ).rejects.toThrow('rpc down')
+
+    const pageOne = deferred()
+    const controller = new AbortController()
+    const server = {
+      getEvents: vi.fn(async (req) => {
+        if (!req.cursor) return pageOne.promise
+        return { events: [], cursor: 'second-page', latestLedger: 60 }
+      }),
+    }
+    const operation = pollEvents({
+      server,
+      startLedger: 40,
+      signal: controller.signal,
+      limit: 2,
+    })
+    await waitUntil(() => server.getEvents.mock.calls.length === 1)
+    const reason = new Error('stopped')
+    controller.abort(reason)
+    await expect(operation).rejects.toBe(reason)
+    expect(server.getEvents).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('queryAgentsByOwner — cursor pagination honesty', () => {
+  it('follows cursor pages and never mixes startLedger with cursor', async () => {
+    const owner = Keypair.random().publicKey()
+    const agents = [
+      Keypair.random().publicKey(),
+      Keypair.random().publicKey(),
+      Keypair.random().publicKey(),
+    ]
+    const records = agents.map((candidate, index) =>
+      fakeRecord({
+        type: 'agent_authorized',
+        fields: { owner, agent: candidate, vault: VAULT },
+        contractId: VAULT,
+        pagingToken: String(index + 1),
+        ledger: 10 + index,
+      })
+    )
+    const calls = []
+    const server = pagedServer(records, calls, 100)
+
+    const out = await queryAgentsByOwner(owner, { server, startLedger: 5, limit: 2 })
+
+    expect(out).toEqual(agents)
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ startLedger: 5, limit: 2 })
+    expect(calls[0].cursor).toBeUndefined()
+    expect(calls[1]).toMatchObject({ cursor: '2', limit: 2 })
+    expect(calls[1].startLedger).toBeUndefined()
+  })
+
+  it('rejects instead of reporting a truncated list when the page bound is reached', async () => {
+    const server = endlessServer()
+    await expect(
+      queryAgentsByOwner('GOWNER', {
+        server,
+        startLedger: 5,
+        limit: 2,
+        maxPages: 2,
+      })
+    ).rejects.toThrow(/incomplete/i)
+    expect(server.getEvents).toHaveBeenCalledTimes(2)
+  })
+
+  it('rejects instead of reporting a partial list when a continuation page fails', async () => {
+    const owner = 'GOWNER'
+    const rec = fakeRecord({
+      type: 'agent_authorized',
+      fields: { owner, agent: agent, vault: VAULT },
+      contractId: VAULT,
+      pagingToken: '1',
+      ledger: 10,
+    })
+    const server = {
+      getEvents: vi
+        .fn()
+        .mockResolvedValueOnce({ events: [rec], cursor: 'C1', latestLedger: 50 })
+        .mockRejectedValueOnce(new Error('continuation down')),
+    }
+    await expect(queryAgentsByOwner(owner, { server, startLedger: 5, limit: 2 })).rejects.toThrow(
+      'continuation down'
+    )
   })
 })
 
@@ -175,6 +404,76 @@ describe('discoverAgentsFromVault — bounded, abortable holder verification', (
 
     await expect(operation).rejects.toBe(reason)
     expect(started).toHaveLength(8)
+  })
+
+  it('paginates vault_deposit events through cursor pages with the request limit', async () => {
+    const records = vaultDepositRecords(3)
+    const addresses = records.map((record) => decodeEvent(record).data.holder)
+    const calls = []
+    const server = pagedServer(records, calls, 1_000)
+
+    const result = await discoverAgentsFromVault('GOWNER', {
+      server,
+      startLedger: 100,
+      limit: 2,
+      readScope: async () => ({ owner: 'GOWNER' }),
+    })
+
+    expect(result).toEqual(addresses)
+    expect(calls).toHaveLength(2)
+    expect(calls[0]).toMatchObject({ startLedger: 100, limit: 2 })
+    expect(calls[0].cursor).toBeUndefined()
+    expect(calls[1]).toMatchObject({ cursor: '2', limit: 2 })
+    expect(calls[1].startLedger).toBeUndefined()
+  })
+
+  it('rejects an incomplete vault scan at the page bound and on continuation failure', async () => {
+    const readScope = vi.fn(async () => ({ owner: 'GOWNER' }))
+    await expect(
+      discoverAgentsFromVault('GOWNER', {
+        server: endlessServer(),
+        startLedger: 100,
+        limit: 2,
+        maxPages: 2,
+        readScope,
+      })
+    ).rejects.toThrow(/incomplete/i)
+    expect(readScope).not.toHaveBeenCalled()
+
+    const rec = vaultDepositRecords(1)[0]
+    const server = {
+      getEvents: vi
+        .fn()
+        .mockResolvedValueOnce({ events: [rec], cursor: 'C1', latestLedger: 1_000 })
+        .mockRejectedValueOnce(new Error('continuation down')),
+    }
+    await expect(
+      discoverAgentsFromVault('GOWNER', { server, startLedger: 100, limit: 2, readScope })
+    ).rejects.toThrow('continuation down')
+    expect(readScope).not.toHaveBeenCalled()
+  })
+
+  it('aborts a pending page request without fetching the next page', async () => {
+    const page = deferred()
+    const controller = new AbortController()
+    const server = {
+      getEvents: vi.fn(async (req) => {
+        if (!req.cursor) return page.promise
+        return { events: [], cursor: 'next', latestLedger: 1_000 }
+      }),
+    }
+    const operation = discoverAgentsFromVault('GOWNER', {
+      server,
+      startLedger: 100,
+      limit: 2,
+      signal: controller.signal,
+      readScope: async () => ({ owner: 'GOWNER' }),
+    })
+    await waitUntil(() => server.getEvents.mock.calls.length === 1)
+    const reason = new Error('stopped')
+    controller.abort(reason)
+    await expect(operation).rejects.toBe(reason)
+    expect(server.getEvents).toHaveBeenCalledTimes(1)
   })
 })
 

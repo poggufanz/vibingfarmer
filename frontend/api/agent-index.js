@@ -635,7 +635,7 @@ export default async function handler(req, res, { rateLimitImpl = durableRateLim
       scopeReader: ({ bridgeAgent }) =>
         readContract({ contract: bridgeAgent, method: 'scope_of', server }),
       poolTargets: POOL_TARGETS,
-      scopeRequirements: SCOPE_REQUIREMENTS,
+      scopeRequirements: SCOPE_REQUIREMENTS(req),
     })
     return json(res, out.status, out.body)
   }

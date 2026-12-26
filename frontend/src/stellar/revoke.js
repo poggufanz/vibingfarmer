@@ -137,18 +137,26 @@ export function subscribeAgentRevoked(
     const s = server || (await rpcServer())
     // Start from "now" so we don't replay historical revocations on mount.
     let from = startLedger || (await s.getLatestLedger()).sequence
+    let cursor = null
     while (!stopped) {
       try {
         const out = await poll({
           server: s,
-          startLedger: from,
+          ...(cursor ? { cursor } : { startLedger: from }),
           seen,
           topics: [[AGENT_REVOKED_TOPIC]],
         })
         seen = out.seen || seen
-        if (out.latestLedger) from = out.latestLedger + 1 // next window starts after this one
         if (stopped) break
         for (const agent of revokedAgentsForOwner(out.events || [], owner)) cb(agent)
+        if (out.complete === false) {
+          // The scan stopped before the tip. Keep the unread continuation cursor and never
+          // advance `from` to latestLedger+1, or unread revocations between them would be lost.
+          if (out.cursor) cursor = out.cursor
+        } else {
+          cursor = null
+          if (out.latestLedger) from = out.latestLedger + 1 // next window starts after this one
+        }
       } catch {
         // transient RPC failure — keep polling, the next window catches up.
       }

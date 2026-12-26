@@ -1627,6 +1627,113 @@ describe('active account application state', () => {
     })
   })
 
+  it('uses the settled dispatch results for fallback positions and council outcome before React commits events', async () => {
+    localStorage.setItem(
+      'yv_playbook_v2',
+      JSON.stringify({
+        rules: [
+          {
+            id: 'r-test',
+            role: 'risk',
+            category: 'risk',
+            text: 'test rule',
+            helpful: 0,
+            harmful: 0,
+            evals: 0,
+            status: 'active',
+            origin: 'grown',
+            createdAt: 1,
+          },
+        ],
+        legacyFolded: true,
+      })
+    )
+    const { councilReview } = await import('../../strategy/councilReview.js')
+    councilReview.mockResolvedValueOnce({
+      verdict: 'keep',
+      resolvedBy: 'test',
+      citedRules: ['r-test'],
+    })
+    render(
+      <MemoryRouter
+        initialEntries={['/strategy']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <App />
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(mountedState().owner).toBe(G.address))
+    saveRisksAck({ owner: G.address })
+
+    const plan = normalizeStrategyPlan({
+      runId: 'run-exec-done-summary',
+      risk: 'low',
+      stellarUnits: 100_000_000n,
+    })
+    await act(async () => {
+      mountedHarness.routeProps.onAcceptPlan({ plan, fingerprint: 'PLAN-EXEC-DONE' })
+    })
+    await waitFor(() => expect(mountedState().stage).toBe('protect'))
+    await waitFor(() => expect(councilReview).toHaveBeenCalled())
+
+    await act(async () => {
+      await mountedHarness.routeProps.protectProps.onRetryPreflight({ durationSeconds: 3600 })
+    })
+    let confirmation
+    await act(async () => {
+      confirmation = mountedHarness.routeProps.protectProps.onRequestGrant()
+      confirmation.catch(() => {})
+      await Promise.resolve()
+    })
+    await waitFor(() => expect(mountedHarness.orchestratorConfig).not.toBeNull())
+    const orchestrator = mountedHarness.orchestratorConfig
+    await act(async () => {
+      orchestrator.onEvent('grant-confirmed', { agentAddresses: ['CAGENT'] })
+      await confirmation
+    })
+
+    const originalWorker = globalThis.Worker
+    globalThis.Worker = class {
+      postMessage() {}
+      terminate() {}
+    }
+    vi.useFakeTimers()
+    try {
+      await act(async () => {
+        mountedHarness.dispatch.resolve({
+          completed: plan.agents.length,
+          failed: 0,
+          permission: {
+            mode: 'fresh',
+            txHash: 'HGRANT',
+            agentAddresses: ['CAGENT'],
+          },
+          results: plan.agents.map((agent) => ({
+            allocationId: agent.allocationId,
+            success: true,
+          })),
+        })
+        await vi.advanceTimersByTimeAsync(7000)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+    } finally {
+      vi.useRealTimers()
+      if (originalWorker === undefined) delete globalThis.Worker
+      else globalThis.Worker = originalWorker
+    }
+
+    const persisted = JSON.parse(
+      localStorage.getItem(`yv_positions_${G.address.toLowerCase()}`) || '{}'
+    )
+    expect(Object.values(persisted.data || {})).toEqual([
+      expect.objectContaining({ balance: plan.amount.units }),
+    ])
+    const playbook = JSON.parse(localStorage.getItem('yv_playbook_v2') || '{}')
+    const rule = playbook.rules.find((entry) => entry.id === 'r-test')
+    expect(rule).toMatchObject({ helpful: 1, harmful: 0 })
+  })
+
   it('testnet plan generation reads pool state fresh and rejects with the exact gate message on read failure', async () => {
     render(
       <MemoryRouter

@@ -23,6 +23,10 @@ const WATCHED = [
   SOROBAN_ATTESTATION_ADDRESS,
 ]
 
+// Explicit bound on cursor pagination so a misbehaving server can never loop forever. Matches
+// routerEvents.js's/allowanceEventStore.js's runaway backstop for full retention scans.
+export const MAX_EVENT_PAGES = 250
+
 function abortReason(signal) {
   return signal?.reason ?? new DOMException('Aborted', 'AbortError')
 }
@@ -46,6 +50,64 @@ async function awaitWithAbort(promise, signal) {
   }
 }
 
+async function scanEventPages({
+  server,
+  startLedger,
+  cursor,
+  filters,
+  limit,
+  signal,
+  maxPages = MAX_EVENT_PAGES,
+  onPage,
+}) {
+  let nextCursor = cursor
+  let latestLedger
+  let lastSuccessfulCursor = cursor
+  for (let page = 0; page < maxPages; page += 1) {
+    throwIfAborted(signal)
+    const request = nextCursor
+      ? { filters, cursor: nextCursor, limit } // cursor mode: startLedger MUST be omitted
+      : { startLedger, filters, limit }
+    let res
+    try {
+      res = await awaitWithAbort(server.getEvents(request), signal)
+    } catch (error) {
+      throwIfAborted(signal)
+      if (page === 0) throw error
+      return {
+        complete: false,
+        cursor: nextCursor,
+        latestLedger,
+        error,
+      }
+    }
+    throwIfAborted(signal)
+    if (res?.latestLedger != null && Number.isFinite(Number(res.latestLedger))) {
+      latestLedger = Number(res.latestLedger)
+    }
+    await onPage(res?.events || [], res)
+    throwIfAborted(signal)
+    const responseCursor = typeof res?.cursor === 'string' && res.cursor ? res.cursor : null
+    if (!responseCursor || responseCursor === nextCursor) {
+      return { complete: true, cursor: responseCursor ?? nextCursor, latestLedger }
+    }
+    nextCursor = responseCursor
+    lastSuccessfulCursor = responseCursor
+  }
+  throwIfAborted(signal)
+  return { complete: false, cursor: lastSuccessfulCursor, latestLedger }
+}
+
+function eventScanIncompleteError(result, source) {
+  const detail = result?.error?.message ? `: ${result.error.message}` : ''
+  const error = new Error(
+    `event scan incomplete for ${source}${result?.complete === false && !result?.error ? ' (page limit reached)' : ''}${detail}`
+  )
+  error.code = 'VF_EVENT_SCAN_INCOMPLETE'
+  if (result?.error) error.cause = result.error
+  return error
+}
+
 const readAgentScope = (agent, { server }) =>
   readContract({ contract: agent, method: 'scope_of', server })
 
@@ -61,7 +123,7 @@ export function decodeEvent(rec) {
     type,
     contract: rec.contractId,
     ledger: rec.ledger,
-    cursor: rec.pagingToken,
+    cursor: rec.pagingToken ?? rec.id,
     txHash: rec.txHash,
     data,
   }
@@ -96,10 +158,13 @@ export function eventToGraphDelta(e) {
 }
 
 /**
- * Poll new contract events for the watched contracts. Caller persists `seen` + `startLedger`
- * across calls. `seen` dedups across overlapping windows (getEvents is inclusive at the edges).
- * @param {{ server?: object, startLedger: number, seen?: Set<string>, limit?: number }} p
- * @returns {Promise<{ events: Array, deltas: Array, seen: Set<string>, latestLedger: number }>}
+ * Poll new contract events for the watched contracts. Caller persists `seen` + `startLedger` (or
+ * the returned continuation `cursor`) across calls. `seen` dedups across overlapping windows
+ * (getEvents is inclusive at the edges). Follows cursor pages up to MAX_EVENT_PAGES; `complete`
+ * is false when the page bound is reached or a continuation page fails, in which case `cursor`
+ * points at the next unread page. `signal` aborts promptly between/within pages.
+ * @param {{ server?: object, startLedger?: number, cursor?: string, seen?: Set<string>, limit?: number, topics?: any, signal?: AbortSignal, maxPages?: number }} p
+ * @returns {Promise<{ events: Array, deltas: Array, seen: Set<string>, latestLedger: number, cursor: string|null, complete: boolean, error?: Error }>}
  */
 /**
  * Query Registry for all agent_authorized events belonging to a given owner.
@@ -110,7 +175,10 @@ export function eventToGraphDelta(e) {
  * @param {{ server?: object, startLedger?: number }} [opts]
  * @returns {Promise<string[]>} de-duped agent C... addresses
  */
-export async function queryAgentsByOwner(ownerAddr, { server, startLedger, signal } = {}) {
+export async function queryAgentsByOwner(
+  ownerAddr,
+  { server, startLedger, signal, limit = 200, maxPages = MAX_EVENT_PAGES } = {}
+) {
   if (!ownerAddr) return []
   throwIfAborted(signal)
   const s = server || (await awaitWithAbort(rpcServer(), signal))
@@ -119,32 +187,41 @@ export async function queryAgentsByOwner(ownerAddr, { server, startLedger, signa
     startLedger = Math.max(1, Number(meta.sequence) - 100000)
   }
   const topic = symbolScVal('agent_authorized').toXDR('base64')
-  const res = await awaitWithAbort(
-    s.getEvents({
-      startLedger,
-      filters: [
-        {
-          type: 'contract',
-          contractIds: [SOROBAN_REGISTRY_ADDRESS],
-          topics: [[topic]],
-        },
-      ],
-      limit: 200,
-    }),
-    signal
-  )
-  const seen = new Set()
+  const filters = [
+    {
+      type: 'contract',
+      contractIds: [SOROBAN_REGISTRY_ADDRESS],
+      topics: [[topic]],
+    },
+  ]
+  const records = []
+  const scan = await scanEventPages({
+    server: s,
+    startLedger,
+    filters,
+    limit,
+    signal,
+    maxPages,
+    onPage: (events) => {
+      records.push(...events)
+    },
+  })
+  if (!scan.complete) throw eventScanIncompleteError(scan, 'agent registry')
+  const seenPt = new Set()
+  const seenAgents = new Set()
   const agents = []
-  for (const rec of res.events || []) {
-    const pt = rec.pagingToken
-    if (seen.has(pt)) continue
-    seen.add(pt)
+  for (const rec of records) {
+    const pt = rec.pagingToken ?? rec.id
+    if (pt != null) {
+      if (seenPt.has(pt)) continue
+      seenPt.add(pt)
+    }
     const e = decodeEvent(rec)
     if (e.type !== 'agent_authorized') continue
     if (e.data?.owner?.toLowerCase() !== ownerAddr.toLowerCase()) continue
     const agent = e.data?.agent
-    if (agent && !seen.has(agent)) {
-      seen.add(agent)
+    if (agent && !seenAgents.has(agent)) {
+      seenAgents.add(agent)
       agents.push(agent)
     }
   }
@@ -165,7 +242,14 @@ export async function queryAgentsByOwner(ownerAddr, { server, startLedger, signa
  */
 export async function discoverAgentsFromVault(
   ownerAddr,
-  { server, startLedger, signal, readScope = readAgentScope } = {}
+  {
+    server,
+    startLedger,
+    signal,
+    readScope = readAgentScope,
+    limit = 200,
+    maxPages = MAX_EVENT_PAGES,
+  } = {}
 ) {
   if (!ownerAddr) return []
   throwIfAborted(signal)
@@ -184,33 +268,41 @@ export async function discoverAgentsFromVault(
     startLedger,
     '- latest'
   )
-  const res = await awaitWithAbort(
-    s.getEvents({
-      startLedger,
-      filters: [
-        {
-          type: 'contract',
-          contractIds: [SOROBAN_ACTIVE_VAULT_ADDRESS],
-          topics: [[topic]],
-        },
-      ],
-      limit: 200,
-    }),
-    signal
-  )
-  console.log('[discover] vault_deposit events count:', res.events?.length)
-  if (res.events?.length) {
+  const filters = [
+    {
+      type: 'contract',
+      contractIds: [SOROBAN_ACTIVE_VAULT_ADDRESS],
+      topics: [[topic]],
+    },
+  ]
+  const records = []
+  const scan = await scanEventPages({
+    server: s,
+    startLedger,
+    filters,
+    limit,
+    signal,
+    maxPages,
+    onPage: (events) => {
+      records.push(...events)
+    },
+  })
+  if (!scan.complete) throw eventScanIncompleteError(scan, 'vault deposits')
+  console.log('[discover] vault_deposit events count:', records.length)
+  if (records.length) {
     console.log(
       '[discover] first event raw:',
-      JSON.stringify(res.events[0], (k, v) => (typeof v === 'bigint' ? v.toString() : v), 2)
+      JSON.stringify(records[0], (k, v) => (typeof v === 'bigint' ? v.toString() : v), 2)
     )
   }
   const seenPt = new Set()
   const agentSet = new Set()
-  for (const rec of res.events || []) {
-    const pt = rec.pagingToken
-    if (seenPt.has(pt)) continue
-    seenPt.add(pt)
+  for (const rec of records) {
+    const pt = rec.pagingToken ?? rec.id
+    if (pt != null) {
+      if (seenPt.has(pt)) continue
+      seenPt.add(pt)
+    }
     const e = decodeEvent(rec)
     if (e.type !== 'vault_deposit') continue
     console.log('[discover] decoded event type:', e.type, 'keys:', Object.keys(e.data))
@@ -323,24 +415,47 @@ export async function discoverAgentsFromHorizon(ownerAddr, { horizon, rpc } = {}
 // filter across ALL contracts — needed for per-run AgentAccount events, whose fresh
 // addresses are never in the WATCHED list. Default (no topics) keeps the WATCHED-contract
 // filter the graph indexer uses.
-export async function pollEvents({ server, startLedger, seen = new Set(), limit = 100, topics }) {
-  const s = server || (await rpcServer())
+export async function pollEvents({
+  server,
+  startLedger,
+  cursor,
+  seen = new Set(),
+  limit = 100,
+  topics,
+  signal,
+  maxPages = MAX_EVENT_PAGES,
+}) {
+  throwIfAborted(signal)
+  const s = server || (await awaitWithAbort(rpcServer(), signal))
   const filter = topics ? { type: 'contract', topics } : { type: 'contract', contractIds: WATCHED }
-  const res = await s.getEvents({
+  const fresh = []
+  const scan = await scanEventPages({
+    server: s,
     startLedger,
+    cursor,
     filters: [filter],
     limit,
+    signal,
+    maxPages,
+    onPage: (records) => {
+      for (const rec of records) {
+        const token = rec.pagingToken ?? rec.id
+        if (token != null) {
+          if (seen.has(token)) continue
+          seen.add(token)
+        }
+        fresh.push(decodeEvent(rec))
+      }
+    },
   })
-  const fresh = []
-  for (const rec of res.events || []) {
-    if (seen.has(rec.pagingToken)) continue
-    seen.add(rec.pagingToken)
-    fresh.push(decodeEvent(rec))
-  }
-  return {
+  const out = {
     events: fresh,
     deltas: fresh.map(eventToGraphDelta),
     seen,
-    latestLedger: res.latestLedger,
+    latestLedger: scan.latestLedger,
+    cursor: scan.cursor ?? null,
+    complete: scan.complete,
   }
+  if (scan.error) out.error = scan.error
+  return out
 }
