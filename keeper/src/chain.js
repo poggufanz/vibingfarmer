@@ -12,6 +12,7 @@
 // fetching the live vault's instance storage and observing exactly that shape.
 import {
   rpc,
+  Account,
   Contract,
   TransactionBuilder,
   Keypair,
@@ -139,13 +140,34 @@ function i128VecScVal(values) {
   return xdr.ScVal.scvVec(values.map((v) => i128ScVal(v)));
 }
 
+// Simulation reads do not need the latest account sequence: any sequence builds a valid
+// read-only simulation transaction. Cache the source account per RPC server (one per tick/read
+// pass) so getAccount runs at most once per tick instead of once per simulated call; submit()
+// still fetches a fresh account for every real transaction.
+const simSourceAccountCache = new WeakMap();
+
+function simulationAccount(server, simSource) {
+  let bySource = simSourceAccountCache.get(server);
+  if (!bySource) {
+    bySource = new Map();
+    simSourceAccountCache.set(server, bySource);
+  }
+  if (!bySource.has(simSource)) {
+    bySource.set(
+      simSource,
+      server.getAccount(simSource).then((account) => new Account(simSource, account.sequenceNumber()))
+    );
+  }
+  return bySource.get(simSource);
+}
+
 /**
  * Simulate a read-only contract call and decode the return value. Throws on simulation error —
  * callers decide whether that's fatal (idle/strategy balance) or best-effort (APR/emissions/
  * quote — wrapped by `bestEffort` below).
  */
 async function simCall(server, env, simSource, contractId, method, args = []) {
-  const account = await server.getAccount(simSource);
+  const account = await simulationAccount(server, simSource);
   const tx = new TransactionBuilder(account, {
     fee: BASE_FEE,
     networkPassphrase: env.NETWORK_PASSPHRASE,
