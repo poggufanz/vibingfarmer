@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: a1aabcd0b5b6c2bcb7f9a8cba5d83c0ab09575e1
+          fetch-depth: 0
           persist-credentials: false
           submodules: ${{ matrix.group == 'foundry' }}
       - name: Runner

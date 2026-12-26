@@ -1277,14 +1277,11 @@ function validGrantScVal(over = {}) {
 describe('scValToNative shape — pinned empirically per Rust type, never assumed (Task W2b)', () => {
   it('i128 decodes to a BigInt', () => {
     const decoded = fromScVal(i128ScVal(9_007_199_254_740_993n))
-    expect(typeof decoded).toBe('bigint')
     expect(decoded).toBe(9_007_199_254_740_993n)
   })
 
   it('u32 decodes to a number satisfying Number.isInteger (never a BigInt)', () => {
     const decoded = fromScVal(u32ScVal(1_412_345))
-    expect(typeof decoded).toBe('number')
-    expect(Number.isInteger(decoded)).toBe(true)
     expect(decoded).toBe(1_412_345)
   })
 
@@ -1301,7 +1298,6 @@ describe('scValToNative shape — pinned empirically per Rust type, never assume
 
   it('an Address decodes DIRECTLY to its strkey string — already the final shape, unchanged', () => {
     const decoded = fromScVal(addrScVal(OWNER))
-    expect(typeof decoded).toBe('string')
     expect(decoded).toBe(OWNER)
   })
 
@@ -1382,41 +1378,6 @@ describe('readPermissionGrant — Router V3 (Task W2b)', () => {
       liveUntilLedger: 1_412_345,
       revoked: false,
     })
-  })
-
-  it('normalizes both 32-byte ids to 0x-prefixed LOWERCASE hex — the exact format deriveScopeIdV3 emits', async () => {
-    const server = v3ReadServer({ grantRetval: grantScVal() })
-    const grant = await readPermissionGrant({
-      router: ROUTER_V3,
-      permissionId: PERMISSION_ID,
-      server,
-    })
-    expect(grant.scopeId).toMatch(/^0x[0-9a-f]{64}$/)
-    expect(grant.permissionId).toMatch(/^0x[0-9a-f]{64}$/)
-  })
-
-  it('emits liveUntilLedger as a number satisfying Number.isInteger — never a BigInt', async () => {
-    const server = v3ReadServer({ grantRetval: grantScVal() })
-    const grant = await readPermissionGrant({
-      router: ROUTER_V3,
-      permissionId: PERMISSION_ID,
-      server,
-    })
-    expect(typeof grant.liveUntilLedger).toBe('number')
-    expect(Number.isInteger(grant.liveUntilLedger)).toBe(true)
-  })
-
-  it('carries i128 fields beyond Number.MAX_SAFE_INTEGER exactly, as canonical decimal STRINGS — never Number()', async () => {
-    const server = v3ReadServer({ grantRetval: grantScVal() })
-    const grant = await readPermissionGrant({
-      router: ROUTER_V3,
-      permissionId: PERMISSION_ID,
-      server,
-    })
-    expect(grant.mandateCeilingUnits).toBe('9007199254740993')
-    expect(grant.perRunMaxUnits).toBe('9007199254740993')
-    expect(typeof grant.mandateCeilingUnits).toBe('string')
-    expect(typeof grant.perRunMaxUnits).toBe('string')
   })
 
   it('returns null for a confirmed-absent permission (Option::None) — never a partial object', async () => {

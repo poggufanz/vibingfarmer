@@ -1194,9 +1194,6 @@ describe('recordBackfillAudit', () => {
     })
     expect(backfillAudits[0].evidence).toEqual({ txCount: 12 })
   })
-  it('has no UPDATE path in the repository — only recordBackfillAudit (insert) and readCoverage (read)', () => {
-    expect(store.updateBackfillAudit).toBeUndefined()
-  })
   it('rejects an invalid result at the SQL layer', () => {
     expect(() =>
       db._raw

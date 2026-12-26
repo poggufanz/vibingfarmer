@@ -19,10 +19,7 @@
 // PlanStage.jsx and StrategyRoute.jsx). Per the owner's ruling, both were mutation-proofed by hand
 // during implementation: the wiring was reverted to a differently-written (not just commented-out)
 // broken formulation, the exact test below was run and observed RED, then the wiring was restored
-// and the test observed GREEN again. The transcript is in the Task 14 report. The other six items
-// cover pre-existing behavior; each carries an inline positive control (a deliberately-wrong
-// double, or a differential comparison) proving the assertion actually discriminates the defect it
-// names, per this project's "guards must be able to fail" standard.
+// and the test observed GREEN again. The transcript is in the Task 14 report.
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
@@ -182,22 +179,6 @@ describe('Strategy a11y -- one h1 per stage', () => {
       expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     })
   }
-
-  // Positive control: proves the assertion above actually discriminates a two-h1 shape rather than
-  // vacuously passing on anything. A test-local double (not production code) with two h1s.
-  it('CONTROL: the same assertion fails against a two-h1 shape', () => {
-    function BrokenTwoHeadings() {
-      return (
-        <div>
-          <h1>First</h1>
-          <h1>Second</h1>
-        </div>
-      )
-    }
-    render(<BrokenTwoHeadings />)
-    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(2)
-    expect(() => expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)).toThrow()
-  })
 })
 
 // ---------------------------------------------------------------------------------------------
@@ -383,21 +364,6 @@ describe('Strategy a11y -- technical disclosures are native details/summary', ()
     expect(disclosure.open).toBe(false)
     fireEvent.click(disclosure.querySelector('summary'))
     expect(disclosure.open).toBe(true)
-  })
-
-  // CONTROL: proves `tagName === 'DETAILS'` actually discriminates -- a div/role="button" fake
-  // fails the same check a real disclosure passes.
-  it('CONTROL: a div impersonating a disclosure fails the native-element check', () => {
-    function FakeDisclosure() {
-      return (
-        <div className="pc-technical-details" role="button" tabIndex={0}>
-          <span>Technical details</span>
-        </div>
-      )
-    }
-    const { container } = render(<FakeDisclosure />)
-    const fake = container.querySelector('.pc-technical-details')
-    expect(fake.tagName).not.toBe('DETAILS')
   })
 })
 

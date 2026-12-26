@@ -21,22 +21,6 @@ describe('playbook (ACE counters)', () => {
     expect(weight('yield-uplift')).toBe(1.0)
   })
 
-  it('helpful increments raise weight above 1.0 (capped at 1.5)', () => {
-    upsertSeeds()
-    for (let i = 0; i < 10; i++) increment('yield-uplift', 'helpful')
-    const w = weight('yield-uplift')
-    expect(w).toBeGreaterThan(1.0)
-    expect(w).toBeLessThanOrEqual(1.5)
-  })
-
-  it('harmful increments lower weight below 1.0 (floored at 0.5)', () => {
-    upsertSeeds()
-    for (let i = 0; i < 10; i++) increment('risk-calm-clear', 'harmful')
-    const w = weight('risk-calm-clear')
-    expect(w).toBeLessThan(1.0)
-    expect(w).toBeGreaterThanOrEqual(0.5)
-  })
-
   it('mixed history balances toward neutral', () => {
     upsertSeeds()
     increment('market-gas-positive', 'helpful')

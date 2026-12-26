@@ -13,20 +13,13 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { WalletOnboarding } from '../WalletOnboarding.jsx'
-import { launchRealChromium, buildHarnessHtml, sweep320 } from '../testSupport/sweep320.js'
+import { renderStatesToHtml, sweep320 } from '../testSupport/sweep320.js'
+import { checkWalletStyles, withPopupStyles } from '../testSupport/walletStyles.js'
 
 afterEach(cleanup)
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const POPUP_PATH = path.resolve(here, '../../../../extension/popup.jsx')
-const WALLET_CSS_PATH = path.resolve(here, '../../../../extension/wallet.css')
-
-function buildWalletHarnessHtml(bodyHtml) {
-  return buildHarnessHtml(bodyHtml).replace(
-    '</head>',
-    `<style>${fs.readFileSync(WALLET_CSS_PATH, 'utf8')}</style></head>`
-  )
-}
 
 // Real shape resolveActiveAccount emits for 'selection-required' (activeAccount.js:21-23,:114).
 const G_ACCOUNT = {
@@ -373,30 +366,6 @@ describe('WalletOnboarding — rejection checklist items 5/6/7 across the entire
     expect(source).toMatch(/pc-backup-progress--three/)
   })
 
-  // The exact regressions VF Wallet Task 8 (73802e8) deliberately deferred to this task:
-  // popup.jsx's shared CSS carried an entry-fade keyframe applied to every .vf-screen (item 7) and
-  // an infinite gradient animation on the primary button (item 6). Run against the pre-fix tree,
-  // these assertions were genuinely red (not synthetic) -- confirmed while writing this guard.
-  // `screenIn`/`btn-lava` are checked file-wide (their @keyframes definitions and every usage must
-  // both be gone); the gradient/infinite check is scoped to the actual button rules. Fix loop 1
-  // (M1) also flattened the one surviving non-button gradient (.vf-token-icon.unknown's fallback
-  // avatar background) to a solid color -- see the dedicated assertion below -- so popup.jsx now
-  // declares no gradient anywhere, not just off of buttons.
-  it('popup.jsx no longer declares the screenIn entry animation or the infinite btn-lava button animation', () => {
-    const source = stripComments(fs.readFileSync(POPUP_PATH, 'utf8'))
-    expect(source).not.toMatch(/\bscreenIn\b/i)
-    expect(source).not.toMatch(/\bbtn-lava\b/i)
-    const buttonRules = ['.btn-primary', '.vf-btn.primary', '.btn-ghost', '.vf-btn.ghost']
-      .map((selector) => {
-        const escaped = selector.replace(/[.]/g, '\\.')
-        const re = new RegExp(`${escaped}[a-zA-Z:().-]*\\{[^}]*\\}`, 'g')
-        return source.match(re)?.join('\n') ?? ''
-      })
-      .join('\n')
-    expect(buttonRules).not.toMatch(/gradient/i)
-    expect(buttonRules).not.toMatch(/infinite/i)
-  })
-
   // M1 (VF Wallet Task 9 fix loop 1): the contract's non-negotiable visual signature bans
   // gradients outright ("No gradients, glow, glass blur..."), not just on buttons. The one
   // surviving gradient in the extension (.vf-token-icon.unknown's fallback avatar background) is
@@ -404,26 +373,6 @@ describe('WalletOnboarding — rejection checklist items 5/6/7 across the entire
   it('M1: popup.jsx declares no gradient anywhere, not just off of buttons', () => {
     const source = stripComments(fs.readFileSync(POPUP_PATH, 'utf8'))
     expect(source).not.toMatch(/gradient/i)
-  })
-
-  // Decorative net-dot and blinking marker elements Task 8 also deferred here.
-  it('popup.jsx no longer renders the decorative net-dot dot or the blinking marker element', () => {
-    const source = stripComments(fs.readFileSync(POPUP_PATH, 'utf8'))
-    expect(source).not.toMatch(/net-dot/i)
-    expect(source).not.toMatch(/marker\s+blink/i)
-    expect(source).not.toMatch(/@keyframes\s+blink\b/i)
-  })
-
-  // Item 5: the specific popup.jsx regression Task 8 deferred -- the shared .pending status line
-  // (used by the passkey creating/signing-pending/loading screens) set font-family:var(--mono) on
-  // plain English status text ("working…", "loading…", ceremony status). Scoped to the
-  // .pending{...} rule itself so this can never false-positive on the many correct,
-  // contract-required mono rules elsewhere (.mono/.addr/.pc-technical) that legitimately style
-  // real technical/secret data. Not comment-stripped: this checks the literal CSS rule text.
-  it('item 5: popup.jsx no longer styles the shared friendly status line in monospace', () => {
-    const source = fs.readFileSync(POPUP_PATH, 'utf8')
-    const pendingRule = source.match(/\.pending\{[^}]*\}/)?.[0] ?? ''
-    expect(pendingRule).not.toMatch(/font-family:\s*var\(--mono\)/i)
   })
 
   it('item 5: friendly onboarding copy never renders inside a monospace/technical wrapper', () => {
@@ -447,13 +396,7 @@ describe('WalletOnboarding — rejection checklist items 5/6/7 across the entire
 })
 
 // ---------------------------------------------------------------------------------------------
-// Real-browser guards (320px layout via the shared sweep320 helper -- VF Wallet Task 12, Part A1
-// -- plus items 6/7 as jsdom cannot compute either): same launch mechanism MyMoneyRoute.test.jsx's/
-// PlanStage.test.jsx's G1 guard already use, reused verbatim rather than reinvented. WalletShell
-// carries its own <style> (popup.html loads neither wallet.css nor pocket-crew.css -- see
-// WalletShell.jsx's header), so `container.innerHTML` after a render already includes the real,
-// complete stylesheet -- no separate CSS file to concatenate.
-// ---------------------------------------------------------------------------------------------
+// These states cover the React screens and the account picker in Chromium.
 const ONBOARDING_STATES = [
   ['choose', { view: 'choose', onChooseStandard: () => {}, onChoosePasskey: () => {} }],
   [
@@ -485,162 +428,47 @@ const ONBOARDING_STATES = [
   ['passkey-error', { view: 'passkey-error', passkeyError: 'Passkey unavailable' }],
 ]
 
-describe('WalletOnboarding — real-browser 320px layout guard, per onboarding/account-picker state', () => {
-  it('creates no horizontal overflow at 320px for every state built', async () => {
-    const results = []
-    for (const [label, props] of ONBOARDING_STATES) {
-      const { container, unmount } = render(<WalletOnboarding {...props} />)
-      results.push([label, container.innerHTML])
-      unmount()
-    }
-    await sweep320(results, { logPrefix: 'WalletOnboarding' })
-  }, 60000)
-})
+function renderOnboardingStates() {
+  return withPopupStyles(
+    renderStatesToHtml(
+      ONBOARDING_STATES.map(([label, props]) => [
+        label,
+        <WalletOnboarding key={label} {...props} />,
+      ]),
+      render
+    )
+  )
+}
 
-describe('WalletOnboarding — real-Chromium proof of rejection-checklist item 5 (jsdom cannot see this)', () => {
-  // VF Wallet Task 9 fix loop 1: HonestyLabels.jsx applied a hardcoded JetBrains Mono
-  // font-family to six friendly-prose <p> elements. Two of them (the testnet/protocol labels)
-  // rendered in mono on 5 of 8 states in real Chromium, with no .pc-technical ancestor -- the
-  // exact rejection-checklist item 5 condition ("Body or friendly copy uses monospace"). jsdom's
-  // getComputedStyle cannot resolve font-family reliably (same trap items 6/7 hit above), so this
-  // is measured the same way: real Chromium, across every one of the eight onboarding states.
-  it('no text outside .pc-technical/code/pre computes a JetBrains Mono font-family, in any of the 8 states', async () => {
-    const results = []
-    for (const [label, props] of ONBOARDING_STATES) {
-      const { container, unmount } = render(<WalletOnboarding {...props} />)
-      results.push([label, container.innerHTML])
-      unmount()
-    }
+it('fits every onboarding state in a 320px wallet', async () => {
+  await sweep320(renderOnboardingStates(), { logPrefix: 'WalletOnboarding' })
+}, 60000)
 
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildWalletHarnessHtml(html))
-        const monoOffenders = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .filter((el) => el.children.length === 0 && el.textContent.trim())
-            .filter((el) => !el.closest('.pc-technical, code, pre'))
-            .map((el) => ({
-              text: el.textContent.trim().slice(0, 40),
-              fontFamily: getComputedStyle(el).fontFamily,
-            }))
-            .filter((entry) => /jetbrains mono/i.test(entry.fontFamily))
-        )
-        expect(monoOffenders, `${label}: friendly copy rendered in JetBrains Mono`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
-
-describe('WalletOnboarding — real-Chromium proof of rejection-checklist items 6/7 (jsdom cannot see this)', () => {
-  it('no element in any critical view has a running (non-"none") animation in a real browser', async () => {
-    const criticalLabels = [
-      'standard-create',
-      'standard-import',
-      'standard-backup',
-      'standard-unlock',
-      'passkey-creating',
-    ]
-    const results = []
-    for (const [label, props] of ONBOARDING_STATES) {
-      if (!criticalLabels.includes(label)) continue
-      const { container, unmount } = render(<WalletOnboarding {...props} />)
-      results.push([label, container.innerHTML])
-      unmount()
-    }
-
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildWalletHarnessHtml(html))
-        const animating = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .map((el) => getComputedStyle(el).animationName)
-            .filter((name) => name && name !== 'none')
-        )
-        expect(animating, `${label}: entry/infinite animation found in real Chromium`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
-
-// VF Wallet Task 9 fix loop 2 (I2 re-opened): WalletShell.jsx's <style> omitted the contract's
-// `h1,h2,h3,button,input,select,textarea { font-family: var(--pc-font-body) }` (contract :199-207)
-// and `color-scheme: dark` (contract :39) entirely -- form controls do not inherit font-family, so
-// every button computed the UA default face (Arial) against Geist body text, and native controls
-// (e.g. BackupScreen.jsx:84's checkbox) rendered light-themed on the dark surface. jsdom cannot
-// resolve font-family reliably (the same trap the item-5 mono guard above documents), so this is
-// measured the same way: real Chromium, across all 8 onboarding states. This also proves the fix
-// did NOT regress the one thing that made the naive fix wrong during development: a plain
-// `.pc-wallet button/input/...` selector outranks `.pc-technical` alone on specificity and would
-// have silently switched the secret-key/mnemonic textarea (ImportScreen.jsx) and the
-// recovery-phrase confirmation inputs (BackupScreen.jsx) from mono to Geist -- caught empirically
-// before shipping, fixed with `:where()` (see WalletShell.jsx's comment on the rule).
-describe('WalletOnboarding — real-Chromium proof of the I2 fix loop 2 rules (font-family, color-scheme)', () => {
-  it('every button/input/select/textarea computes the Geist body face, except .pc-technical ones which stay mono, in all 8 states', async () => {
-    const results = []
-    for (const [label, props] of ONBOARDING_STATES) {
-      const { container, unmount } = render(<WalletOnboarding {...props} />)
-      results.push([label, container.innerHTML])
-      unmount()
-    }
-
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildWalletHarnessHtml(html))
-        const offenders = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('button, input, select, textarea'))
-            .map((el) => ({
-              tag: el.tagName,
-              technical:
-                Boolean(el.closest('.pc-technical')) || el.classList.contains('pc-technical'),
-              fontFamily: getComputedStyle(el).fontFamily,
-            }))
-            .filter((entry) =>
-              entry.technical
-                ? !/jetbrains mono/i.test(entry.fontFamily)
-                : !/geist/i.test(entry.fontFamily)
-            )
-        )
-        expect(offenders, `${label}: wrong font-family face`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-
-  it('the wallet surface computes color-scheme: dark in all 8 states', async () => {
-    const results = []
-    for (const [label, props] of ONBOARDING_STATES) {
-      const { container, unmount } = render(<WalletOnboarding {...props} />)
-      results.push([label, container.innerHTML])
-      unmount()
-    }
-
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildWalletHarnessHtml(html))
-        const colorScheme = await page.evaluate(
-          () => getComputedStyle(document.querySelector('.pc-wallet')).colorScheme
-        )
-        expect(colorScheme, `${label}: .pc-wallet color-scheme`).toBe('dark')
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
+it('preserves copy and control fonts, dark native controls and motion limits', async () => {
+  const critical = new Set([
+    'standard-create',
+    'standard-import',
+    'standard-backup',
+    'standard-unlock',
+    'passkey-creating',
+  ])
+  await checkWalletStyles(renderOnboardingStates(), {
+    critical: (label) => critical.has(label),
+    async inspect(page, label) {
+      const { wrongFonts, colorScheme } = await page.evaluate(() => {
+        const wrongFonts = Array.from(document.querySelectorAll('button, input, select, textarea'))
+          .filter((el) => {
+            const expected = el.closest('.pc-technical') ? /jetbrains mono/i : /geist/i
+            return !expected.test(getComputedStyle(el).fontFamily)
+          })
+          .map((el) => [el.tagName, getComputedStyle(el).fontFamily])
+        return {
+          wrongFonts,
+          colorScheme: getComputedStyle(document.querySelector('.pc-wallet')).colorScheme,
+        }
+      })
+      expect(wrongFonts, label).toEqual([])
+      expect(colorScheme, label).toBe('dark')
+    },
+  })
+}, 60000)

@@ -4,7 +4,8 @@ import { render, screen, fireEvent, cleanup, within } from '@testing-library/rea
 import AddAssetScreen from '../AddAssetScreen.jsx'
 import { KNOWN_ASSETS } from '../../../trustline.js'
 import { WalletShell } from '../../WalletShell.jsx'
-import { launchRealChromium, buildHarnessHtml, sweep320 } from '../../testSupport/sweep320.js'
+import { sweep320 } from '../../testSupport/sweep320.js'
+import { checkWalletStyles, withPopupStyles } from '../../testSupport/walletStyles.js'
 
 afterEach(() => {
   cleanup()
@@ -122,123 +123,17 @@ function buildAddAssetStates() {
   return results
 }
 
-describe('AddAssetScreen — real-browser 320px layout guard, per state', () => {
-  it('creates no horizontal overflow at 320px for every state built', async () => {
-    const results = buildAddAssetStates()
-    await sweep320(results, { logPrefix: 'AddAssetScreen' })
-  }, 60000)
-})
+it('fits every Add asset state in a 320px wallet', async () => {
+  await sweep320(withPopupStyles(buildAddAssetStates()), { logPrefix: 'AddAssetScreen' })
+}, 60000)
 
-describe('AddAssetScreen — real-Chromium proof of rejection-checklist item 5 (jsdom cannot see this)', () => {
-  it('no friendly copy outside .pc-technical/code/pre computes a JetBrains Mono font-family', async () => {
-    const results = buildAddAssetStates()
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const monoOffenders = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .filter((el) => el.children.length === 0 && el.textContent.trim())
-            .filter((el) => !el.closest('.pc-technical, code, pre'))
-            .map((el) => ({
-              text: el.textContent.trim().slice(0, 40),
-              fontFamily: getComputedStyle(el).fontFamily,
-            }))
-            .filter((entry) => /jetbrains mono/i.test(entry.fontFamily))
-        )
-        expect(monoOffenders, `${label}: friendly copy rendered in JetBrains Mono`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-
-  // Positive control (guard standard: verify every null result against an injected defect) --
-  // the issuer input's OWN `pc-technical` class is exactly the kind of element the check above
-  // must NOT flag; this proves the filter is doing real work (excluding a genuinely-technical
-  // field), not just finding an empty offender list because nothing on the page is ever mono.
-  it('positive control: the issuer input itself DOES compute JetBrains Mono (proves the filter excludes it correctly, not vacuously)', async () => {
-    const { container, unmount } = render(<AddAssetInShell />)
-    // buildHarnessHtml intentionally carries only the pinned body font for layout metrics; this
-    // positive control adds the technical-face declaration locally so it tests the selector filter,
-    // not whether an isolated harness happened to load the extension stylesheet.
-    const html = buildHarnessHtml(container.innerHTML).replace(
-      '</style>',
-      "input.pc-technical{font-family:'JetBrains Mono',monospace}</style>"
-    )
-    unmount()
-    const browser = await launchRealChromium()
-    try {
-      const page = await browser.newPage()
-      await page.setContent(html)
+it('keeps the issuer in monospace, friendly copy in body text and the form still', async () => {
+  await checkWalletStyles(withPopupStyles(buildAddAssetStates()), {
+    async inspect(page, label) {
       const issuerFont = await page.evaluate(
         () => getComputedStyle(document.querySelector('#add-asset-issuer')).fontFamily
       )
-      expect(issuerFont).toMatch(/jetbrains mono/i)
-      await page.close()
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
-
-describe('AddAssetScreen — real-Chromium proof of rejection-checklist items 6/7 (jsdom cannot see this)', () => {
-  it('no element in any state has a running (non-"none") animation in a real browser', async () => {
-    const results = buildAddAssetStates()
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const animating = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .map((el) => getComputedStyle(el).animationName)
-            .filter((name) => name && name !== 'none')
-        )
-        expect(animating, `${label}: entry/infinite animation found in real Chromium`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-
-  // Positive control: the check above must actually be capable of failing. Inject a real
-  // `@keyframes`-driven animation into one of this suite's own captured HTML strings (not into
-  // AddAssetScreen.jsx itself) and confirm the identical assertion reports it, before removing
-  // the injection and confirming green again -- red-then-green against the shipped, unmodified
-  // component.
-  it('positive control: the identical check DOES fail when a real animation is injected', async () => {
-    const [[, cleanHtml]] = buildAddAssetStates()
-    const mutatedHtml = cleanHtml.replace(
-      '<h2>Add asset</h2>',
-      '<style>@keyframes spin{to{transform:rotate(1turn)}}</style><h2 style="animation:spin 1s linear infinite">Add asset</h2>'
-    )
-    const browser = await launchRealChromium()
-    try {
-      const page = await browser.newPage()
-      await page.setContent(buildHarnessHtml(mutatedHtml))
-      const animating = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('*'))
-          .map((el) => getComputedStyle(el).animationName)
-          .filter((name) => name && name !== 'none')
-      )
-      expect(animating).toEqual(['spin']) // RED: caught
-
-      const cleanPage = await browser.newPage()
-      await cleanPage.setContent(buildHarnessHtml(cleanHtml))
-      const cleanAnimating = await cleanPage.evaluate(() =>
-        Array.from(document.querySelectorAll('*'))
-          .map((el) => getComputedStyle(el).animationName)
-          .filter((name) => name && name !== 'none')
-      )
-      expect(cleanAnimating).toEqual([]) // GREEN: back to passing on the real component
-      await page.close()
-      await cleanPage.close()
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
+      expect(issuerFont, label).toMatch(/jetbrains mono/i)
+    },
+  })
+}, 60000)

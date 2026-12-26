@@ -37,6 +37,10 @@ concurrency:
 jobs:
   frontend-unit-build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     defaults:
       run:
         working-directory: frontend
@@ -52,19 +56,22 @@ jobs:
       # layout in a real Chromium. Without this the launcher falls through to the runner's
       # google-chrome-stable -- a different build from the package-lock-pinned one every
       # developer runs, so the numbers those guards assert on were browser-dependent.
-      - run: npx playwright install --with-deps chromium
-      - run: npm run lint:ci
-      - run: npm run format:check
-      - run: npm run brand:check
-      - run: npm test
-      - run: npm run build
-      - run: npm run build:ext
-      - run: npm run manifest:check
-      # build:ext only proves the extension builds; this is the other half of decision #15's
-      # carry -- it must also ship no remote resource. The Node scanner is portable across CI
-      # runners and reserves exit 2 for missing/unreadable inputs so scan errors fail closed.
-      - name: Verify extension bundle ships no bridge/remote-resource strings
-        run: node ../scripts/ci/extension-banned-scan.mjs extension-dist
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm test -- --shard=${{ matrix.shard }}/2
+      # Split the remaining gates between the two required runners. Both must pass.
+      - name: Check lint, formatting and brand assets
+        if: matrix.shard == 1
+        run: |
+          npm run lint:ci
+          npm run format:check
+          npm run brand:check
+      - name: Build web and extension bundles and check manifest and remote resources
+        if: matrix.shard == 2
+        run: |
+          npm run build
+          npm run build:ext
+          npm run manifest:check
+          node ../scripts/ci/extension-banned-scan.mjs extension-dist
 
   relayer:
     runs-on: ubuntu-latest
@@ -171,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/2, 2/2]
+        shard: [1, 2]
     defaults:
       run:
         working-directory: frontend
@@ -183,11 +190,11 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps --only-shell chromium
       # Keep the browser-level functional, layout, and accessibility assertions in CI while
       # leaving pixel baselines opt-in for local/manual review (the repository does not commit
       # generated screenshot evidence).
-      - run: npm run test:visual -- --ignore-snapshots --shard=${{ matrix.shard }}
+      - run: npm run test:visual -- --ignore-snapshots --shard=${{ matrix.shard }}/2
       - name: Upload Playwright report/screenshots/traces
         if: failure()
         uses: actions/upload-artifact@v4

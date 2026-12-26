@@ -11,6 +11,7 @@ export default [
       'extension-dist/**',
       'node_modules/**',
       '.vite/**',
+      '.wrangler/tmp/**',
     ],
   },
   js.configs.recommended,

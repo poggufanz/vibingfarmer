@@ -10,7 +10,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { WalletAdvanced } from '../WalletAdvanced.jsx'
-import { launchRealChromium, buildHarnessHtml, sweep320 } from '../testSupport/sweep320.js'
+import { renderStatesToHtml, sweep320 } from '../testSupport/sweep320.js'
+import { checkWalletStyles, withPopupStyles } from '../testSupport/walletStyles.js'
 
 afterEach(cleanup)
 
@@ -369,68 +370,12 @@ const ADVANCED_STATES = [
   ['agent-preview-only', <WalletAdvanced account={C_ACCOUNT} onBack={() => {}} />],
 ]
 
-function renderStates(states) {
-  const results = []
-  for (const [label, node] of states) {
-    const { container, unmount } = render(node)
-    results.push([label, container.innerHTML])
-    unmount()
-  }
-  return results
-}
+it('fits every Advanced state in a 320px wallet', async () => {
+  await sweep320(withPopupStyles(renderStatesToHtml(ADVANCED_STATES, render)), {
+    logPrefix: 'WalletAdvanced',
+  })
+}, 60000)
 
-describe('WalletAdvanced — real-browser 320px layout guard, per state', () => {
-  it('creates no horizontal overflow at 320px for every state built (page-level and inside .pc-wallet)', async () => {
-    const results = renderStates(ADVANCED_STATES)
-    await sweep320(results, { logPrefix: 'WalletAdvanced' })
-  }, 60000)
-})
-
-describe('WalletAdvanced — real-Chromium proof of rejection-checklist item 5 (jsdom cannot see this)', () => {
-  it('no friendly copy outside .pc-technical/code/pre computes a JetBrains Mono font-family', async () => {
-    const results = renderStates(ADVANCED_STATES)
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const monoOffenders = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .filter((el) => el.children.length === 0 && el.textContent.trim())
-            .filter((el) => !el.closest('.pc-technical, code, pre'))
-            .map((el) => ({
-              text: el.textContent.trim().slice(0, 40),
-              fontFamily: getComputedStyle(el).fontFamily,
-            }))
-            .filter((entry) => /jetbrains mono/i.test(entry.fontFamily))
-        )
-        expect(monoOffenders, `${label}: friendly copy rendered in JetBrains Mono`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
-
-describe('WalletAdvanced — real-Chromium proof of rejection-checklist items 6/7 (jsdom cannot see this)', () => {
-  it('no element has a running (non-"none") animation in a real browser, in any state', async () => {
-    const results = renderStates(ADVANCED_STATES)
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const animating = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .map((el) => getComputedStyle(el).animationName)
-            .filter((name) => name && name !== 'none')
-        )
-        expect(animating, `${label}: entry/infinite animation found in real Chromium`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
+it('uses body text and disables animations in every Advanced state', async () => {
+  await checkWalletStyles(withPopupStyles(renderStatesToHtml(ADVANCED_STATES, render)))
+}, 60000)

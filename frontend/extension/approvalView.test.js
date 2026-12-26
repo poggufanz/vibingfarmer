@@ -24,6 +24,7 @@ import {
   buildHarnessHtml,
   sweep320,
 } from '../src/wallet/ui/testSupport/sweep320.js'
+import { checkWalletStyles } from '../src/wallet/ui/testSupport/walletStyles.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -1195,36 +1196,12 @@ describe('renderApprovalView — real-browser 320px layout guard, every consent/
   }, 60000)
 })
 
-describe('renderApprovalView — real-Chromium proof of rejection-checklist item 5, every state', () => {
-  it('no friendly copy outside .pc-technical/code/pre computes a JetBrains Mono font-family', async () => {
-    const results = buildStatesHtml()
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const monoOffenders = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .filter((el) => el.children.length === 0 && el.textContent.trim())
-            .filter((el) => !el.closest('.pc-technical, code, pre'))
-            .map((el) => ({
-              text: el.textContent.trim().slice(0, 60),
-              fontFamily: getComputedStyle(el).fontFamily,
-            }))
-            .filter((entry) => /jetbrains mono/i.test(entry.fontFamily))
-        )
-        expect(monoOffenders, `${label}: friendly copy rendered in JetBrains Mono`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
+describe('renderApprovalView — browser typography and motion', () => {
+  it('keeps friendly copy in body text and disables animations in every state', async () => {
+    await checkWalletStyles(buildStatesHtml())
   }, 60000)
 
-  // Positive control: prove the check isn't vacuously green because nothing on the page is ever
-  // mono -- the densest state (mixed-token + bridge grant) DOES carry real .pc-technical address
-  // segments, and they DO compute JetBrains Mono.
-  it("positive control: the densest state's address segments DO compute JetBrains Mono (the filter excludes them correctly, not vacuously)", async () => {
+  it("renders mixed-grant address segments in JetBrains Mono", async () => {
     const html = renderStateHtml(
       { method: 'signTransaction', params: { xdr: 'X' }, origin: ORIGIN },
       { address: 'CACCT', summary: grantSummary(bridgeAndMixedGrant) }
@@ -1246,64 +1223,7 @@ describe('renderApprovalView — real-Chromium proof of rejection-checklist item
     }
   }, 60000)
 
-  // RED-then-GREEN mutation proof against the OLD (pre-fix) behavior: forcing every table cell
-  // into mono (the exact regression this task fixed -- see approval.css's own comment on
-  // `.pc-approval-table td`) makes a plain-prose row fail the check above.
-  it('mutation-proof: forcing every .pc-approval-table td into mono (the pre-fix behavior) fails the check', async () => {
-    const html = renderStateHtml(
-      { method: 'signTransaction', params: { xdr: 'X' }, origin: ORIGIN },
-      { address: 'CACCT', summary: grantSummary(singleTokenGrant) }
-    )
-    const mutated = html.replace(
-      '.pc-approval-table td {',
-      '.pc-approval-table td { font-family: var(--pc-font-mono) !important;'
-    )
-    const browser = await launchRealChromium()
-    try {
-      const page = await browser.newPage()
-      await page.setContent(buildHarnessHtml(mutated))
-      const monoOffenders = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('*'))
-          .filter((el) => el.children.length === 0 && el.textContent.trim())
-          .filter((el) => !el.closest('.pc-technical, code, pre'))
-          .filter((entry) => /jetbrains mono/i.test(getComputedStyle(entry).fontFamily))
-      )
-      expect(monoOffenders.length).toBeGreaterThan(0) // RED on the mutated (pre-fix) CSS
-      await page.close()
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
-
-describe('renderApprovalView — real-Chromium proof of rejection-checklist items 6/7, every state', () => {
-  it('no element in any consent/approval state has a running (non-"none") animation', async () => {
-    const results = buildStatesHtml()
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const animating = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .map((el) => getComputedStyle(el).animationName)
-            .filter((name) => name && name !== 'none')
-        )
-        expect(animating, `${label}: entry/infinite animation found in real Chromium`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-
-  // The sweep above is vacuous for the rule it appears to protect: it only proves nothing animates
-  // TODAY. Nothing in approval.css declares an animation, so re-narrowing the critical selector back
-  // to `[data-pocket-critical] { ... }` leaves that sweep green while silently removing the
-  // guarantee -- which is exactly how the contract's own copy (contract:782-788) stayed broken from
-  // VF Wallet Task 8 until now. This test supplies the missing positive control: it INJECTS an
-  // animation on a real descendant and requires the rule to kill it. Written with a selector shape
-  // deliberately different from the production rule so it cannot pass by matching its own literal.
+  // Also verify the shipped critical rule suppresses new descendant animations.
   it('the critical rule kills an animation declared on a DESCENDANT, not just on the root', async () => {
     const [, html] = buildStatesHtml()[0]
     const browser = await launchRealChromium()

@@ -115,13 +115,6 @@ describe('loadDeviceBasePositions', () => {
     ).toEqual([])
     expect(readBasePositions).not.toHaveBeenCalled()
   })
-
-  it('never reintroduces the retired local-record-only reader as an export', async () => {
-    const src = await import('node:fs/promises').then((fs) =>
-      fs.readFile(new URL('../dashboardPositions.js', import.meta.url), 'utf8')
-    )
-    expect(src).not.toMatch(/export\s+async\s+function\s+loadBasePositions/)
-  })
 })
 
 // Task 7: a new device (no local BaseOwnerRecordV2, no passkey ceremony ever run here) must

@@ -30,7 +30,6 @@ describe('monteCarlo', () => {
 
   it('agentic leg is a single deterministic value (no MC theater)', () => {
     const r = run(ground, 1000, 123);
-    expect(typeof r.agentic.deterministic).toBe('number');
     expect(r.agentic.deterministic).toBe(600); // first block after signal → clamps to delay_2
   });
 

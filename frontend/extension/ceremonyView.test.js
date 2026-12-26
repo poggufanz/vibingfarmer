@@ -27,6 +27,7 @@ import {
   buildHarnessHtml,
   sweep320,
 } from '../src/wallet/ui/testSupport/sweep320.js'
+import { checkWalletStyles } from '../src/wallet/ui/testSupport/walletStyles.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 
@@ -838,35 +839,12 @@ describe('renderCeremonyView — real-browser 320px layout guard, every ceremony
   }, 60000)
 })
 
-describe('renderCeremonyView — real-Chromium proof of rejection-checklist item 5, every state', () => {
-  it('no friendly copy outside .pc-technical/code/pre computes a JetBrains Mono font-family', async () => {
-    const results = buildStatesHtml()
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const monoOffenders = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .filter((el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim()))
-            .filter((el) => !el.closest('.pc-technical, code, pre'))
-            .map((el) => ({
-              text: el.textContent.trim().slice(0, 60),
-              fontFamily: getComputedStyle(el).fontFamily,
-            }))
-            .filter((entry) => /jetbrains mono/i.test(entry.fontFamily))
-        )
-        expect(monoOffenders, `${label}: friendly copy rendered in JetBrains Mono`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
+describe('renderCeremonyView — browser typography and motion', () => {
+  it('keeps friendly copy in body text and disables animations in every state', async () => {
+    await checkWalletStyles(buildStatesHtml())
   }, 60000)
 
-  // Positive control: prove the check isn't vacuously green -- the decoded-sign state DOES carry
-  // a real .pc-technical contract-address segment, and it DOES compute JetBrains Mono.
-  it("positive control: the decoded state's address segment DOES compute JetBrains Mono", async () => {
+  it("renders decoded contract addresses in JetBrains Mono", async () => {
     const html = renderStateHtml(
       { action: 'signTransaction', params: {} },
       {
@@ -888,90 +866,6 @@ describe('renderCeremonyView — real-Chromium proof of rejection-checklist item
       )
       expect(technicalFonts.length).toBeGreaterThan(0)
       expect(technicalFonts.every((f) => /jetbrains mono/i.test(f))).toBe(true)
-      await page.close()
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-
-  // RED-then-GREEN mutation proof: forcing every consequence <p> into mono reproduces the class of
-  // regression this check exists to catch.
-  it('mutation-proof: forcing .pc-wallet-consequence p into mono fails the check', async () => {
-    const html = renderStateHtml(
-      { action: 'deposit', params: {} },
-      { address: ADDRESS, amountUnits: 15_000_000n }
-    )
-    const mutated = html.replace(
-      '.pc-wallet-consequence p {',
-      '.pc-wallet-consequence p { font-family: var(--pc-font-mono) !important;'
-    )
-    expect(mutated).not.toBe(html)
-    const browser = await launchRealChromium()
-    try {
-      const page = await browser.newPage()
-      await page.setContent(buildHarnessHtml(mutated))
-      const monoOffenders = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('*'))
-          .filter((el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim()))
-          .filter((el) => !el.closest('.pc-technical, code, pre'))
-          .filter((entry) => /jetbrains mono/i.test(getComputedStyle(entry).fontFamily))
-      )
-      expect(monoOffenders.length).toBeGreaterThan(0) // RED on the mutated CSS
-      await page.close()
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
-
-describe('renderCeremonyView — real-Chromium proof of rejection-checklist items 6/7 (no entry animation)', () => {
-  it('no element in any ceremony state has a running (non-"none") animation', async () => {
-    const results = buildStatesHtml()
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const animating = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .map((el) => getComputedStyle(el).animationName)
-            .filter((name) => name && name !== 'none')
-        )
-        expect(animating, `${label}: entry/infinite animation found in real Chromium`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-
-  // Positive control: prove the animation check can actually see one, so the all-clear above is
-  // not vacuously green because nothing in this harness ever animates.
-  it('positive control: an injected animated element IS detected by the same check', async () => {
-    const html = renderStateHtml(
-      { action: 'deposit', params: {} },
-      { address: ADDRESS, amountUnits: 15_000_000n }
-    )
-    const mutated = html.replace(
-      '</style>',
-      // `!important` is required since approval.css's critical rule became descendant-scoped:
-      // `[data-pocket-critical] * { animation: none !important }` now legitimately kills a plain
-      // declaration on any child. Equal specificity (0,1,0) plus later source order lets this probe
-      // through, so the control still proves the sweep can SEE an animation -- while an ordinary
-      // production animation added below stays suppressed, which is the guarantee we want.
-      '@keyframes vf-test-spin { from { opacity: 0 } to { opacity: 1 } } .pc-wallet-consequence { animation: vf-test-spin 300ms !important; }</style>'
-    )
-    expect(mutated).not.toBe(html)
-    const browser = await launchRealChromium()
-    try {
-      const page = await browser.newPage()
-      await page.setContent(buildHarnessHtml(mutated))
-      const animating = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('*'))
-          .map((el) => getComputedStyle(el).animationName)
-          .filter((name) => name && name !== 'none')
-      )
-      expect(animating.length).toBeGreaterThan(0) // RED: the injected animation IS seen
       await page.close()
     } finally {
       await browser.close()

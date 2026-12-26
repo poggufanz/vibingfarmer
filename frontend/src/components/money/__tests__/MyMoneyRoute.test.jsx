@@ -860,14 +860,16 @@ describe('MyMoneyRoute — real-browser 320px / 1440px layout guards, per route 
 
     const browser = await launchRealChromium()
     try {
+      const page = await browser.newPage()
+      await page.setViewportSize({ width: 320, height: 1400 })
       for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setViewportSize({ width: 320, height: 1400 })
         await page.setContent(buildLayoutHarnessHtml(html))
         const at320 = await page.evaluate(() => document.documentElement.scrollWidth)
         expect(at320, `${label} @320px scrollWidth`).toBe(320)
+      }
 
-        await page.setViewportSize({ width: 1440, height: 1400 })
+      await page.setViewportSize({ width: 1440, height: 1400 })
+      for (const [label, html] of results) {
         await page.setContent(buildLayoutHarnessHtml(html))
         const at1440 = await page.evaluate(() => {
           const route = document.querySelector('.pc-route')
@@ -882,7 +884,6 @@ describe('MyMoneyRoute — real-browser 320px / 1440px layout guards, per route 
         // this wide (gutter sits OUTSIDE the cap, per the contract's own note); it must never
         // exceed it.
         expect(at1440.routeWidth, `${label} @1440px .pc-route width`).toBeLessThanOrEqual(1336.5)
-        await page.close()
       }
     } finally {
       await browser.close()

@@ -17,6 +17,7 @@
 // production still calls it that way. orchestrator.baseleg.test.js exercises adjacent scenarios
 // but not these directly; orchestrator.test.js covers the separate `setupLegacy` (non-router) path.
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { dispatchWithClock } from './dispatchWithClock.js'
 
 vi.mock('../../base/deploymentFacts.js', async () => {
   const { HARDENED_BASE_DEPLOYMENT_FIXTURE } =
@@ -381,7 +382,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
   it('never opportunistically takes cache entries', async () => {
     freshGrantHappyPath()
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's1', onEvent: () => {} })
-    await orch.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
     expect(takeReusableAgentMock).not.toHaveBeenCalled()
     expect(loadCachedAgentsMock).not.toHaveBeenCalled()
     expect(preflightPermissionMock).not.toHaveBeenCalled()
@@ -392,7 +393,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     freshGrantHappyPath()
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's1b', onEvent: () => {} })
     const decision = freshDecisionFor(PLAN)
-    await orch.dispatch(PLAN, { permissionDecision: decision })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     const grantArgs = submitGrantMock.mock.calls[0][0]
     expect(grantArgs.budgets).toEqual([{ budget: 1000000000n, token: 'CTOKEN' }])
     expect(grantArgs.durationSeconds).toBe(3600)
@@ -426,7 +427,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     freshGrantHappyPath()
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's1c', onEvent: () => {} })
 
-    await orch.dispatch(plan, { permissionDecision: freshDecisionFor(plan) })
+    await dispatchWithClock(orch, plan, { permissionDecision: freshDecisionFor(plan) })
 
     expect(submitGrantMock.mock.calls[0][0].reviewedExpiryUnix).toBe(2000000100)
   })
@@ -448,7 +449,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
       return { hash: 'HP', status: 'SUCCESS' }
     })
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's-units', onEvent: () => {} })
-    await orch.dispatch(oddPlan, { permissionDecision: freshDecisionFor(oddPlan) })
+    await dispatchWithClock(orch, oddPlan, { permissionDecision: freshDecisionFor(oddPlan) })
     expect(workerInstances[0].amount).toBe(123456789n)
     expect(capturedPullAmount).toBe(123456789n)
     const grantArgs = submitGrantMock.mock.calls[0][0]
@@ -460,7 +461,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's3', onEvent: () => {} })
     let caught
     try {
-      await orch.dispatch(PLAN, { permissionDecision: decision })
+      await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     } catch (e) {
       caught = e
     }
@@ -480,7 +481,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's3b', onEvent: () => {} })
     let caught
     try {
-      await orch.dispatch(PLAN, { permissionDecision: decision })
+      await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     } catch (e) {
       caught = e
     }
@@ -505,7 +506,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
       },
     })
     const decision = freshDecisionFor(PLAN)
-    await orch.dispatch(PLAN, { permissionDecision: decision })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
 
     expect(callOrder.indexOf('receipt-saved')).toBeGreaterThanOrEqual(0)
     expect(callOrder.indexOf('receipt-saved')).toBeLessThan(callOrder.indexOf('grant-confirmed'))
@@ -549,7 +550,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
       const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's7', onEvent: () => {} })
       let caught
       try {
-        await orch.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+        await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
       } catch (e) {
         caught = e
       }
@@ -570,7 +571,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's7b', onEvent: () => {} })
     let caught
     try {
-      await orch.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+      await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
     } catch (e) {
       caught = e
     }
@@ -589,7 +590,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
       sessionId: 's-material',
       onEvent: () => {},
     })
-    await orch.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
     expect(fetchPreparedExecutionMaterialMock).toHaveBeenCalledTimes(2) // once per worker
     const grantArgs = submitGrantMock.mock.calls[0][0]
     // The exact bytes fetchPreparedExecutionMaterial returned went straight into the grant —
@@ -607,7 +608,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     })
     let caught
     try {
-      await orch.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+      await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
     } catch (e) {
       caught = e
     }
@@ -629,7 +630,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
       sessionId: 's8',
       onEvent: (n, d) => events.push({ n, d }),
     })
-    await orch.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
     const queued = events.filter((e) => e.n === 'worker-queued')
     expect(queued.map((e) => e.d.queueIndex)).toEqual([0, 1])
     expect(queued.map((e) => e.d.allocationId)).toEqual(['run1:deposit:0', 'run1:deposit:1'])
@@ -638,25 +639,24 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     expect(lastQueuedIdx).toBeLessThan(firstStartedIdx)
   })
 
-  it('dispatches worker-started in plan order through the real 2,000ms relay-safe gap', async () => {
-    vi.useFakeTimers()
-    try {
-      freshGrantHappyPath()
-      const events = []
-      const orch = new OrchestratorAgent({
-        user: 'GUSER',
-        sessionId: 's9',
-        onEvent: (n, d) => events.push({ n, d }),
-      })
-      const done = orch.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
-      await vi.runAllTimersAsync()
-      const res = await done
-      const started = events.filter((e) => e.n === 'worker-started')
-      expect(started.map((e) => e.d.allocationId)).toEqual(['run1:deposit:0', 'run1:deposit:1'])
-      expect(res.completed).toBe(2)
-    } finally {
-      vi.useRealTimers()
-    }
+  it('starts workers 2,000ms apart in plan order, including time spent on the first pull', async () => {
+    freshGrantHappyPath()
+    runAgentPullMock.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 750))
+      return { hash: 'HP', status: 'SUCCESS' }
+    })
+    const starts = []
+    const orch = new OrchestratorAgent({
+      user: 'GUSER',
+      sessionId: 's9',
+      onEvent: (name, data) => {
+        if (name === 'worker-started') starts.push({ id: data.allocationId, at: Date.now() })
+      },
+    })
+    const res = await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+    expect(starts.map(({ id }) => id)).toEqual(['run1:deposit:0', 'run1:deposit:1'])
+    expect(starts[1].at - starts[0].at).toBe(2000)
+    expect(res.completed).toBe(2)
   })
 })
 
@@ -677,7 +677,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — reuse mode', () => 
     const decision = reuseDecisionFor(PLAN, addresses)
     preflightPermissionMock.mockResolvedValue(decision)
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's2', onEvent: () => {} })
-    const res = await orch.dispatch(PLAN, { permissionDecision: decision })
+    const res = await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     expect(submitGrantMock).not.toHaveBeenCalled()
     expect(res.completed).toBe(2)
     expect(workerInstances.map((w) => w.agentAddress)).toEqual(addresses)
@@ -698,7 +698,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — reuse mode', () => 
       return { hash: 'HP', status: 'SUCCESS' }
     })
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's4', onEvent: () => {} })
-    await orch.dispatch(PLAN, { permissionDecision: decision })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     expect(preflightPermissionMock).toHaveBeenCalledTimes(1)
     expect(callOrder[0]).toBe('preflight')
     expect(callOrder.slice(1)).toEqual(['pull', 'pull'])
@@ -728,7 +728,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — reuse mode', () => 
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's5', onEvent: () => {} })
     let caught
     try {
-      await orch.dispatch(PLAN, { permissionDecision: decision })
+      await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     } catch (e) {
       caught = e
     }
@@ -778,7 +778,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — reuse mode', () => 
       return { hash: 'HP', status: 'SUCCESS' }
     })
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's-iso', onEvent: () => {} })
-    const res = await orch.dispatch(PLAN, { permissionDecision: decision })
+    const res = await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     expect(res.completed).toBe(1)
     expect(res.failed).toBe(1)
     expect(res.results.find((r) => !r.success).error).toMatch(/router pull reported FAILED/)
@@ -813,7 +813,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — reuse mode', () => 
       getCurrentActiveAccount,
       signal,
     })
-    await orch.dispatch(PLAN, { permissionDecision: decision })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     expect(workerInstances.length).toBe(2)
     for (const w of workerInstances) {
       expect(w.activeAccount).toBe(activeAccount)
@@ -847,7 +847,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
     const decision = reuseDecisionV3For(PLAN, addresses)
     preflightPermissionMock.mockResolvedValue(decision)
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 'v3-1', onEvent: () => {} })
-    const res = await orch.dispatch(PLAN, { permissionDecision: decision })
+    const res = await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     expect(res.completed).toBe(2)
     expect(res.failed).toBe(0)
     expect(workerInstances.map((w) => w.agentAddress)).toEqual(addresses)
@@ -865,7 +865,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
     decision.executions = [...decision.executions].reverse()
     preflightPermissionMock.mockResolvedValue(decision)
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 'v3-2', onEvent: () => {} })
-    await orch.dispatch(PLAN, { permissionDecision: decision })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
 
     expect(runAgentPullMock).not.toHaveBeenCalled()
     expect(submitGrantMock).not.toHaveBeenCalled()
@@ -908,7 +908,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
       onEvent: () => {},
     })
 
-    await orch.dispatch(PLAN, { permissionDecision: decision })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
 
     expect(postReceiptEvidenceMock).toHaveBeenCalled()
     const confirmedPullCall = postReceiptEvidenceMock.mock.calls.find(
@@ -955,7 +955,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
       activeAccount,
       getCurrentActiveAccount: () => activeAccount,
     })
-    await orch.dispatch(PLAN, { permissionDecision: decision })
+    await dispatchWithClock(orch, PLAN, { permissionDecision: decision })
     expect(preflightPermissionMock).toHaveBeenCalledTimes(1)
     expect(callOrder[0]).toBe('preflight')
     expect(callOrder.slice(1)).toEqual(['pull', 'pull'])
@@ -1114,7 +1114,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
       sessionId: 'v2guard-fresh',
       onEvent: () => {},
     })
-    await orchFresh.dispatch(PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+    await dispatchWithClock(orchFresh, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
 
     const addresses = ['CCACHED1', 'CCACHED2']
     loadCachedAgentsMock.mockReturnValue(cacheEntries(addresses))
@@ -1125,7 +1125,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
       sessionId: 'v2guard-reuse',
       onEvent: () => {},
     })
-    await orchReuse.dispatch(PLAN, { permissionDecision: reuseDecision })
+    await dispatchWithClock(orchReuse, PLAN, { permissionDecision: reuseDecision })
 
     readTokenBalanceMock.mockImplementation(async (addr) => (addr === 'GUSER' ? null : 0n))
     submitGrantMock.mockImplementation(async ({ agentInits }) => ({
@@ -1140,7 +1140,7 @@ describe('dispatch(strategyPlan, { permissionDecision }) — V3 reuse mode (boun
       sessionId: 'v2guard-legacy',
       onEvent: () => {},
     })
-    await orchLegacy.dispatch({ vaults: [{ address: 'CV1', allocation: 1 }] }, 50)
+    await dispatchWithClock(orchLegacy, { vaults: [{ address: 'CV1', allocation: 1 }] }, 50)
 
     expect(buildAgentPullV3Mock).not.toHaveBeenCalled()
     expect(getRelayerAddressMock).not.toHaveBeenCalled()
@@ -1189,7 +1189,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         grantDurationSeconds: 3600,
       })
 
-      await orch.dispatch(legacyStrategy, 100, reviewedWindow)
+      await dispatchWithClock(orch, legacyStrategy, 100, reviewedWindow)
 
       const grantArgs = submitGrantMock.mock.calls[0][0]
       expect(grantArgs.durationSeconds).toBe(reviewedWindow.durationSeconds)
@@ -1203,7 +1203,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         sessionId: 'legacy-s1',
         onEvent: () => {},
       })
-      const res = await orch.dispatch(legacyStrategy, 100)
+      const res = await dispatchWithClock(orch, legacyStrategy, 100)
 
       expect(submitGrantMock).toHaveBeenCalledTimes(1)
       const grantArgs = submitGrantMock.mock.calls[0][0]
@@ -1238,7 +1238,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         sessionId: 'legacy-s2',
         onEvent: () => {},
       })
-      const res = await orch.dispatch(legacyStrategy, 100)
+      const res = await dispatchWithClock(orch, legacyStrategy, 100)
       // setupViaRouter (unchanged) pulls funds for every agent BEFORE dispatch's own serial loop
       // ever calls a worker's execute() — proven by both completing successfully with exactly one
       // pull per agent, never a deposit attempted against an unfunded agent.
@@ -1252,7 +1252,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         sessionId: 'legacy-s3',
         onEvent: () => {},
       })
-      await orch.dispatch(legacyStrategy, 100)
+      await dispatchWithClock(orch, legacyStrategy, 100)
       expect(saveCachedAgentMock).toHaveBeenCalledTimes(3)
       expect(saveCachedAgentMock.mock.calls[0][0]).toMatchObject({
         owner: 'GUSER',
@@ -1268,7 +1268,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         onEvent: () => {},
         grantBudgetUnits: 500_0000000n, // 5x total
       })
-      await orch.dispatch(legacyStrategy, 100)
+      await dispatchWithClock(orch, legacyStrategy, 100)
       expect(submitGrantMock.mock.calls[0][0].budgets).toEqual([
         { budget: 500_0000000n, token: 'CTOKEN' },
       ])
@@ -1289,7 +1289,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         sessionId: 'legacy-s5',
         onEvent: (e, d) => events.push({ e, d }),
       })
-      const res = await orch.dispatch(legacyStrategy, 100)
+      const res = await dispatchWithClock(orch, legacyStrategy, 100)
 
       expect(submitGrantMock).not.toHaveBeenCalled()
       expect(runAgentPullMock).toHaveBeenCalledTimes(3)
@@ -1311,7 +1311,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         sessionId: 'legacy-s6',
         onEvent: () => {},
       })
-      await orch.dispatch(legacyStrategy, 100)
+      await dispatchWithClock(orch, legacyStrategy, 100)
       expect(submitGrantMock).toHaveBeenCalledTimes(1) // grant signature required
     })
 
@@ -1328,7 +1328,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         sessionId: 'legacy-s7',
         onEvent: () => {},
       })
-      await orch.dispatch(legacyStrategy, 100)
+      await dispatchWithClock(orch, legacyStrategy, 100)
       expect(submitGrantMock).toHaveBeenCalledTimes(1)
       // Fresh grant deploys all three (the two cached picks are not committed on a partial reuse).
       expect(workerInstances.map((w) => w.agentAddress)).toEqual(['CFRESH1', 'CFRESH2', 'CFRESH3'])
@@ -1362,7 +1362,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
         sessionId: 'legacy-s9',
         onEvent: () => {},
       })
-      const res = await orch.dispatch(legacyStrategy, 100)
+      const res = await dispatchWithClock(orch, legacyStrategy, 100)
       expect(res.completed).toBe(2)
       expect(res.failed).toBe(1)
       const failed = res.results.find((r) => !r.success)
@@ -1380,7 +1380,7 @@ describe('dispatch(strategy, totalAmount) — LEGACY router path (setupViaRouter
       sessionId: 'legacy-s10',
       onEvent: () => {},
     })
-    await orch.dispatch(legacyStrategy, 100)
+    await dispatchWithClock(orch, legacyStrategy, 100)
     expect(isLegacyDirectSetupAllowedMock).not.toHaveBeenCalled()
   })
 })

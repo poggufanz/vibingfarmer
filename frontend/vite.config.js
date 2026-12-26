@@ -188,6 +188,8 @@ export default defineConfig(({ mode }) => {
     // per-test vi.stubEnv still overrides these (config.test.js relies on that). Never used by
     // `vite dev`/`vite build` — this key is read only under vitest.
     test: {
+      // Several suites launch Chromium. Bound concurrent browsers on developer machines.
+      ...(!process.env.CI && { minWorkers: 1, maxWorkers: 2 }),
       setupFiles: ['./vitest.setup.js'],
       exclude: ['**/node_modules/**', '**/dist/**', '**/e2e/**', '**/*.spec.js'],
       env: {

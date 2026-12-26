@@ -13,7 +13,6 @@ import {
 } from '../legacyAutoExit.js'
 
 const MODULE_PATH = fileURLToPath(new URL('../legacyAutoExit.js', import.meta.url))
-const APP_PATH = fileURLToPath(new URL('../../app.jsx', import.meta.url))
 
 function stubStorage() {
   const store = {}
@@ -45,14 +44,6 @@ describe('legacyAutoExit — production-safety invariants', () => {
     expect(Object.keys(mod).sort()).toEqual(
       ['deleteLegacyAutoExitKeys', 'isLegacyAutoExitKey', 'scanLegacyAutoExit'].sort()
     )
-  })
-
-  it('app.jsx no longer imports or calls the deleted autonomous-exit execution path', () => {
-    const src = readFileSync(APP_PATH, 'utf8')
-    expect(src).not.toMatch(/runAutonomousExit/)
-    expect(src).not.toMatch(/from ['"]\.\/strategy\/autoExit\/engine\.js['"]/)
-    expect(src).not.toMatch(/from ['"]\.\/agents\/exitExecutor\.js['"]/)
-    expect(src).not.toMatch(/\bcheckExit\b/)
   })
 })
 

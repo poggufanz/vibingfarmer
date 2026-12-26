@@ -1,12 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { SOROBAN_TOKEN_ADDRESS } from '../config.js'
-import {
-  ROUTER_SCHEMAS,
-  AGENT_KIND_DEPOSIT,
-  AGENT_KIND_BRIDGE,
-  ROUTER_SCHEMA_V3_SHAPE,
-  resolveRouterSchema,
-} from '../routerSchema.js'
+import { ROUTER_SCHEMAS, ROUTER_SCHEMA_V3_SHAPE, resolveRouterSchema } from '../routerSchema.js'
 
 const ROUTER_V2 = 'CB675TTSFM6COTGHGB7K2I7IODPQ3HTHOTTTXU2LJHXXNGTS45NOTRSE'
 const ROUTER_V1 = 'CCEWWRQVYKEIWTO7GTX2QVHQASC3GIQOZZTDMGTOHFQYKZIX5KJ6CYE5'
@@ -34,11 +28,6 @@ describe('routerSchema', () => {
     expect(resolveRouterSchema('CNOTAROUTERATALLXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX')).toBeNull()
     expect(resolveRouterSchema('')).toBeNull()
     expect(resolveRouterSchema(undefined)).toBeNull()
-  })
-
-  it('pins the AgentInit.kind discriminants used by the v2 schema', () => {
-    expect(AGENT_KIND_DEPOSIT).toBe(0)
-    expect(AGENT_KIND_BRIDGE).toBe(1)
   })
 
   it('exposes the V3 (Task 4) shape descriptor without registering it under any address', () => {

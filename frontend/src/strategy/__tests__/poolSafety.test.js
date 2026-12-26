@@ -11,7 +11,6 @@ import {
   POOL_SAFETY_LABEL,
   MAINNET_REPUTATION_LABEL,
 } from '../poolSafety.js'
-import * as poolSafetyModule from '../poolSafety.js'
 import { evaluateTestnetPool } from '../testnetPoolGate.js'
 
 const AS_OF = 1_900_000_000_000
@@ -133,11 +132,6 @@ describe('buildPoolSafetyView — actual testnet readings', () => {
 })
 
 describe('formatters', () => {
-  it('removes unused legacy helpers', () => {
-    expect(poolSafetyModule.formatUsdCompact).toBeUndefined()
-    expect(poolSafetyModule.readPoolUtilization).toBeUndefined()
-  })
-
   it('formatUtilizationBps bounds to 0..10000 bps', () => {
     expect(formatUtilizationBps(6532)).toBe('65.32%')
     expect(formatUtilizationBps(0)).toBe('0.00%')

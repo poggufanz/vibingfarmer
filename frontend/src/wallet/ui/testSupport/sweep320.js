@@ -122,9 +122,9 @@ export async function sweep320(
 ) {
   const browser = await launchRealChromium()
   try {
+    // Every state replaces the whole document with static markup.
+    const page = await browser.newPage({ viewport })
     for (const [label, html] of states) {
-      const page = await browser.newPage()
-      await page.setViewportSize(viewport)
       await page.setContent(buildHarnessHtml(html))
       // `font-display: block` above keeps text unrendered until the inlined face is ready, but
       // measuring before that resolves would still read the fallback's metrics.
@@ -164,7 +164,6 @@ export async function sweep320(
         maxRight,
         `${prefix}${label} @320px widest element right edge (${culprit})`
       ).toBeLessThanOrEqual(viewport.width + 0.5)
-      await page.close()
     }
   } finally {
     await browser.close()

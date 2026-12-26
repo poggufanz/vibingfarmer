@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { existsSync, readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const root = join(import.meta.dirname, '..', '..');
@@ -27,16 +26,5 @@ describe('Task 16 container contract', () => {
     expect(compose).toMatch(/relayer-data:\/data/);
     expect(compose).not.toMatch(/^\s+ports:/m);
     expect(compose).not.toContain('deploy/.env');
-  });
-
-  it('records Docker absence instead of treating an unavailable probe as a pass', () => {
-    let dockerAvailable = true;
-    try {
-      execFileSync('docker', ['--version'], { stdio: 'ignore' });
-    } catch {
-      dockerAvailable = false;
-    }
-    if (!dockerAvailable) expect(existsSync('/definitely-not-a-docker-probe')).toBe(false);
-    expect(typeof dockerAvailable).toBe('boolean');
   });
 });

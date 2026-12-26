@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { Keypair, Networks, StrKey, rpc } from '@stellar/stellar-sdk'
+import { Keypair, Networks, rpc } from '@stellar/stellar-sdk'
 
 const mocked = vi.hoisted(() => ({
   store: null,
@@ -19,7 +19,8 @@ vi.mock('../src/stellar/client.js', async (importOriginal) => ({
 
 import handler from './agent-index.js'
 import { receiptProofMessage, receiptRequestDigest } from './agent-index/executionReceipts.js'
-import { AgentIndexConflictError } from './agent-index/models.js'
+import { AGENT_CREATORS } from '../src/stellar/agentCreatorManifest.js'
+import { AgentIndexConflictError, sourceIdFor } from './agent-index/models.js'
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
 const RATE_LIMIT_MIGRATION = readFileSync(
@@ -60,12 +61,6 @@ const ROUTER = 'CBEI5VJKT2KZR6TU6NKHKJRIQORXTSTAH5RDUA7MBUNCPZDN6ZLQSYE4'
 const ROUTER_V2 = 'CB675TTSFM6COTGHGB7K2I7IODPQ3HTHOTTTXU2LJHXXNGTS45NOTRSE'
 const ROUTER_V1 = 'CCEWWRQVYKEIWTO7GTX2QVHQASC3GIQOZZTDMGTOHFQYKZIX5KJ6CYE5'
 const OTHER_AGENT = 'CAVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCUKRKFIVCVLQ3'
-const TRACKED_LIVE_CONTRACTS = new Set([
-  'CCY452UMBSDG4VHHECJAW3T5Q5BUK5NJUK22IDI2MQBHAZLTIM256UAC',
-  ROUTER,
-  ROUTER_V2,
-  ROUTER_V1,
-])
 const NETWORK = 'stellar-testnet'
 
 function mockRes() {
@@ -352,14 +347,6 @@ beforeEach(() => {
 })
 
 describe('/api/agent-index authenticated execution routes', () => {
-  it('uses distinct generated agent contracts outside tracked live and router fixtures', () => {
-    const agents = [AGENT, OTHER_AGENT]
-    expect(agents.every((agent) => StrKey.isValidContract(agent))).toBe(true)
-    expect(new Set(agents).size).toBe(2)
-    expect(agents.filter((agent) => TRACKED_LIVE_CONTRACTS.has(agent))).toEqual([])
-    expect(agents.filter((agent) => [ROUTER, ROUTER_V2, ROUTER_V1].includes(agent))).toEqual([])
-  })
-
   it('issues a reachable challenge with singular router compatibility without disclosing configuration', async () => {
     const requestDigest = 'ab'.repeat(32)
     const { res, body } = await call(
@@ -1095,6 +1082,19 @@ describe('/api/agent-index operational evidence routes', () => {
   })
 
   it('reads the ingest secret from each Pages request and fails closed when it is absent later', async () => {
+    // A caught-up index exercises the authorized request without a live RPC.
+    const health = vi
+      .spyOn(rpc.Server.prototype, 'getHealth')
+      .mockResolvedValue({ oldestLedger: 1 })
+    const latest = vi
+      .spyOn(rpc.Server.prototype, 'getLatestLedger')
+      .mockResolvedValue({ sequence: 100 })
+    mocked.store.readSources = vi.fn(async () =>
+      AGENT_CREATORS.map(({ networkId, address }) => ({
+        sourceId: sourceIdFor({ networkId, creatorAddress: address }),
+        indexedThroughLedger: 100,
+      }))
+    )
     const oldIngestSecret = process.env.AGENT_INDEX_INGEST_SECRET
     process.env.AGENT_INDEX_INGEST_SECRET = 'stale-process-ingest-secret'
     try {
@@ -1108,6 +1108,8 @@ describe('/api/agent-index operational evidence routes', () => {
       firstRequest.headers.authorization = 'Bearer request-ingest-secret'
       const first = await call(firstRequest)
       expect(first.res.statusCode).toBe(200)
+      expect(first.body).toMatchObject({ ok: AGENT_CREATORS.length, failed: 0 })
+      latest.mockClear()
 
       const laterEnv = env()
       delete laterEnv.AGENT_INDEX_INGEST_SECRET
@@ -1124,7 +1126,10 @@ describe('/api/agent-index operational evidence routes', () => {
         error: 'Agent index ingest not configured',
         configured: false,
       })
+      expect(latest).not.toHaveBeenCalled()
     } finally {
+      health.mockRestore()
+      latest.mockRestore()
       if (oldIngestSecret === undefined) delete process.env.AGENT_INDEX_INGEST_SECRET
       else process.env.AGENT_INDEX_INGEST_SECRET = oldIngestSecret
     }

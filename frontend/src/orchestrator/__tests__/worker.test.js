@@ -87,6 +87,32 @@ describe('WorkerAgent (Stellar)', () => {
     expect(completedIdx).toBeGreaterThan(swapIdx) // …and the run still completes.
   })
 
+  test('counts RPC time toward the share poll interval, even when a read overruns it', async () => {
+    vi.useFakeTimers({ now: 0 })
+    try {
+      const starts = []
+      // A quick first read leaves 2s to wait. The slow second read leaves no wait.
+      for (const [latency, shares] of [
+        [1000, 2n],
+        [5000, 2n],
+        [0, 5n],
+      ]) {
+        readVaultShares.mockImplementationOnce(async () => {
+          starts.push(Date.now())
+          await new Promise((resolve) => setTimeout(resolve, latency))
+          return shares
+        })
+      }
+      const worker = new WorkerAgent({ amount: 3n, verifyAttempts: 3, verifyIntervalMs: 3000 })
+      const result = worker.verifyMinted(2n)
+      await vi.runAllTimersAsync()
+      expect(await result).toEqual({ minted: true, shares: 3n })
+      expect(starts).toEqual([0, 3000, 8000])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test('fails honestly when shares did not increase', async () => {
     runAgentDeposit.mockResolvedValue({ hash: 'abc', status: 'SUCCESS' })
     readVaultShares.mockResolvedValue(0n) // baseline 0, stays 0 → no mint

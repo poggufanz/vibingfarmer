@@ -10,6 +10,7 @@ const projects = [
 
 export default defineConfig({
   testDir: './e2e',
+  workers: process.env.CI ? undefined : 2,
   forbidOnly: Boolean(process.env.CI),
   // The per-assertion screenshot budget below only helps if the test itself can outlive it:
   // a 20000ms capture plus fixture settle already exceeds Playwright's 30000ms default on the

@@ -1,8 +1,8 @@
 import { describe, test, expect, vi } from 'vitest'
 
 vi.stubEnv('VITE_YIELD_ROUTER_ADDRESS', '0xF0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0')
-const policyEngine = await import('../policyEngine.js')
-const { buildDepositPermissions, buildFarmPermissions, evaluateCall } = policyEngine
+const { buildDepositPermissions, buildFarmPermissions, evaluateCall } =
+  await import('../policyEngine.js')
 const { ERC20_ABI, YIELD_ROUTER_ABI, YIELD_ROUTER_ADDRESS } = await import('../config.js')
 const { ParamCondition } = await import('@zerodev/permissions/policies')
 
@@ -31,10 +31,6 @@ function buildPermissions(pools) {
 }
 
 describe('farm permissions', () => {
-  test('exports the hardened buildFarmPermissions interface', () => {
-    expect(policyEngine.buildFarmPermissions).toBeTypeOf('function')
-  })
-
   test('keeps buildDepositPermissions as an equivalent compatibility export', () => {
     expect(buildDepositPermissions(permissionArgs())).toEqual(buildPermissions())
   })

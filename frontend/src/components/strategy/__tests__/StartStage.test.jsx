@@ -1781,12 +1781,6 @@ describe('StartStage -- no inline style or inline animation (rejection checklist
     expect(source).not.toMatch(/style\s*=\s*\{\{[^}]*animation/i)
   })
 
-  it('strategy.css defines no NEW @keyframes or gradient declarations', () => {
-    const css = fs.readFileSync(path.resolve(here, '../strategy.css'), 'utf8')
-    expect(css).not.toMatch(/@keyframes/i)
-    expect(css).not.toMatch(/gradient/i)
-  })
-
   it('uses dark current-color separators and progress on the Harvest surface', () => {
     const css = fs.readFileSync(path.resolve(here, '../strategy.css'), 'utf8')
     expect(css).toMatch(

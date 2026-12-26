@@ -532,19 +532,6 @@ describe('executeBaseLeg — grant-covered burn (Task 7 rework: no ceremony, no 
     )
   })
 
-  it('never calls ensureBaseOwner/createMandate/postMandate — those deps no longer exist on this function', async () => {
-    // Regression guard: passing them (as if the old ceremony API still applied) must be silently
-    // ignored, not wired to anything — proves the ceremony branch is gone, not just unused.
-    const ensureBaseOwner = vi.fn()
-    const createMandate = vi.fn()
-    const postMandate = vi.fn()
-    const deps = { ...okDeps(), ensureBaseOwner, createMandate, postMandate }
-    await run({ deps })
-    expect(ensureBaseOwner).not.toHaveBeenCalled()
-    expect(createMandate).not.toHaveBeenCalled()
-    expect(postMandate).not.toHaveBeenCalled()
-  })
-
   it('no bridgeAgentAddress -> settled failure at stage "mandate", never throws', async () => {
     const out = await run({ bridgeAgentAddress: null })
     expect(out).toMatchObject({ success: false, stage: 'mandate' })

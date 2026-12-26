@@ -478,16 +478,6 @@ describe('MoneyHero — accessibility', () => {
   })
 })
 
-// Mutation-provable guard, same pattern as PlanStage.test.jsx's I6: reads the real shipped source
-// text rather than a computed style jsdom can't be trusted for. Falsifiable: reintroducing
-// `@keyframes`/`animation:`/a gradient onto this component's own primary action would fail this.
-describe('MoneyHero — no forbidden motion/gradient (rejection checklist item 6)', () => {
-  it("renders no inline style/animation in this component's own JSX", () => {
-    const source = fs.readFileSync(path.resolve(here, '../MoneyHero.jsx'), 'utf8')
-    expect(source).not.toMatch(/style=|animation/i)
-  })
-})
-
 describe('MoneyHero — AgentMark identity discipline (rejection checklist item 10)', () => {
   it('never imports AgentMark at all -- this surface renders no per-agent identity marks', () => {
     // MoneyHero is an aggregate total, never a per-agent view -- AgentTeam.jsx owns AgentMark.

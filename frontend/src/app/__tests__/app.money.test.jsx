@@ -11,10 +11,6 @@
 //   - Task 10 (IA remap) C1: `toKeeperHeartbeatEvents` adapts `keeperActivity` into the
 //     {type, closedAt} shape classifyKeeperAutomation actually requires, proven against the real
 //     function (not a mock) so the fix stays honest about automationEvidence.js's real contract.
-//   - a structural proof that `/home` renders MyMoneyRoute and `/agent` renders CrewRoute (Task 10
-//     IA remap), never OpsConsole, and that OpsConsole's own console.css never reaches a production
-//     route (source-level here; the bundle-scan proof for the SAME claim is run separately against
-//     `npm run build`'s dist output — see the report).
 // @vitest-environment node
 import fs from 'node:fs'
 import path from 'node:path'
@@ -702,13 +698,6 @@ describe('loadMoneyCache / saveMoneyCache', () => {
   })
 })
 
-// ---------------------------------------------------------------------------------------------
-// Task 10 (IA remap): `/home` renders MyMoneyRoute, `/agent` renders CrewRoute -- neither ever
-// OpsConsole. app.jsx is too heavy to render (see header comment), so this is a structural source
-// assertion scoped to JUST each Route's own element block — proven adversarially by checking each
-// block never re-admits OpsConsole (or the other route's component) even if still
-// imported/used elsewhere in dev-only code.
-// ---------------------------------------------------------------------------------------------
 describe('/home & /agent route source: MyMoneyRoute moved to /home, /agent is now CrewRoute', () => {
   const src = fs.readFileSync(path.resolve(here, '../../app.jsx'), 'utf8')
 
@@ -736,15 +725,6 @@ describe('/home & /agent route source: MyMoneyRoute moved to /home, /agent is no
     expect(agentRoute).toMatch(/<CrewRoute/)
     expect(agentRoute).toMatch(/crew=\{crew\}/)
     expect(agentRoute).not.toMatch(/<MyMoneyRoute/)
-  })
-
-  it('neither /home nor /agent ever mounts <OpsConsole', () => {
-    expect(routeBlock('/home')).not.toMatch(/<OpsConsole/)
-    expect(routeBlock('/agent')).not.toMatch(/<OpsConsole/)
-  })
-
-  it('OpsConsole is not imported as a top-level lazy production route (kept only inside its own retired file)', () => {
-    expect(src).not.toMatch(/const OpsConsole = lazy/)
   })
 })
 

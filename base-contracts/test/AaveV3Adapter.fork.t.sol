@@ -31,6 +31,9 @@ contract AaveV3AdapterForkTest is Test {
     function setUp() public {
         string memory rpc = vm.envOr("BASE_MAINNET_RPC_URL", string("https://mainnet.base.org"));
         vm.createSelectFork(rpc);
+        // The live pool uses Cancun opcodes. Keep the adapter's pinned solc target
+        // and enable those opcodes only when executing the fork.
+        vm.setEvmVersion("cancun");
         adapter = new AaveV3Adapter4626(IERC20(USDC), AAVE_POOL, A_USDC, "VF Aave USDC", "vfaUSDC");
         deal(USDC, user, 100e6); // forge-std deal handles USDC's proxy storage on fork
         vm.prank(user);
