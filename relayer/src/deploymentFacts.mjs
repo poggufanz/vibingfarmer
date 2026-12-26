@@ -282,7 +282,10 @@ export function validateDeploymentFacts(
   if (stellar?.network !== 'testnet') throw new Error('stellar deployment network must be testnet');
   const passphrase = required(stellar, 'passphrase', 'stellar deployment');
   const rpcUrl = required(stellar, 'rpc', 'stellar deployment');
-  const relayerPublic = assertAccount(required(stellar, 'relayer', 'stellar deployment'), 'stellar relayer');
+  const relayerPublic = assertAccount(
+    required(stellar, 'crossChainRelayer', 'stellar deployment'),
+    'stellar crossChainRelayer',
+  );
   const routerV1 = assertContract(required(stellar?.fundingRouter, 'address', 'fundingRouter'), 'fundingRouter.address');
   const routerV2 = assertContract(required(stellar?.fundingRouter, 'addressV2', 'fundingRouter'), 'fundingRouter.addressV2');
   const agentWasmV1 = assertHash(required(stellar, 'agentAccountWasmHash', 'stellar deployment'), 'agentAccountWasmHash');

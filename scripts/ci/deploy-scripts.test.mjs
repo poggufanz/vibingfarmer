@@ -74,6 +74,7 @@ function baseDeployments() {
     agentAccountWasmHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     demoAgentAccount: 'CDEMOAGENT',
     relayer: 'GREL',
+    crossChainRelayer: 'GAYFSHJXQHXK4CBTULSQWI5MU5XCVTNKGNPZAN5ZEERO4VKTJQHUAADL',
     fundingRouter: { address: 'CROUTER', addressV2: 'CROUTERV2', token: 'CUSDC' },
     exitRouter: { address: 'CEXITROUTER' },
     attestation: 'CATTESTATION',
@@ -199,6 +200,7 @@ test('deploy-seed replaces the changed vault whole, preserves untouched top-leve
     assert.doesNotMatch(log, /set_pool/)
     const data = readDeployments(fixture)
     assert.deepEqual(data.sentinel, { keep: true })
+    assert.equal(data.crossChainRelayer, old.crossChainRelayer)
     assert.deepEqual(data.fundingRouter, old.fundingRouter)
     assert.deepEqual(data.autofarmVault, old.autofarmVault)
     assert.deepEqual(data.strategy1, old.strategy1)
@@ -257,6 +259,7 @@ test('deploy-autofarm replaces changed autofarm/strategy objects whole and recor
     assert.doesNotMatch(log, /set_pool/)
     const data = readDeployments(fixture)
     assert.deepEqual(data.sentinel, { keep: true })
+    assert.equal(data.crossChainRelayer, old.crossChainRelayer)
     assert.deepEqual(data.fundingRouter, old.fundingRouter)
     assert.deepEqual(data.vault, old.vault)
     const admin = 'GADMIN0000000000000000000000000000000000000000000000000'
@@ -410,6 +413,7 @@ test('redeploy --from=deploy runs both deploy scripts when all three addresses a
     const data = readDeployments(fixture)
     assert.equal(data.keeper, 'GKEEPER')
     assert.equal(data.autofarmVault.token, 'CBLENDUSDC')
+    assert.equal(data.crossChainRelayer, baseDeployments().crossChainRelayer)
     assert.deepEqual(data.sentinel, { keep: true })
     assertAtomicNoTempFiles(fixture)
   } finally {

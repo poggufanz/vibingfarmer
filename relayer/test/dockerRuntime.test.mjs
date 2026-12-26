@@ -18,6 +18,7 @@ const dockerfile = readFileSync(join(root, 'relayer', 'Dockerfile'), 'utf8');
 const keeperDockerfile = readFileSync(join(root, 'keeper', 'Dockerfile'), 'utf8');
 const composeText = readFileSync(join(root, 'deploy', 'docker-compose.yml'), 'utf8');
 const relayerEnvText = readFileSync(join(root, 'deploy', 'relayer.env.example'), 'utf8');
+const CROSS_CHAIN_RELAYER = 'GAYFSHJXQHXK4CBTULSQWI5MU5XCVTNKGNPZAN5ZEERO4VKTJQHUAADL';
 const radarEnvText = readFileSync(join(root, 'deploy', 'radar.env.example'), 'utf8');
 const tunnelEnvText = readFileSync(join(root, 'deploy', '.env.example'), 'utf8');
 
@@ -105,7 +106,6 @@ const tunnelEnv = parseEnvFile(tunnelEnvText);
 function productionRelayerConfig() {
   const keypair = Keypair.random();
   const fillers = {
-    RELAYER_STELLAR_PUBLIC: keypair.publicKey(),
     RELAYER_STELLAR_SECRET: keypair.secret(),
     RELAYER_BASE_PRIVKEY: `0x${'11'.repeat(32)}`,
     ZERODEV_PROJECT_ID: 'test-zerodev-project',
@@ -124,6 +124,9 @@ function productionRelayerConfig() {
     if (!Object.hasOwn(fillers, key)) throw new Error(`no valid test value for placeholder ${key}`);
     env[key] = fillers[key];
   }
+  // The example pins the production cross-chain relayer public key; use a throwaway keypair
+  // here because the real secret is not tracked in the repository.
+  env.RELAYER_STELLAR_PUBLIC = keypair.publicKey();
   Object.assign(env, compose.relayer.environment);
   const realFacts = loadDeploymentFacts();
   const facts = {
@@ -178,6 +181,16 @@ describe('Task 16 container contract', () => {
     expect(check('deploy/.env.example')).toBe(1);
     expect(check('deploy/relayer.env.example')).toBe(1);
     expect(check('deploy/radar.env.example')).toBe(1);
+  });
+
+  it('sets the VPS cross-chain relayer public key and documents its difference from relayer in one line', () => {
+    expect(relayerEnv.RELAYER_STELLAR_PUBLIC).toBe(CROSS_CHAIN_RELAYER);
+    const explanationLines = relayerEnvText
+      .split(/\r?\n/)
+      .filter((line) => line.includes('crossChainRelayer'));
+    expect(explanationLines).toHaveLength(1);
+    expect(explanationLines[0]).toMatch(/^#/);
+    expect(explanationLines[0]).toMatch(/\brelayer\b/);
   });
 
   it('accepts the production relayer example after placeholders are filled with valid test values', () => {
