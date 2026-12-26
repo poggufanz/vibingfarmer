@@ -659,3 +659,15 @@ describe('SettingsPage route tab handoff', () => {
     expect(file).not.toContain(vfWalletPath)
   })
 })
+
+describe('SettingsPage strategy provider copy', () => {
+  it('does not claim a working x402 wallet path when a wallet is connected', () => {
+    window.history.replaceState({}, '', '/settings?tab=strategy')
+    renderSettings({
+      userAddress: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    })
+
+    expect(screen.getByText('Venice AI')).toBeTruthy()
+    expect(screen.queryAllByText(/x402/i)).toHaveLength(0)
+  })
+})
