@@ -198,7 +198,7 @@ export async function partialWithdraw({
     try {
       s = server || (await rpcServer())
     } catch (cause) {
-      if (cause && typeof cause === 'object' && cause.code) throw cause
+      if (isPreservedPollingError(cause)) throw cause
       throw unconfirmedUnknown(stage, undefined, cause)
     }
     checkAfterDispatch(stage, result)
@@ -207,9 +207,9 @@ export async function partialWithdraw({
       settled = await waitForTx(result.hash, s)
     } catch (cause) {
       // A rejected poll AFTER the relay accepted the tx proves nothing about the outcome.
-      // Keep an already-coded error intact (e.g. ACTIVE_ACCOUNT_CHANGED isolation), otherwise
-      // classify the unproven result as unknown so the ledger fails closed.
-      if (cause && typeof cause === 'object' && cause.code) throw cause
+      // Preserve only domain errors that carry definitive evidence; JSON-RPC/transport codes
+      // (numeric or string) are still an unproven chain outcome and must fail closed as unknown.
+      if (isPreservedPollingError(cause)) throw cause
       throw unconfirmedUnknown(stage, undefined, cause)
     }
     checkAfterDispatch(stage, result)
@@ -353,13 +353,28 @@ export async function partialWithdraw({
     }
   } catch (e) {
     if (e?.code === 'ACTIVE_ACCOUNT_CHANGED') throw e
-    if (e?.code) throw withEvidence(e)
+    if (isPreservedPollingError(e)) throw withEvidence(e)
+    if (e?.code) throw withEvidence(unconfirmedUnknown('transfer', undefined, e))
     const failure = new Error(
       `Redeemed ${bal} units into the agent but the transfer to your wallet failed ` +
         `(${e?.message || e}). The funds are safe in the agent — retry, or use the full withdraw.`
     )
     throw withEvidence(failure)
   }
+}
+
+function isPreservedPollingError(error) {
+  if (!error || typeof error !== 'object') return false
+  if (error.code === 'ACTIVE_ACCOUNT_CHANGED' || error.code === 'VF_SUBMISSION_UNKNOWN') {
+    return true
+  }
+  // Other domain errors are definitive only when they carry explicit submission evidence;
+  // RPC/transport error codes (e.g. -32603, ECONNRESET) are not domain proof.
+  return (
+    typeof error.code === 'string' &&
+    error.code.length > 0 &&
+    (error.submission === 'not-submitted' || error.submission === 'unknown')
+  )
 }
 
 function unconfirmedUnknown(stage, status, cause) {
