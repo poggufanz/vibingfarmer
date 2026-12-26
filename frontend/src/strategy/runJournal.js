@@ -11,6 +11,7 @@
 // (see sessionResume.js). This module has no wallet, network, or contract dependency at all.
 import { hash } from '@stellar/stellar-sdk'
 import { canonicalizeStrategy } from './canonicalStrategy.js'
+import { createStorageFallback } from '../store/storageFallback.js'
 
 const STORE_KEY = 'vf.runJournal.v1'
 
@@ -40,40 +41,9 @@ const SINGLETON_RANK = {
   [RUN_MILESTONES.RECEIPT_READY]: 4,
 }
 
-let _memStore = null
-function resolveStorage(injected) {
-  if (injected) return injected
-  try {
-    if (globalThis.localStorage) return globalThis.localStorage
-  } catch {
-    /* SecurityError in some embeds -- fall through */
-  }
-  if (!_memStore) {
-    const m = new Map()
-    _memStore = {
-      getItem: (k) => (m.has(k) ? m.get(k) : null),
-      setItem: (k, v) => m.set(k, v),
-      removeItem: (k) => m.delete(k),
-    }
-  }
-  return _memStore
-}
-
-function readAll(storage) {
-  try {
-    return JSON.parse(resolveStorage(storage).getItem(STORE_KEY) || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
-function writeAll(all, storage) {
-  try {
-    resolveStorage(storage).setItem(STORE_KEY, JSON.stringify(all))
-  } catch {
-    /* quota/serialization failure -- best-effort, never fatal */
-  }
-}
+const storageFallback = createStorageFallback()
+const readAll = (storage) => storageFallback.readJson(STORE_KEY, storage)
+const writeAll = (all, storage) => storageFallback.writeJson(STORE_KEY, all, storage)
 
 // Task 6 residual fix: `owner` is normalized to lower case for this key. A Stellar G... strkey's
 // case never varies in practice, so this is a no-op for that source -- but this journal is also

@@ -1,7 +1,7 @@
 // frontend/src/strategy/reusePreflight.test.js — the proof-carrying fresh/reuse permission
 // preflight. ALL-OR-NOTHING: any missing/unproven/mismatched element anywhere forces a complete
 // fresh decision with a specific freshReason. Base (bridge) allocations always force fresh.
-import { describe, test, expect, vi, beforeEach } from 'vitest'
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest'
 import { StrKey } from '@stellar/stellar-sdk'
 import {
   preflightPermission,
@@ -1052,5 +1052,92 @@ describe('router-generation branch (Task 5 chunk A)', () => {
         'freshReason',
       ].sort()
     )
+  })
+})
+
+// --- Shared storage-fallback contract (Item #43) ----------------------------------------------
+// Locks valid, corrupt, read/write failure, and unavailable-storage behavior for the prepared
+// execution material store before/after it moves onto the shared helper.
+describe('prepared execution storage fallback contract', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  const preparedArgs = (storage, over = {}) =>
+    baseDeps({
+      planFingerprint: '0xstorage-contract',
+      agentInits: [structuralAgentInit({ allocationId: 'run-1:deposit:storage' })],
+      loadReceipt: vi.fn(() => null),
+      storage,
+      ...over,
+    })
+
+  test('valid data round-trips', async () => {
+    const storage = memoryStorage()
+    await preflightPermission(preparedArgs(storage))
+    const material = loadPreparedExecutionMaterial({
+      owner: OWNER,
+      planFingerprint: '0xstorage-contract',
+      allocationId: 'run-1:deposit:storage',
+      storage,
+    })
+    expect(material?.signer).toBeInstanceOf(Uint8Array)
+  })
+
+  test('corrupt JSON and read failures degrade to empty without throwing', async () => {
+    const corrupt = { getItem: () => '{not json', setItem: () => {} }
+    expect(
+      loadPreparedExecutionMaterial({
+        owner: OWNER,
+        planFingerprint: '0xstorage-contract',
+        allocationId: 'run-1:deposit:storage',
+        storage: corrupt,
+      })
+    ).toBeNull()
+    const readFail = {
+      getItem: () => {
+        throw new Error('read denied')
+      },
+      setItem: () => {},
+    }
+    expect(
+      loadPreparedExecutionMaterial({
+        owner: OWNER,
+        planFingerprint: '0xstorage-contract',
+        allocationId: 'run-1:deposit:storage',
+        storage: readFail,
+      })
+    ).toBeNull()
+    await expect(preflightPermission(preparedArgs(readFail))).resolves.toMatchObject({
+      mode: 'fresh',
+    })
+  })
+
+  test('write failure does not throw', async () => {
+    const writeFail = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('write denied')
+      },
+    }
+    await expect(preflightPermission(preparedArgs(writeFail))).resolves.toMatchObject({
+      mode: 'fresh',
+    })
+  })
+
+  test('unavailable localStorage uses the in-memory fallback', async () => {
+    vi.stubGlobal('localStorage', undefined)
+    const args = preparedArgs(undefined, {
+      planFingerprint: '0xstorage-contract-memory',
+      agentInits: [structuralAgentInit({ allocationId: 'run-1:deposit:storage-memory' })],
+    })
+    const first = await preflightPermission(args)
+    const second = await preflightPermission(
+      preparedArgs(undefined, {
+        planFingerprint: '0xstorage-contract-memory',
+        agentInits: [structuralAgentInit({ allocationId: 'run-1:deposit:storage-memory' })],
+      })
+    )
+    expect(second.agentInitFingerprint).toBe(first.agentInitFingerprint)
   })
 })

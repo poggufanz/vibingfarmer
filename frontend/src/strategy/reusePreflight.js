@@ -25,6 +25,7 @@ import { resolveRouterSchema } from '../stellar/routerSchema.js'
 import { proveReusablePermission } from './permissionGrantV3.js'
 import { SOROBAN_FUNDING_ROUTER_ADDRESS, NETWORK_PASSPHRASE } from '../stellar/config.js'
 import { assertBaseCrossChainAvailable } from '../base/config.js'
+import { createStorageFallback } from '../store/storageFallback.js'
 
 // Mirrors grant.js's SECONDS_PER_LEDGER (not exported there — testnet's ~5s/ledger convention).
 // Used only to translate the agentCache expiry safety margin into ledger-space for the
@@ -68,40 +69,10 @@ function hexToBytes(hex) {
 // *verifies* it via `fetchPreparedExecutionMaterial` below, never generates its own.
 const PREPARED_STORE_KEY = 'vf.preparedExecution.v1'
 
-let _preparedMemStore = null
-function resolvePreparedStorage(injected) {
-  if (injected) return injected
-  try {
-    if (globalThis.localStorage) return globalThis.localStorage
-  } catch {
-    /* SecurityError in some embeds — fall through */
-  }
-  if (!_preparedMemStore) {
-    const m = new Map()
-    _preparedMemStore = {
-      getItem: (k) => (m.has(k) ? m.get(k) : null),
-      setItem: (k, v) => m.set(k, v),
-      removeItem: (k) => m.delete(k),
-    }
-  }
-  return _preparedMemStore
-}
-
-function readAllPrepared(storage) {
-  try {
-    return JSON.parse(resolvePreparedStorage(storage).getItem(PREPARED_STORE_KEY) || '{}') || {}
-  } catch {
-    return {}
-  }
-}
-
-function writeAllPrepared(all, storage) {
-  try {
-    resolvePreparedStorage(storage).setItem(PREPARED_STORE_KEY, JSON.stringify(all))
-  } catch {
-    /* quota/serialization failure — best-effort, never fatal */
-  }
-}
+const storageFallback = createStorageFallback()
+const readAllPrepared = (storage) => storageFallback.readJson(PREPARED_STORE_KEY, storage)
+const writeAllPrepared = (all, storage) =>
+  storageFallback.writeJson(PREPARED_STORE_KEY, all, storage)
 
 function preparedKey({ owner, planFingerprint, allocationId }) {
   return `${owner}|${planFingerprint}|${allocationId}`
