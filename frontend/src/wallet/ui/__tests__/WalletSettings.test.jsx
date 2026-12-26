@@ -8,7 +8,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { WalletSettings } from '../WalletSettings.jsx'
-import { launchRealChromium, buildHarnessHtml, sweep320 } from '../testSupport/sweep320.js'
+import { renderStatesToHtml, sweep320 } from '../testSupport/sweep320.js'
+import { checkWalletStyles, withPopupStyles } from '../testSupport/walletStyles.js'
 
 afterEach(() => {
   cleanup()
@@ -274,82 +275,20 @@ const SETTINGS_STATES = [
   ],
 ]
 
-function renderStates(states) {
-  const results = []
-  for (const [label, node] of states) {
-    const { container, unmount } = render(node)
-    results.push([label, container.innerHTML])
-    unmount()
-  }
-  return results
-}
+it('fits every Settings state in a 320px wallet', async () => {
+  await sweep320(withPopupStyles(renderStatesToHtml(SETTINGS_STATES, render)), {
+    logPrefix: 'WalletSettings',
+  })
+}, 60000)
 
-describe('WalletSettings — real-browser 320px layout guard, per state', () => {
-  // sweep320 (VF Wallet Task 12, Part A1) checks every element's own boundingClientRect, not just
-  // document/`.pc-wallet` scrollWidth -- see sweep320.js's own header for why that is a strictly
-  // stronger replacement for the two-width check this block used to hand-roll: `.pc-wallet` has
-  // `overflow-x: clip`, which contains an internal grid blowout from ever reaching
-  // `document.documentElement` (so the page itself never gains a horizontal scrollbar) without
-  // stopping the blown-out content from being real, clipped, unreadable overflow *inside* the
-  // 320px popup box -- exactly the WalletShell.jsx-documented "clip hides the paint, it does not
-  // stop the grid track's content-based sizing" failure mode.
-  it('creates no horizontal overflow at 320px for every state built (page-level and inside .pc-wallet)', async () => {
-    const results = renderStates(SETTINGS_STATES)
-    await sweep320(results, { logPrefix: 'WalletSettings' })
-  }, 60000)
-})
+it('uses body text throughout Settings and disables motion when confirming reset', async () => {
+  const states = renderStatesToHtml(SETTINGS_STATES, render)
+  const { container, unmount } = render(<StandardSettingsWithResetOpen />)
+  fireEvent.click(within(container).getByRole('button', { name: 'Reset wallet' }))
+  states.push(['reset-confirm', container.innerHTML])
+  unmount()
 
-describe('WalletSettings — real-Chromium proof of rejection-checklist item 5 (jsdom cannot see this)', () => {
-  it('no friendly copy outside .pc-technical/code/pre computes a JetBrains Mono font-family', async () => {
-    const results = renderStates(SETTINGS_STATES)
-    const browser = await launchRealChromium()
-    try {
-      for (const [label, html] of results) {
-        const page = await browser.newPage()
-        await page.setContent(buildHarnessHtml(html))
-        const monoOffenders = await page.evaluate(() =>
-          Array.from(document.querySelectorAll('*'))
-            .filter((el) => el.children.length === 0 && el.textContent.trim())
-            .filter((el) => !el.closest('.pc-technical, code, pre'))
-            .map((el) => ({
-              text: el.textContent.trim().slice(0, 40),
-              fontFamily: getComputedStyle(el).fontFamily,
-            }))
-            .filter((entry) => /jetbrains mono/i.test(entry.fontFamily))
-        )
-        expect(monoOffenders, `${label}: friendly copy rendered in JetBrains Mono`).toEqual([])
-        await page.close()
-      }
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
-
-describe('WalletSettings — real-Chromium proof of rejection-checklist items 6/7 (jsdom cannot see this)', () => {
-  it('the reset-confirmation (destructive) state has no running animation in a real browser', async () => {
-    const { container, unmount } = render(<StandardSettingsWithResetOpen />)
-    // Open the reset-confirm panel BEFORE capturing HTML -- this is the destructive state.
-    const resetButton = within(container).getByRole('button', { name: 'Reset wallet' })
-    fireEvent.click(resetButton)
-    const html = container.innerHTML
-    unmount()
-
-    const browser = await launchRealChromium()
-    try {
-      const page = await browser.newPage()
-      await page.setContent(buildHarnessHtml(html))
-      const animating = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('*'))
-          .map((el) => getComputedStyle(el).animationName)
-          .filter((name) => name && name !== 'none')
-      )
-      expect(animating, 'reset-confirm: entry/infinite animation found in real Chromium').toEqual(
-        []
-      )
-      await page.close()
-    } finally {
-      await browser.close()
-    }
-  }, 60000)
-})
+  await checkWalletStyles(withPopupStyles(states), {
+    critical: (label) => label === 'reset-confirm',
+  })
+}, 60000)

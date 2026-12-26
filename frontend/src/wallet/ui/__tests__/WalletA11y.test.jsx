@@ -507,21 +507,6 @@ describe('VF Wallet a11y -- exactly one h1 per screen', () => {
       expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
     })
   }
-
-  // CONTROL: proves the assertion above actually discriminates a two-h1 shape, not a vacuous pass.
-  it('CONTROL: a two-h1 double fails the same assertion', () => {
-    function BrokenTwoHeadings() {
-      return (
-        <div>
-          <h1>First</h1>
-          <h1>Second</h1>
-        </div>
-      )
-    }
-    render(<BrokenTwoHeadings />)
-    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(2)
-    expect(() => expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)).toThrow()
-  })
 })
 
 // -------------------------------------------------------------------------------------------
@@ -562,17 +547,6 @@ describe('VF Wallet a11y -- every input has a visible, associated label', () => 
     renderApprovalView(root, view)
     expect(within(root).getByLabelText('Password')).toBeTruthy()
     root.remove()
-  })
-
-  // CONTROL: proves getByLabelText actually discriminates an unlabeled input.
-  it('CONTROL: an input with no label association is not reachable by getByLabelText', () => {
-    render(
-      <div>
-        <label>Real label</label>
-        <input data-testid="orphan" />
-      </div>
-    )
-    expect(() => screen.getByLabelText('Real label')).toThrow()
   })
 })
 
@@ -634,21 +608,6 @@ describe('VF Wallet a11y -- focus containment/restoration across the technical-d
     expect(document.activeElement).toBe(summary)
     root.remove()
   })
-
-  // CONTROL: proves the assertion actually discriminates a focus-stealing implementation --
-  // a double that blurs on toggle fails the same check the real disclosure passes.
-  it('CONTROL: a toggle handler that blurs the summary fails the same assertion', () => {
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    root.innerHTML = '<details id="d"><summary>Technical details</summary><p>raw</p></details>'
-    const summary = root.querySelector('summary')
-    summary.addEventListener('click', () => summary.blur())
-    summary.focus()
-    expect(document.activeElement).toBe(summary)
-    fireEvent.click(summary)
-    expect(document.activeElement).not.toBe(summary)
-    root.remove()
-  })
 })
 
 // -------------------------------------------------------------------------------------------
@@ -691,16 +650,6 @@ describe('VF Wallet a11y -- status live regions are polite, never silent or asse
     expect(status.getAttribute('aria-live')).toBe('polite')
     root.remove()
   })
-
-  // CONTROL: proves the assertion discriminates an assertive/silent region, not a vacuous pass.
-  it('CONTROL: aria-live="assertive" fails the "polite" assertion', () => {
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    root.innerHTML = '<p role="status" aria-live="assertive">urgent</p>'
-    const status = within(root).getByRole('status')
-    expect(status.getAttribute('aria-live')).not.toBe('polite')
-    root.remove()
-  })
 })
 
 // -------------------------------------------------------------------------------------------
@@ -739,15 +688,6 @@ describe('VF Wallet a11y -- network and account identity is always visible text,
     expect(within(root).getByTestId('wallet-account-chip').textContent).toMatch(/^Standard/)
     root.remove()
   })
-
-  // CONTROL: proves the text-content assertion discriminates an icon-only (empty-text) badge.
-  it('CONTROL: an icon-only badge (empty text content) fails the same assertion', () => {
-    const root = document.createElement('div')
-    document.body.appendChild(root)
-    root.innerHTML = '<span class="pc-network-badge" aria-hidden="true"></span>'
-    expect(() => within(root).getByText('Stellar testnet')).toThrow()
-    root.remove()
-  })
 })
 
 // -------------------------------------------------------------------------------------------
@@ -768,14 +708,6 @@ describe('VF Wallet a11y -- WalletShell logo carries no independent accessible n
     // "VF Wallet" is visible, real text -- the accessible name for the lockup comes from there,
     // not from the (nameless) image beside it.
     expect(screen.getByText('VF Wallet')).toBeTruthy()
-  })
-
-  // CONTROL: proves the alt="" assertion discriminates a named logo -- if WalletShell.jsx ever
-  // regressed to alt="Vibing Farmer", this exact check would fail.
-  it('CONTROL: a non-empty alt on the same markup fails the alt="" assertion', () => {
-    const root = document.createElement('div')
-    root.innerHTML = '<img src="./x.svg" alt="Vibing Farmer" />'
-    expect(root.querySelector('img').getAttribute('alt')).not.toBe('')
   })
 })
 

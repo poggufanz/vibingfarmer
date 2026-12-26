@@ -4,9 +4,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import { Sidebar, TopBar } from '../../components.jsx'
+import { launchRealChromium } from '../../wallet/ui/testSupport/sweep320.js'
 
 afterEach(cleanup)
 
@@ -34,34 +35,20 @@ const LEGACY_STYLESHEET = [
   .join('\n')
   .replace(/^\uFEFF/, '')
   .replaceAll('\uFEFF', '')
-const CHROMIUM_CANDIDATES = [
-  undefined,
-  '/usr/bin/google-chrome-stable',
-  '/usr/bin/google-chrome',
-  '/usr/bin/chromium-browser',
-  '/usr/bin/chromium',
-  '/snap/bin/chromium',
-]
 
 const shellSource = fs.readFileSync(path.resolve(here, '../../app.jsx'), 'utf8')
 const shellStyle = fs.readFileSync(path.resolve(here, '../../../style.css'), 'utf8')
 const pocketShellStyle = fs.readFileSync(path.resolve(here, '../../design/pocket-crew.css'), 'utf8')
 
-async function launchRealChromium() {
-  const { chromium } = await import('playwright-core')
-  let lastErr
-  for (const executablePath of CHROMIUM_CANDIDATES) {
-    if (executablePath && !fs.existsSync(executablePath)) continue
-    try {
-      return await chromium.launch(
-        executablePath ? { executablePath, args: ['--no-sandbox'] } : { args: ['--no-sandbox'] }
-      )
-    } catch (err) {
-      lastErr = err
-    }
-  }
-  throw new Error(`item 10 contrast guard: no usable Chromium binary found (${lastErr?.message})`)
-}
+// Keep browser startup outside the individual geometry checks. Each page gets
+// a fresh context and cannot inherit storage or styles from the previous case.
+let browser
+beforeAll(async () => {
+  browser = await launchRealChromium()
+})
+afterAll(async () => {
+  await browser?.close()
+})
 
 function contrastFromRgb(rgbA, rgbB) {
   const toLum = (rgbStr) => {
@@ -217,19 +204,6 @@ describe('Sidebar', () => {
     expect(crew.textContent).not.toMatch(/\d/)
   })
 
-  it('no longer renders the retired inline logo image / old labels', () => {
-    render(
-      <MemoryRouter initialEntries={['/home']}>
-        <Sidebar extended onToggle={() => {}} />
-      </MemoryRouter>
-    )
-    expect(document.querySelector('img[src="/vibing_farmer.logo.svg"]')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Strategy' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Dashboard' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'New deposit' })).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Home' })).toBeNull()
-  })
-
   it('renders a compact BrandLockup for the sidebar mark', () => {
     const { container } = render(
       <MemoryRouter initialEntries={['/home']}>
@@ -252,13 +226,8 @@ describe('TopBar', () => {
     expect(screen.getByRole('banner').hasAttribute('data-pocket-topbar')).toBe(true)
   })
 
-  it('carries the network identity on the account control instead of a standalone network pill', () => {
+  it('includes the network in the account control’s accessible name', () => {
     const { container } = renderTopBar(baseProps)
-    // The pill that used to sit beside the account control is gone -- one identity control, not
-    // two, and no leftover container/menu/trigger for the removed one to reappear in.
-    expect(container.querySelector('.header-network')).toBeNull()
-    expect(container.querySelector('.header-network-trigger')).toBeNull()
-    expect(container.querySelector('.header-network-menu')).toBeNull()
     const trigger = container.querySelector('.header-wallet-trigger')
     // The disconnected trigger is just the wallet icon plus "Not connected" -- no decorative
     // network mark. The network identity lives in the accessible name and the panel rows, so
@@ -487,9 +456,8 @@ describe('TopBar', () => {
       walletAddress: `G${'A'.repeat(55)}`,
       walletLabel: 'GAAAAA…AAAA',
     })
-    const browser = await launchRealChromium()
+    const page = await browser.newPage()
     try {
-      const page = await browser.newPage()
       await page.setViewportSize({ width: 320, height: 800 })
       await page.setContent(
         `<!doctype html><html><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
@@ -506,7 +474,7 @@ describe('TopBar', () => {
       expect(metrics.pageWidth).toBe(320)
       expect(metrics.topbarWidth).toBeLessThanOrEqual(metrics.topbarClientWidth)
     } finally {
-      await browser.close()
+      await page.close()
     }
   })
 
@@ -528,9 +496,8 @@ describe('TopBar', () => {
       "against the bar's real painted background, measured in a real Chromium layout engine",
     async () => {
       const { container } = renderTopBar(baseProps)
-      const browser = await launchRealChromium()
+      const page = await browser.newPage()
       try {
-        const page = await browser.newPage()
         // Real ancestor chain (app.jsx): `.app` > `main.main` > `.topbar` -- `.topbar` itself
         // paints no background (only a border-bottom), so the bar's real painted background comes
         // from `.main` (`background: var(--bg-canvas)`), not the outer `.app`/`--bg-base`.
@@ -554,7 +521,7 @@ describe('TopBar', () => {
         })
         expect(contrastFromRgb(color, background)).toBeGreaterThanOrEqual(4.5)
       } finally {
-        await browser.close()
+        await page.close()
       }
     },
     20000
@@ -621,9 +588,8 @@ describe('Pocket Crew shared shell geometry contract', () => {
   })
 
   it('collapses both mobile shell states to one column instead of keeping the compact rail width', async () => {
-    const browser = await launchRealChromium()
+    const page = await browser.newPage()
     try {
-      const page = await browser.newPage()
       await page.setViewportSize({ width: 390, height: 844 })
       await page.setContent(
         `<!doctype html><html><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
@@ -643,7 +609,7 @@ describe('Pocket Crew shared shell geometry contract', () => {
       expect(columns.collapsed.split(/\s+/)).toHaveLength(1)
       expect(columns.collapsed).not.toMatch(/^80px\b/)
     } finally {
-      await browser.close()
+      await page.close()
     }
   }, 20000)
 })

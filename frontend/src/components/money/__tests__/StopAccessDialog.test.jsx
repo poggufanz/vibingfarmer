@@ -382,13 +382,12 @@ describe('StopAccessDialog — real-browser 320px layout guard, per state', () =
 
     const browser = await launchRealChromium()
     try {
+      const page = await browser.newPage()
+      await page.setViewportSize({ width: 320, height: 1400 })
       for (const [label, html] of states) {
-        const page = await browser.newPage()
-        await page.setViewportSize({ width: 320, height: 1400 })
         await page.setContent(buildLayoutHarnessHtml(html))
         const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
         expect(scrollWidth, `${label} @320px scrollWidth`).toBe(320)
-        await page.close()
       }
     } finally {
       await browser.close()
@@ -495,35 +494,5 @@ describe('my-money.css — self-retiring --pc-z-dialog:1000 override guard (My M
 
   it('the override is present if and only if a legacy overlay selector is still declared in style.css', () => {
     expect(overridePresent(MY_MONEY_CSS)).toBe(anyLegacySelectorPresent([LEGACY_STYLESHEET]))
-  })
-
-  it('does not short-circuit on a comment merely naming a legacy selector -- only a real declaration counts', () => {
-    const commentOnly =
-      '/* we removed .modal-backdrop and .skill-drawer-overlay and .skill-drawer from here */'
-    expect(anyLegacySelectorPresent([commentOnly])).toBe(false)
-  })
-
-  // Fix round 2 (reviewer M1 residue): all four sides of the three cells below are now LITERAL,
-  // synthetic strings -- none reads MY_MONEY_CSS/LEGACY_STYLESHEET. The round-1 version
-  // mixed a synthetic side against a REAL one (e.g. `overridePresent(MY_MONEY_CSS)` -- still `true`
-  // today) -- correct only because today's real files happen to disagree with the synthetic side.
-  // The moment the real files actually retire together, "mismatch" stops being a mismatch and cell
-  // 2/1's `.not.toBe` assertions would flip to comparing two `false`s and fail. Fully synthetic on
-  // both sides means these three cells hold regardless of what the real files ever do.
-  it('positive control: the equality check discriminates in both mismatch directions, and is green for the correct retired end state', () => {
-    const LEGACY_PRESENT = ['.modal-backdrop { z-index: 100; }']
-    const LEGACY_RETIRED = ['/* .modal-backdrop retired */']
-    const OVERRIDE_PRESENT = '.pc-my-money-route { --pc-z-dialog: 1000; }'
-    const OVERRIDE_RETIRED = '/* --pc-z-dialog override retired */'
-
-    // Cell 3 -- the intended end state: both retired together reads green (M1's fix).
-    expect(overridePresent(OVERRIDE_RETIRED)).toBe(anyLegacySelectorPresent(LEGACY_RETIRED))
-    expect(overridePresent(OVERRIDE_RETIRED)).toBe(false)
-
-    // Cell 2 -- legacy retired but override left in place: mismatch, red.
-    expect(overridePresent(OVERRIDE_PRESENT)).not.toBe(anyLegacySelectorPresent(LEGACY_RETIRED))
-
-    // Cell 1 -- override retired but legacy overlays left in place: mismatch, red.
-    expect(overridePresent(OVERRIDE_RETIRED)).not.toBe(anyLegacySelectorPresent(LEGACY_PRESENT))
   })
 })

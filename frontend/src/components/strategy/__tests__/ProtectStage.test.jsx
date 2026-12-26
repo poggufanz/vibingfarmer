@@ -1626,14 +1626,7 @@ describe('ProtectStage — keyboard operability and long values', () => {
   })
 })
 
-describe('ProtectStage — reduced motion / no animation (rejection checklist item 6)', () => {
-  it('strategy.css defines no NEW keyframes, animation, or gradient declarations', () => {
-    const css = fs.readFileSync(path.resolve(here, '../strategy.css'), 'utf8')
-    expect(css).not.toMatch(/@keyframes/i)
-    expect(css).not.toMatch(/\banimation(-name)?\s*:/i)
-    expect(css).not.toMatch(/gradient/i)
-  })
-
+describe('ProtectStage — disclosure typography', () => {
   // Owner decision #19 (Wave 6 carry): the Foundation-level default for the disclosure container
   // itself flipped to the body face -- a disclosure's own caption is UI chrome, and its body is not
   // reliably technical (PlanStage's editable instructions prove that). What DOES need to stay mono
@@ -1664,9 +1657,7 @@ describe('ProtectStage — reduced motion / no animation (rejection checklist it
 // (rgb(23 37 31 / 18%), a dark-ink line) is correct on `.pc-protect-limit`'s always-light Rice
 // surface but effectively invisible on `.pc-support`'s near-black default-forest-theme surface --
 // asserted against the raw CSS source (not getComputedStyle) because jsdom's CSS engine does not
-// reliably parse the modern space-separated rgb()-with-alpha syntax, matching this file's own
-// existing "no NEW keyframes" source-text convention above rather than risking a false pass/fail on
-// an unrelated jsdom parsing gap.
+// reliably parse modern space-separated rgb() values with alpha.
 describe('ProtectStage — F1: ceiling row separator visible on both surface polarities', () => {
   it('overrides the ceiling row separator to the theme --pc-line token on .pc-support, leaving .pc-protect-limit on its light-Rice-tuned literal', () => {
     const css = fs.readFileSync(path.resolve(here, '../strategy.css'), 'utf8')

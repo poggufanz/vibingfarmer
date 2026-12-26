@@ -1,5 +1,6 @@
 // frontend/src/orchestrator.test.js
 import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { dispatchWithClock } from './dispatchWithClock.js'
 
 // Shared call-order journal — every user-signed-setup mock pushes a label so tests can assert
 // the setup chain is STRICTLY sequential per agent (deploy → fund before the next agent starts).
@@ -118,7 +119,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
 
   it('deploys a FRESH agent per worker, then funds it (user-signed), then dispatches', async () => {
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's1', onEvent: () => {} })
-    const res = await orch.dispatch(strategy, 100)
+    const res = await dispatchWithClock(orch, strategy, 100)
     expect(deployAgentForSessionMock).toHaveBeenCalledTimes(2)
     expect(deployAgentForSessionMock).toHaveBeenCalledWith(
       expect.objectContaining({ owner: 'GUSER', cap: 50_0000000n })
@@ -148,7 +149,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
       ],
     }
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's-thirds', onEvent: () => {} })
-    await orch.dispatch(thirds, 100)
+    await dispatchWithClock(orch, thirds, 100)
     const caps = deployAgentForSessionMock.mock.calls.map((c) => c[0].cap)
     expect(caps).toEqual([333_333_334n, 333_333_333n, 333_333_333n])
     expect(caps.reduce((a, b) => a + b, 0n)).toBe(1_000_000_000n) // exactly decimalToUnits(100)
@@ -156,7 +157,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
 
   it('runs the user-signed setup chain STRICTLY sequentially: agent 1 fully set up before agent 2 starts', async () => {
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 'sq', onEvent: () => {} })
-    await orch.dispatch(strategy, 100)
+    await dispatchWithClock(orch, strategy, 100)
     // Same-source-account txs must never interleave (sequence-number race + signature pileup).
     expect(callOrder).toEqual([
       'deploy:CFRESH1',
@@ -170,7 +171,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
 
   it('threads the SAME session key into the deploy and leaves it on the worker (no regeneration)', async () => {
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's2', onEvent: () => {} })
-    await orch.dispatch(strategy, 100)
+    await dispatchWithClock(orch, strategy, 100)
     expect(workerInstances).toHaveLength(2)
     workerInstances.forEach((w, i) => {
       // Deploy received the exact key object the worker holds — identity, not equality.
@@ -187,7 +188,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
       sessionId: 's3',
       onEvent: (n, d) => events.push({ n, d }),
     })
-    await orch.dispatch(strategy, 100)
+    await dispatchWithClock(orch, strategy, 100)
     const deployed = events.filter((e) => e.n === 'AgentDeployed')
     expect(deployed).toHaveLength(2)
     expect(deployed[0].d.agent).toBe('CFRESH1')
@@ -201,7 +202,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
 
   it('caches every freshly deployed agent (address + session secret) for reuse', async () => {
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's6', onEvent: () => {} })
-    await orch.dispatch(strategy, 100)
+    await dispatchWithClock(orch, strategy, 100)
     expect(saveCachedAgentMock).toHaveBeenCalledTimes(2)
     expect(saveCachedAgentMock.mock.calls[0][0]).toMatchObject({
       owner: 'GUSER',
@@ -220,7 +221,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
       sessionId: 's7',
       onEvent: (n, d) => events.push({ n, d }),
     })
-    const res = await orch.dispatch(strategy, 100)
+    const res = await dispatchWithClock(orch, strategy, 100)
     // Worker 1 adopted the cached agent — only worker 2 needed a deploy.
     expect(deployAgentForSessionMock).toHaveBeenCalledTimes(1)
     expect(workerInstances[0].agentAddress).toBe('CCACHED')
@@ -247,7 +248,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
       return 0n
     })
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's8', onEvent: () => {} })
-    await orch.dispatch(strategy, 100)
+    await dispatchWithClock(orch, strategy, 100)
     // Only the fresh agent needed funding — repeat-run signatures: 0 for the cached agent.
     expect(fundAgentMock).toHaveBeenCalledTimes(1)
     expect(fundAgentMock.mock.calls[0][0].agentAddress).toBe('CFRESH1')
@@ -260,7 +261,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
       onEvent: () => {},
       registryAuthorize: true,
     })
-    await orch.dispatch(strategy, 100)
+    await dispatchWithClock(orch, strategy, 100)
     expect(registryAuthorizeAgentMock).toHaveBeenCalledTimes(2)
     // Still strictly sequential, registry between deploy and fund.
     expect(callOrder.slice(0, 6)).toEqual([
@@ -294,7 +295,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
       sessionId: 's10',
       onEvent: (n, d) => events.push({ n, d }),
     })
-    const res = await orch.dispatch(strategy, 100) // resolves — no all-or-nothing abort
+    const res = await dispatchWithClock(orch, strategy, 100) // resolves — no all-or-nothing abort
     expect(res.completed).toBe(1)
     expect(res.failed).toBe(1)
     expect(res.results[0].success).toBe(false)
@@ -350,7 +351,7 @@ describe('orchestrator (Stellar deploy + fund + dispatch)', () => {
     it('passes the live env-derived mode/flag through to the gate', async () => {
       isLegacyDirectSetupAllowedMock.mockReturnValue(true) // still allowed — asserting the call args
       const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 'cutoff2', onEvent: () => {} })
-      await orch.dispatch(strategy, 100)
+      await dispatchWithClock(orch, strategy, 100)
       expect(isLegacyDirectSetupAllowedMock).toHaveBeenCalledWith(
         expect.objectContaining({ mode: expect.any(String) })
       )

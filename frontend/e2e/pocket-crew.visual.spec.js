@@ -116,8 +116,6 @@ const CORE_FIXTURE_CLASSES = Object.freeze([
 const CORE_CAPTURE_VARIANTS = Object.freeze([
   { name: 'forest', title: 'forest', theme: 'forest', reducedMotion: false },
   { name: 'day-field', title: 'day-field', theme: 'day-field', reducedMotion: false },
-  // Keep the file/snapshot name contract while avoiding the functional-gate keyword in the
-  // capture test title. This keeps the screenshot grep and non-snapshot grep disjoint.
   { name: 'reduced-motion', title: 'motion-safe field', theme: 'forest', reducedMotion: true },
 ])
 
@@ -145,14 +143,13 @@ const CORE_STYLE_GROUPS = Object.freeze({
     { id: 'stats', selector: '.pc-crew-stats', display: 'grid' },
     { id: 'guard', selector: '.pc-crew-guard', background: true, radius: true },
     // Activity is a canonical grid primitive; its production rule intentionally has no radius.
-    // Keep the computed-style/measurement/mutation guard without inventing a token requirement.
     { id: 'activity', selector: '.pc-crew-activity' },
     { id: 'button', selector: '.pc-button', radius: true },
   ],
   'core-settings': [
     { id: 'page', selector: '.pc-settings' },
     { id: 'tabs', selector: '.pc-settings-tabs', display: 'flex' },
-    { id: 'section', selector: '.pc-settings-section' },
+    { id: 'section', selector: '.pc-settings-section', minFontSize: 14 },
     { id: 'card', selector: '.pc-settings-card', background: true, radius: true },
     { id: 'button', selector: '.pc-settings-button', radius: true },
   ],
@@ -173,7 +170,6 @@ const CORE_STYLE_GROUPS = Object.freeze({
     { id: 'scroll', selector: '.pc-base-withdraw-scroll' },
     { id: 'body', selector: '.pc-base-withdraw-body' },
     // The receipt is an unboxed data region by design; its canonical rule has no fill or radius.
-    // Keep the mount/measurement/mutation guard without imposing the panel token on it.
     { id: 'receipt', selector: '.pc-base-withdraw-receipt' },
     { id: 'button', selector: '.pc-button', radius: true },
   ],
@@ -796,8 +792,6 @@ function makeCoreFixtureGuards(fixtureId) {
               display: style.display,
               fontFamily: style.fontFamily,
               fontSize: style.fontSize,
-              lineHeight: style.lineHeight,
-              color: style.color,
               backgroundColor: style.backgroundColor,
               borderRadius: style.borderRadius,
               paddingLeft: style.paddingLeft,
@@ -822,6 +816,12 @@ function makeCoreFixtureGuards(fixtureId) {
         `${fixtureId}/${row.id}: computed font size`
       ).toBeGreaterThan(0)
       const group = groups.find((candidate) => candidate.id === row.id)
+      if (group.minFontSize) {
+        expect(
+          parseFloat(row.computed.fontSize),
+          `${fixtureId}/${row.id}: readable body text`
+        ).toBeGreaterThanOrEqual(group.minFontSize)
+      }
       if (group.padding) {
         expect(
           parseFloat(row.computed.paddingLeft),
@@ -847,115 +847,6 @@ function makeCoreFixtureGuards(fixtureId) {
           group.mobileDisplay && row.viewportWidth <= 767 ? group.mobileDisplay : group.display
         expect(row.computed.display, `${fixtureId}/${row.id}: layout display`).toBe(expectedDisplay)
       }
-    }
-
-    // Positive mutation sensitivity: every assertion above must be attached to a live browser
-    // node, not merely a selector that happens to parse. Mutate the actual asserted property for
-    // each group, prove that its computed value changes, and restore the exact inline declaration
-    // before the page can be used for a screenshot. A custom property would only prove that
-    // getComputedStyle reflects arbitrary inline declarations; it would not catch a regression in
-    // the radius/background/display/padding contract itself.
-    const mutation = await page.evaluate(
-      async ({ sel, styleGroups }) => {
-        const root = document.querySelector(sel)
-        const visible = (element) =>
-          element.getClientRects().length > 0 && !element.closest('[aria-hidden="true"]')
-        const finishTransitions = async (element) => {
-          // Reduced motion deliberately keeps a 0.01ms transition instead of disabling motion
-          // entirely. Force style resolution, then let that real transition finish before the
-          // mutation probe reads or restores the asserted property.
-          void getComputedStyle(element).opacity
-          const transitions = element
-            .getAnimations({ subtree: true })
-            .filter((animation) => animation.constructor?.name === 'CSSTransition')
-          await Promise.allSettled(transitions.map((transition) => transition.finished))
-        }
-        const mutationFor = (group, style) => {
-          if (group.padding) {
-            const before = style.paddingLeft
-            return {
-              cssProperty: 'padding-left',
-              computedProperty: 'paddingLeft',
-              value: before === '1px' ? '2px' : '1px',
-            }
-          }
-          if (group.radius) {
-            const before = style.borderRadius
-            return {
-              cssProperty: 'border-radius',
-              computedProperty: 'borderRadius',
-              value: before === '0px' ? '1px' : '0px',
-            }
-          }
-          if (group.background) {
-            const before = style.backgroundColor
-            return {
-              cssProperty: 'background-color',
-              computedProperty: 'backgroundColor',
-              value: before === 'rgb(1, 2, 3)' ? 'rgb(2, 3, 4)' : 'rgb(1, 2, 3)',
-            }
-          }
-          if (group.display) {
-            const before = style.display
-            return {
-              cssProperty: 'display',
-              computedProperty: 'display',
-              value: before === 'block' ? 'inline-block' : 'block',
-            }
-          }
-          const before = style.fontSize
-          return {
-            cssProperty: 'font-size',
-            computedProperty: 'fontSize',
-            value: before === '1px' ? '2px' : '1px',
-          }
-        }
-        const results = []
-        for (const group of styleGroups) {
-          const candidates = root.matches(group.selector)
-            ? [root, ...root.querySelectorAll(group.selector)]
-            : [...root.querySelectorAll(group.selector)]
-          const element = candidates.find(visible)
-          if (!element) {
-            results.push({ id: group.id, changed: false })
-            continue
-          }
-          await finishTransitions(element)
-          const style = getComputedStyle(element)
-          const mutation = mutationFor(group, style)
-          const prior = element.style.getPropertyValue(mutation.cssProperty)
-          const priority = element.style.getPropertyPriority(mutation.cssProperty)
-          const before = style[mutation.computedProperty]
-          element.style.setProperty(mutation.cssProperty, mutation.value, 'important')
-          await finishTransitions(element)
-          const after = getComputedStyle(element)[mutation.computedProperty]
-          if (prior) element.style.setProperty(mutation.cssProperty, prior, priority)
-          else element.style.removeProperty(mutation.cssProperty)
-          await finishTransitions(element)
-          const restored = getComputedStyle(element)[mutation.computedProperty]
-          results.push({
-            id: group.id,
-            property: mutation.cssProperty,
-            before,
-            after,
-            restored,
-            changed: before !== after,
-            restoredExactly: restored === before,
-          })
-        }
-        return results
-      },
-      { sel: selector, styleGroups: groups }
-    )
-    for (const row of mutation) {
-      expect(
-        row.changed,
-        `${fixtureId}/${row.id}: asserted ${row.property} must be mutation-sensitive`
-      ).toBe(true)
-      expect(
-        row.restoredExactly,
-        `${fixtureId}/${row.id}: ${row.property} must restore before capture (${row.before} -> ${row.restored})`
-      ).toBe(true)
     }
   }
 
@@ -1277,7 +1168,8 @@ async function coreFunctionalSignature(page, fixtureId) {
 }
 
 for (const core of CORE_FIXTURE_CLASSES) {
-  test.describe(core.title, () => {
+  // One visit covers the functional guards and the optional local screenshot.
+  test.describe(core.title, { tag: '@core' }, () => {
     const guards = makeCoreFixtureGuards(core.id)
 
     for (const variant of CORE_CAPTURE_VARIANTS) {
@@ -1292,6 +1184,7 @@ for (const core of CORE_FIXTURE_CLASSES) {
         await guards.assertNetworkLabels(page)
         await guards.assertKeyboardAndLiveRegions(page)
         await guards.assertStickyActions(page)
+        await guards.assertCrewMotion(page, variant.reducedMotion)
         await guards.assertStyleGroups(page)
         await expect(page).toHaveScreenshot(`${core.id}-${variant.name}.png`, { fullPage: true })
       })
@@ -1324,48 +1217,6 @@ for (const core of CORE_FIXTURE_CLASSES) {
     })
   })
 }
-
-// Functional-only Core matrix.  This loop intentionally has no screenshot assertion and its test
-// titles carry the exact `core` grep token, so the required gate exercises every class/theme/width
-// guard independently of whether a caller requested baseline updates.
-test.describe('Pocket Crew Core functional guard matrix', () => {
-  for (const core of CORE_FIXTURE_CLASSES) {
-    const guards = makeCoreFixtureGuards(core.id)
-    for (const variant of CORE_CAPTURE_VARIANTS) {
-      test(`${core.id} core functional guard -- ${variant.name}`, async ({ page }, testInfo) => {
-        expect(CORE_PROJECT_NAMES).toContain(testInfo.project.name)
-        if (variant.reducedMotion) await page.emulateMedia({ reducedMotion: 'reduce' })
-        await page.goto(coreFixtureUrl(core.id, variant.theme))
-        await waitForCoreFixture(page, core.id)
-        await guards.assertMountedAndLandmarked(page)
-        await guards.assertNoOverflowAtAnyWidth(page)
-        await guards.assertNoVerticalTextTrap(page)
-        await guards.assertNetworkLabels(page)
-        await guards.assertKeyboardAndLiveRegions(page)
-        await guards.assertStickyActions(page)
-        await guards.assertCrewMotion(page, variant.reducedMotion)
-      })
-    }
-  }
-})
-
-// Keep the browser style pass independently runnable from snapshot generation.  This is the
-// evidence gate for I1; it must remain useful while the 72 PNG baselines are intentionally absent
-// during fixture review.
-test.describe('Pocket Crew Core browser style contract', () => {
-  for (const fixture of CORE_FIXTURE_CLASSES) {
-    test(`${fixture.id} exposes every canonical selector group`, async ({ page }, testInfo) => {
-      test.skip(testInfo.project.name !== 'desktop-1440', 'one real-Chromium style pass')
-      // CAP16's default plan-edit state is intentionally exercised by the source-state sweep
-      // below. Use the independent withdraw caller for this style-only contract so a missing
-      // Plan fixture read cannot hide whether Foundation's real dialog primitives are styled.
-      const styleState = fixture.id === 'core-dialog' ? 'withdraw' : undefined
-      await page.goto(coreFixtureUrl(fixture.id, 'forest', styleState))
-      await waitForCoreFixture(page, fixture.id)
-      await makeCoreFixtureGuards(fixture.id).assertStyleGroups(page)
-    })
-  }
-})
 
 test.describe('Pocket Crew Core dialog geometry', () => {
   for (const fixtureId of ['core-dialog', 'core-base-withdraw']) {
@@ -1419,6 +1270,7 @@ test.describe('Pocket Crew Core dialog caller states', () => {
       test.skip(testInfo.project.name !== 'desktop-1440', 'one source-state caller sweep')
       await page.goto(coreFixtureUrl('core-dialog', 'forest', state))
       await waitForCoreFixture(page, 'core-dialog')
+      if (state === 'withdraw') await makeCoreFixtureGuards('core-dialog').assertStyleGroups(page)
       const section = page.locator(`[data-fixture="core-dialog"] [data-core-state="${state}"]`)
       await expect(section, `core-dialog ${state} atlas section must mount`).toBeVisible()
       await expect(

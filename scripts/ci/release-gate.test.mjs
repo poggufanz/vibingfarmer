@@ -704,6 +704,7 @@ test('workflow: playwright upload-artifact path is a scalar naming both report d
     (s) => s.uses && s.uses.startsWith('actions/upload-artifact'),
   )
   assert.ok(uploadStep, 'playwright job must have an upload-artifact step')
+  assert.equal(uploadStep.with.name, 'playwright-report-${{ matrix.shard }}')
   const pathValue = uploadStep.with.path
   assert.equal(
     typeof pathValue,
@@ -720,19 +721,35 @@ test('workflow: playwright upload-artifact path is a scalar naming both report d
   )
 })
 
-test('workflow: CI Playwright keeps browser assertions while opting out of pixel comparisons', () => {
-  const workflow = loadWorkflow()
-  const playwrightJob = workflow.jobs.playwright
-  const visualStep = playwrightJob.steps.find(
-    (step) => typeof step.run === 'string' && step.run.includes('npm run test:visual'),
-  )
+test('workflow: both test matrices run every shard and skip only pixel comparisons', () => {
+  const { jobs } = loadWorkflow()
+  for (const [id, command] of [
+    ['frontend-unit-build', 'npm test --'],
+    ['playwright', 'npm run test:visual -- --ignore-snapshots'],
+  ]) {
+    const job = jobs[id]
+    assert.deepEqual(job.strategy.matrix, { shard: [1, 2] })
+    assert.equal(job.strategy['fail-fast'], false)
+    const step = job.steps.find((s) => s.run === command + ' --shard=${{ matrix.shard }}/2')
+    assert.ok(step, `${id} must run the complete suite across both shards`)
+    assert.equal(step.if, undefined)
+  }
+})
 
-  assert.ok(visualStep, 'playwright job must run the visual Playwright suite')
-  assert.equal(
-    visualStep.run.trim(),
-    'npm run test:visual -- --ignore-snapshots',
-    'CI must use Playwright’s official snapshot-ignore flag, preserving all non-pixel assertions',
-  )
+test('workflow: a required frontend shard runs each build and static check', () => {
+  const job = loadWorkflow().jobs['frontend-unit-build']
+  const commands = job.steps
+    .filter((step) => job.strategy.matrix.shard.some((n) => step.if === `matrix.shard == ${n}`))
+    .flatMap((step) => step.run.trim().split('\n'))
+  assert.deepEqual(commands, [
+    'npm run lint:ci',
+    'npm run format:check',
+    'npm run brand:check',
+    'npm run build',
+    'npm run build:ext',
+    'npm run manifest:check',
+    'node ../scripts/ci/extension-banned-scan.mjs extension-dist',
+  ])
 })
 
 // Final review, Fix 4: an uncached from-source `cargo install` of stellar-cli took ~15 min with no

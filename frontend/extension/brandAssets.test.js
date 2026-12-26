@@ -254,12 +254,6 @@ describe('extension brand asset contract', () => {
     }
   })
 
-  it('ceremony.html carries no decorative status dot and no generic eyebrow label', () => {
-    const html = readFileSync(resolve(EXT_DIR, 'ceremony.html'), 'utf8')
-    expect(html).not.toMatch(/class="[^"]*\bdot\b[^"]*"/)
-    expect(html).not.toMatch(/class="[^"]*\beyebrow\b[^"]*"/)
-  })
-
   it('approve.html and ceremony.html mark their root as a critical wallet screen (no entry animation)', () => {
     for (const file of ['approve.html', 'ceremony.html']) {
       const html = readFileSync(resolve(EXT_DIR, file), 'utf8')

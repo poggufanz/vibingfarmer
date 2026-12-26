@@ -2,9 +2,6 @@
 // the whole point of I1 is that the disclosure must genuinely render before Face ID, which a
 // fake plain-object documentRef could never prove either way.
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../src/wallet/account.js', () => ({
@@ -53,12 +50,8 @@ import { getTestUsdc } from '../src/wallet/faucet.js'
 import { submitApprove, submitDeposit } from '../src/wallet/submit.js'
 import { signAuthEntryString, signTransactionForContract } from '../src/wallet/signGeneric.js'
 import { eligibility as vfEligibility, vaultFacts } from '../src/vfapi/client.js'
-import { toBaseUnits } from '../src/stellar/format.js'
 import { REQUEST_TTL_MS } from '../src/wallet/consentStore.js'
 import * as ceremony from './ceremony.js'
-
-const here = path.dirname(fileURLToPath(import.meta.url))
-const ceremonySource = readFileSync(path.resolve(here, './ceremony.js'), 'utf8')
 
 const kit = { signAuthEntry: vi.fn() }
 const facts = { protocol: 'blend-usdc' }
@@ -152,32 +145,14 @@ beforeEach(() => {
 })
 
 // ---------------------------------------------------------------------------------------------
-// Step 1, assertion 1: no reference to the undefined pre-Gate-0 functions remains. Gate 0's
-// commit f0f1f29 ("restore live popup amount, funding, and receipt contracts") already removed
-// them; this pins that fact so a future edit can never silently reintroduce them. Mutation-proof
-// performed manually against the source file (see task report) -- inserting either identifier
-// anywhere in ceremony.js, including a comment, turns this RED.
-// ---------------------------------------------------------------------------------------------
-describe('ceremony.js source — Step 1: no undefined function references remain', () => {
-  it('never references executeAgentDeposit or executeAgentApprove anywhere in the source text', () => {
-    expect(ceremonySource).not.toMatch(/executeAgentDeposit/)
-    expect(ceremonySource).not.toMatch(/executeAgentApprove/)
-  })
-})
-
-// ---------------------------------------------------------------------------------------------
 // Step 1, assertion 4 (pinned, not re-fixed — see task brief): amounts parse to EXACT chain units
 // via toBaseUnits, never Number*10**decimals. 8.26220495 is not a hypothetical edge case: verified
 // empirically (see task report) that Math.round(Number('8.26220495') * 1e7) === 82622049n while
 // the exact decimal value is 82622050n — a genuine, provable float-vs-exact divergence.
 // ---------------------------------------------------------------------------------------------
 describe('normalizeDepositAmount — Step 1: exact chain units, never Number*10**decimals', () => {
-  it('returns the EXACT toBaseUnits value, not the naive float-rounded one, for an input where they provably differ', () => {
-    const naiveFloatUnits = BigInt(Math.round(Number('8.26220495') * 1e7))
-    expect(naiveFloatUnits).toBe(82622049n) // the wrong answer a naive Number*10**decimals gives
-    expect(ceremony.normalizeDepositAmount('8.26220495')).toBe(toBaseUnits('8.26220495'))
-    expect(ceremony.normalizeDepositAmount('8.26220495')).toBe(82622050n) // the exact answer
-    expect(ceremony.normalizeDepositAmount('8.26220495')).not.toBe(naiveFloatUnits)
+  it('rounds a fractional stroop exactly when binary floating point would round down', () => {
+    expect(ceremony.normalizeDepositAmount('8.26220495')).toBe(82622050n)
   })
 })
 

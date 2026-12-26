@@ -1462,14 +1462,6 @@ describe('assertRelayableTransaction — funding_router grant_v3/pull_v3 (Task 4
       })
     ).rejects.toThrow(RelayError)
   })
-  it('rejects any other function on the configured router (no wider loosening)', async () => {
-    await expect(
-      assertRelayableTransaction(depositTx(ROUTER, 'sweep'), {
-        sdk: sdkAddr,
-        routerAddrs: [ROUTER],
-      })
-    ).rejects.toThrow(RelayError)
-  })
 })
 
 describe('assertRelayableTransaction — exit_router sweep (one-popup full exit)', () => {

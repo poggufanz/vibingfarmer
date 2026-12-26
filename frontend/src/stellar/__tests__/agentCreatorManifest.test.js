@@ -3,13 +3,7 @@
 // dev/test-only legacy-setup cutoff gate. Every address/hash below is copied verbatim from
 // deployments/stellar-testnet.json (or its git history for retired values) — never an ellipsis —
 // so a reviewer can diff this file against that JSON directly.
-//
-// Task 5 fix-round note: this whole file runs under jsdom (not the vitest default of node) so
-// that AGENT_CREATOR_MANIFEST_HASH's eager, module-evaluation-time computeManifestHash() call is
-// exercised in the SAME environment class that exposed the TextEncoder regression (see the
-// "computeManifestHash is jsdom-safe" test below) — jsdom is a strict superset of node's globals
-// for the plain-JS logic this file otherwise tests, so nothing else here is expected to behave
-// differently.
+// Use jsdom to exercise the eager manifest hash in the browser's TextEncoder realm.
 import { describe, it, expect } from 'vitest'
 import { hash } from '@stellar/stellar-sdk'
 import { canonicalizeStrategy } from '../../strategy/canonicalStrategy.js'
@@ -207,18 +201,6 @@ describe('AGENT_CREATOR_MANIFEST_HASH', () => {
     })
     expect(AGENT_CREATOR_MANIFEST_HASH).toMatch(/^0x[0-9a-f]{64}$/)
     expect(AGENT_CREATOR_MANIFEST_HASH).toBe(recomputed)
-  })
-
-  // Task 5 fix-round (finding 2): computeManifestHash() runs EAGERLY at module-evaluation time,
-  // and @stellar/stellar-sdk's hash() previously took that computation down under jsdom (a
-  // Buffer-polyfill/Uint8Array realm mismatch — see the fix commit). A Node-environment assertion
-  // on the SAME value proves nothing here: hash()'s old string-argument code path worked fine
-  // under Node either way, so it could never have caught a regression back to it. This whole file
-  // runs under jsdom (see the file-top pragma) specifically so importing the module — which is all
-  // this test does — re-exercises the exact crash site. If computeManifestHash() ever regresses to
-  // passing a raw string into hash() again, this import throws before the assertion even runs.
-  it('computeManifestHash is jsdom-safe — merely importing the module and reading the hash must not throw', () => {
-    expect(AGENT_CREATOR_MANIFEST_HASH).toMatch(/^0x[0-9a-f]{64}$/)
   })
 
   it('is sensitive to a changed creator address (would require a deliberate version bump)', () => {

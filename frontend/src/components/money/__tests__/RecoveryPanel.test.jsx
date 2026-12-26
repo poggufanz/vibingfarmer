@@ -454,13 +454,12 @@ describe('RecoveryPanel — real-browser 320px layout guard, per state', () => {
 
     const browser = await launchRealChromium()
     try {
+      const page = await browser.newPage()
+      await page.setViewportSize({ width: 320, height: 1400 })
       for (const [label, html] of states) {
-        const page = await browser.newPage()
-        await page.setViewportSize({ width: 320, height: 1400 })
         await page.setContent(buildLayoutHarnessHtml(html))
         const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
         expect(scrollWidth, `${label} @320px scrollWidth`).toBe(320)
-        await page.close()
       }
     } finally {
       await browser.close()
@@ -504,9 +503,9 @@ describe('RecoveryPanel — 320px footer-control containment guard, all three su
 
     const browser = await launchRealChromium()
     try {
+      const page = await browser.newPage()
+      await page.setViewportSize({ width: 320, height: 1400 })
       for (const [label, html] of states) {
-        const page = await browser.newPage()
-        await page.setViewportSize({ width: 320, height: 1400 })
         await page.setContent(buildLayoutHarnessHtml(html))
         const measurement = await page.evaluate(() => {
           const panel = document.querySelector('.pc-dialog-panel')
@@ -536,7 +535,6 @@ describe('RecoveryPanel — 320px footer-control containment guard, all three su
             `${label}: "${btn.label}" right edge inside the panel`
           ).toBeLessThanOrEqual(btn.panelRight + 1.5)
         }
-        await page.close()
       }
     } finally {
       await browser.close()

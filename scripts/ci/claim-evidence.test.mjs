@@ -440,11 +440,6 @@ test("validateEvidenceMatrix: candidate-same-commit cannot be marked proven in s
   assert.match(result.failures.join("\n"), /candidate-same-commit.*pending/i);
 });
 
-test("candidate verifier exposes independent annotated-tag and Cloudflare resolvers", () => {
-  assert.equal(typeof candidateEvidence.resolveAnnotatedTagTarget, "function");
-  assert.equal(typeof candidateEvidence.resolveCloudflarePreview, "function");
-});
-
 test("resolveAnnotatedTagTarget rejects lightweight tags and peels annotated tags to commits", () => {
   const root = mkdtempSync(path.join(tmpdir(), "claim-evidence-tag-"));
   writeFileSync(path.join(root, "seed.txt"), "candidate\n");

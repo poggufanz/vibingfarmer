@@ -1118,13 +1118,12 @@ describe('WithdrawDialog — real-browser 320px layout guard, per state', () => 
 
     const browser = await launchRealChromium()
     try {
+      const page = await browser.newPage()
+      await page.setViewportSize({ width: 320, height: 1400 })
       for (const [label, html] of states) {
-        const page = await browser.newPage()
-        await page.setViewportSize({ width: 320, height: 1400 })
         await page.setContent(buildLayoutHarnessHtml(html))
         const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
         expect(scrollWidth, `${label} @320px scrollWidth`).toBe(320)
-        await page.close()
       }
     } finally {
       await browser.close()

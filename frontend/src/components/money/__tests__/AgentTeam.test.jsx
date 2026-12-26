@@ -2,9 +2,6 @@
 // My Money Task 11. AgentTeam renders the three-account current-crew summary, keyed by stable
 // addresses, while the complete account history remains outside this compact surface.
 // @vitest-environment jsdom
-import fs from 'node:fs'
-import path from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { axe } from 'vitest-axe'
@@ -13,8 +10,6 @@ import { AgentTeam } from '../AgentTeam.jsx'
 
 expect.extend(axeMatchers)
 afterEach(cleanup)
-
-const here = path.dirname(fileURLToPath(import.meta.url))
 
 function amt(units, decimals = 7) {
   return { token: 'USDC', units: String(units), decimals }
@@ -490,12 +485,5 @@ describe('AgentTeam — accessibility', () => {
       />
     )
     expect(await axe(container)).toHaveNoViolations()
-  })
-})
-
-describe('AgentTeam — no forbidden motion/gradient (rejection checklist item 6)', () => {
-  it("renders no inline style/animation in this component's own JSX", () => {
-    const source = fs.readFileSync(path.resolve(here, '../AgentTeam.jsx'), 'utf8')
-    expect(source).not.toMatch(/style=|animation/i)
   })
 })

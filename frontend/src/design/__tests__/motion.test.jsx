@@ -104,17 +104,4 @@ describe('My Money -- no component in this surface animates a value (Step 3)', (
       ).not.toMatch(/setInterval|setTimeout|requestAnimationFrame/)
     }
   })
-
-  // Positive control: a hand-written stand-in that DOES both of the things the two guards above
-  // forbid -- proving the regex-based scan actually flags the shape it claims to catch, not merely
-  // a selector that happens to match nothing in the current (compliant) files.
-  it('control: a stand-in file that imports useCountUp and starts an interval fails both scans', () => {
-    const offender = [
-      "import { useCountUp } from '../../motion.js'",
-      'function Bad() { setInterval(() => {}, 1000); return useCountUp(1) }',
-    ].join('\n')
-    expect(offender).toMatch(/from ['"].*\/motion\.js['"]/)
-    expect(offender).toMatch(/useCountUp/)
-    expect(offender).toMatch(/setInterval|setTimeout|requestAnimationFrame/)
-  })
 })

@@ -54,17 +54,6 @@ describe('approve.html — Cancel/Reject is present before (or alongside) Confir
     expect(rejectIdx).toBeLessThan(approveIdx)
   })
 
-  it("mutation-proof: swapping the two buttons' order would fail the check above", () => {
-    const html = readFileSync(path.resolve(here, './approve.html'), 'utf8')
-    const mutated = html
-      .replace('id="reject"', '__TMP__')
-      .replace('id="approve"', 'id="reject"')
-      .replace('__TMP__', 'id="approve"')
-    const rejectIdx = mutated.indexOf('id="reject"')
-    const approveIdx = mutated.indexOf('id="approve"')
-    expect(rejectIdx).toBeGreaterThan(approveIdx) // RED on the mutated markup
-  })
-
   it('neither button carries autofocus — Confirm is never pre-selected as the easy/default action', () => {
     const html = readFileSync(path.resolve(here, './approve.html'), 'utf8')
     expect(html).not.toMatch(/autofocus/i)
@@ -239,15 +228,6 @@ describe('wireAcknowledgmentGate — Confirm stays disabled until the raw detail
     const approveBtn = { disabled: false }
     wireAcknowledgmentGate({ needsAcknowledgment: false }, { approveBtn, detailsEl: fakeDetails() })
     expect(approveBtn.disabled).toBe(false)
-  })
-
-  it('mutation-proof: a differently-written gate that disables via `hidden` instead of `disabled` leaves Confirm clickable', () => {
-    function brokenGate(view, { approveBtn }) {
-      if (view.needsAcknowledgment) approveBtn.hidden = true // wrong property -- still clickable
-    }
-    const approveBtn = { disabled: false, hidden: false }
-    brokenGate({ needsAcknowledgment: true }, { approveBtn })
-    expect(approveBtn.disabled).toBe(false) // RED: the real assertion above requires `true`
   })
 })
 
