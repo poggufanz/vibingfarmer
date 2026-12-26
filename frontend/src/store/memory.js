@@ -20,22 +20,32 @@ export function createEntry(step, status, data = {}, lesson = '') {
   }
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 /**
- * Append entries to agent memory.
+ * Append entries to agent memory. Storage is best-effort history: quota/full/blocked/parse
+ * failures are swallowed so memory never changes a transaction's outcome.
  * @param {string} agentId
  * @param {string} sessionId
  * @param {string} vault
  * @param {object[]} entries
  */
 export function writeMemory(agentId, sessionId, vault, entries) {
-  const all = loadAllMemory()
-  if (!all[agentId]) {
-    all[agentId] = { agentId, sessionId, vault, entries: [] }
+  try {
+    const all = loadAllMemory()
+    if (!isPlainObject(all[agentId])) {
+      all[agentId] = { agentId, sessionId, vault, entries: [] }
+    }
+    if (!Array.isArray(all[agentId].entries)) all[agentId].entries = []
+    all[agentId].entries.push(...entries)
+    all[agentId].sessionId = sessionId
+    all[agentId].vault = vault
+    localStorage.setItem(MEMORY_STORAGE_KEY, JSON.stringify(all))
+  } catch {
+    // localStorage may be full, blocked, or unavailable — history must not affect the result.
   }
-  all[agentId].entries.push(...entries)
-  all[agentId].sessionId = sessionId
-  all[agentId].vault = vault
-  localStorage.setItem(MEMORY_STORAGE_KEY, JSON.stringify(all))
 }
 
 /**
@@ -48,12 +58,14 @@ export function readMemory(agentId) {
 }
 
 /**
- * Load all agent memories.
+ * Load all agent memories. Stored JSON that is not a plain object (null, array, primitive) is
+ * treated as empty.
  * @returns {object} map of agentId → memory object
  */
 export function loadAllMemory() {
   try {
-    return JSON.parse(localStorage.getItem(MEMORY_STORAGE_KEY) || '{}')
+    const parsed = JSON.parse(localStorage.getItem(MEMORY_STORAGE_KEY) || '{}')
+    return isPlainObject(parsed) ? parsed : {}
   } catch {
     return {}
   }
