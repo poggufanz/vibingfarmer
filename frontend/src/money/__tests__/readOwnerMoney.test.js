@@ -2157,6 +2157,47 @@ describe('aggregateOwnerPositions', () => {
     })
   })
 
+  it('preserves profit after a partial withdrawal reduced principal proportionally', () => {
+    // 100 deposited, grew to 110, half the shares withdrawn -> 55 value left and 50 principal.
+    // Earned must stay 5, not become a 45 "loss".
+    const out = aggregateOwnerPositions({
+      status: 'complete',
+      agents: [vaultAgent('55000000')],
+      depositLedger: [
+        {
+          agent: 'CAGENT1',
+          shares: '1000000000',
+          assetsIn: '50000000',
+          ppsAtDeposit: '10000000',
+          txHash: 'HASH1',
+        },
+      ],
+    })
+    expect(out.earned).toEqual({
+      state: 'known',
+      amount: { token: 'USDC', units: '5000000', decimals: 7 },
+      deposits: [{ agent: 'CAGENT1', txHash: 'HASH1' }],
+    })
+  })
+
+  it('is unavailable when a ledger entry has an unverified partial withdrawal', () => {
+    const out = aggregateOwnerPositions({
+      status: 'complete',
+      agents: [vaultAgent('55000000')],
+      depositLedger: [
+        {
+          agent: 'CAGENT1',
+          shares: '1000000000',
+          assetsIn: '100000000',
+          ppsAtDeposit: '10000000',
+          txHash: 'HASH1',
+          principalUnavailable: true,
+        },
+      ],
+    })
+    expect(out.earned).toEqual({ state: 'unavailable', amount: null })
+  })
+
   it('is unavailable once fully exited (zero live value leaves no unrealized position)', () => {
     const out = aggregateOwnerPositions({
       status: 'complete',

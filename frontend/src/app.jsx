@@ -125,6 +125,7 @@ import {
   loadDeployedAgents,
   saveDeployedAgents,
   loadDepositLedger,
+  applyPartialWithdrawal,
   projectDepositHints,
   reconcilePositionsFromChain,
   pickRecoverableVaultAgents,
@@ -3365,7 +3366,7 @@ const App = () => {
         getCurrentActiveAccount: () => activeAccountRef.current,
       })
       if (!isMoneyActionContextCurrent(actionContext)) return
-      await partialWithdraw({
+      const withdrawn = await partialWithdraw({
         owner: actionContext.owner,
         agentAddress: plan.agentAddress,
         amountUnits: BigInt(plan.amount.units),
@@ -3373,6 +3374,11 @@ const App = () => {
         getCurrentActiveAccount: () => activeAccountRef.current,
       })
       if (!isMoneyActionContextCurrent(actionContext)) return
+      applyPartialWithdrawal(actionContext.owner, {
+        agent: plan.agentAddress,
+        sharesBefore: withdrawn?.sharesBefore,
+        sharesRedeemed: withdrawn?.redeemedShares,
+      })
       const beforeRevision = moneyRevisionRef.current
       const reconciled = await reconcileOwnerAction({
         action,
@@ -3398,6 +3404,13 @@ const App = () => {
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
       if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
+      if (err?.sharesBefore != null || err?.redeemedShares != null) {
+        applyPartialWithdrawal(actionContext.owner, {
+          agent: plan.agentAddress,
+          sharesBefore: err.sharesBefore,
+          sharesRedeemed: err.redeemedShares,
+        })
+      }
       const beforeRevision = moneyRevisionRef.current
       const reconciled = await reconcileOwnerAction({
         action,

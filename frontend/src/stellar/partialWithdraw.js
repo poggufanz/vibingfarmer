@@ -292,16 +292,21 @@ export async function partialWithdraw({
     checkAfterDispatch('transfer', transferRes)
     return {
       redeemed: bal,
+      sharesBefore: shares,
+      redeemedShares: redeemShares,
       redeemHash: redeemRes.hash,
       transferHash: transferRes.hash,
       channel: 'relay',
     }
   } catch (e) {
     if (e?.code === 'ACTIVE_ACCOUNT_CHANGED' || e?.code === 'VF_SUBMISSION_UNKNOWN') throw e
-    throw new Error(
+    const failure = new Error(
       `Redeemed ${bal} units into the agent but the transfer to your wallet failed ` +
         `(${e?.message || e}). The funds are safe in the agent — retry, or use the full withdraw.`
     )
+    failure.sharesBefore = shares
+    failure.redeemedShares = redeemShares
+    throw failure
   }
 }
 

@@ -136,10 +136,12 @@ export function saveDeployedAgents(address, agents) {
 //   (per-agent shares + live `price_per_share`), stamped at record time.
 // - `txHash`: the deposit transaction hash, for the stellar.expert link.
 // Entries are append-only per deposit (a repeat funding appends, deduped by agent+txHash,
-// so Σ assetsIn stays the true cumulative principal) and are PRUNED only when the chain
-// proves their agent holds zero shares (fully exited — no unrealized PnL left to attribute).
-// `readOwnerMoney.js` reports `earned: unavailable` unless a non-empty ledger AND live PPS
-// (all vault legs known) both exist.
+// so Σ assetsIn stays the true cumulative principal). A partial withdrawal scales each affected
+// agent's remaining `assetsIn` proportionally to the shares that exited; when the share evidence
+// is insufficient the entry is marked `principalUnavailable` so PnL fails closed to unavailable.
+// Entries are PRUNED when the chain proves their agent holds zero shares (fully exited — no
+// unrealized PnL left to attribute). `readOwnerMoney.js` reports `earned: unavailable` unless a
+// non-empty ledger AND live PPS (all vault legs known) both exist.
 
 const depositLedgerKeyFor = (addr) => `yv_deposit_ledger_${String(addr).toLowerCase()}`
 const UINT_RE = /^[0-9]+$/
@@ -176,6 +178,7 @@ function normalizeLedgerEntry(entry) {
     assetsIn: entry.assetsIn,
     ppsAtDeposit: entry.ppsAtDeposit ?? null,
     txHash: entry.txHash ?? null,
+    ...(entry.principalUnavailable === true ? { principalUnavailable: true } : {}),
   }
 }
 
@@ -302,6 +305,54 @@ export function recordDepositLedger(address, entry) {
   const ledger = loadDepositLedger(address)
   const next = appendLedgerEntry(ledger, entry)
   if (next !== ledger) saveDepositLedger(address, next)
+  return next
+}
+
+/**
+ * Apply a confirmed partial withdrawal to this owner's deposit ledger. Reduces only the exited
+ * agent's entries, proportionally to the shares that left its position: remaining shares / shares
+ * before the withdrawal. Full share exit removes the agent's entries; missing or invalid share
+ * evidence marks them `principalUnavailable` so the earned figure fails closed rather than using a
+ * stale or guessed principal.
+ * @returns {Array} the updated ledger
+ */
+export function applyPartialWithdrawal(address, { agent, sharesBefore, sharesRedeemed } = {}) {
+  if (!address) return []
+  const ledger = loadDepositLedger(address)
+  if (!isNonEmptyString(agent)) return ledger
+  const agentLower = agent.toLowerCase()
+  const entries = ledger.filter((e) => e.agent.toLowerCase() === agentLower)
+  if (entries.length === 0) return ledger
+
+  const parseUnits = (value) => {
+    if (typeof value === 'bigint') return value >= 0n ? value : null
+    if (typeof value !== 'string' || !UINT_RE.test(value)) return null
+    return BigInt(value)
+  }
+  const before = parseUnits(sharesBefore)
+  const redeemed = parseUnits(sharesRedeemed)
+  const valid =
+    before != null && redeemed != null && before > 0n && redeemed > 0n && redeemed <= before
+  if (!valid) {
+    const next = ledger.map((e) =>
+      e.agent.toLowerCase() === agentLower ? { ...e, principalUnavailable: true } : e
+    )
+    saveDepositLedger(address, next)
+    return next
+  }
+
+  const remaining = before - redeemed
+  const next =
+    remaining === 0n
+      ? ledger.filter((e) => e.agent.toLowerCase() !== agentLower)
+      : ledger.map((e) => {
+          if (e.agent.toLowerCase() !== agentLower) return e
+          const principal = BigInt(e.assetsIn)
+          // Ceil so any remaining shares keep at least a non-zero cost basis.
+          const scaled = (principal * remaining + before - 1n) / before
+          return { ...e, assetsIn: scaled.toString() }
+        })
+  saveDepositLedger(address, next)
   return next
 }
 

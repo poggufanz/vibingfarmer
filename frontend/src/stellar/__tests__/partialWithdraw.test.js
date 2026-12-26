@@ -210,6 +210,8 @@ describe('partialWithdraw', () => {
     })
     expect(deps.submitted).toEqual(['XDR:redeem', 'XDR:transfer'])
     expect(out.redeemed).toBe(20_000_000n)
+    expect(out.sharesBefore).toBe(100_000_000n)
+    expect(out.redeemedShares).toBe(20_000_000n)
     expect(out.redeemHash).toBe('H:XDR:redeem')
     expect(out.transferHash).toBe('H:XDR:transfer')
     expect(out.channel).toBe('relay')
@@ -278,15 +280,16 @@ describe('partialWithdraw', () => {
       deps.submitted.push(xdr)
       return { hash: 'H1', status: 'SUCCESS' }
     }
-    await expect(
-      partialWithdraw({
-        owner: 'G',
-        agentAddress: 'C',
-        amountUnits: 20_000_000n,
-        ...ownerBoundary('G'),
-        deps,
-      })
-    ).rejects.toThrow(/agent/i)
+    const failure = await partialWithdraw({
+      owner: 'G',
+      agentAddress: 'C',
+      amountUnits: 20_000_000n,
+      ...ownerBoundary('G'),
+      deps,
+    }).catch((error) => error)
+    expect(failure.message).toMatch(/agent/i)
+    expect(failure.sharesBefore).toBe(100_000_000n)
+    expect(failure.redeemedShares).toBe(20_000_000n)
   })
   test('never accepts a bare duplicate without chain-proving the original transaction', async () => {
     const deps = baseDeps()

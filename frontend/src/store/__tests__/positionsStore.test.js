@@ -6,6 +6,7 @@ import {
   saveDeployedAgents,
   loadDepositLedger,
   recordDepositLedger,
+  applyPartialWithdrawal,
   projectDepositHints,
   mergePositions,
   applyChainPositions,
@@ -596,5 +597,95 @@ describe('reconcilePositionsFromChain (deposit-ledger side channel)', () => {
     readPricePerShare.mockResolvedValue(10_000_000n)
     await reconcilePositionsFromChain('GOWNER', { agents: ['CAGENT1'] })
     expect(store.has('yv_deposit_ledger_gowner')).toBe(false)
+  })
+})
+
+describe('deposit ledger partial withdrawals (proportional principal)', () => {
+  let store
+  let prevLocalStorage
+  beforeEach(() => {
+    store = new Map()
+    prevLocalStorage = globalThis.localStorage
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => void store.set(k, String(v)),
+      removeItem: (k) => void store.delete(k),
+    }
+  })
+  afterEach(() => {
+    globalThis.localStorage = prevLocalStorage
+  })
+
+  it('reduces principal proportionally to the shares that exited, leaving other agents untouched', () => {
+    recordDepositLedger('GOWNER', {
+      agent: 'CAGENT1',
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      ppsAtDeposit: '10000000',
+      txHash: 'H1',
+    })
+    recordDepositLedger('GOWNER', { agent: 'CAGENT2', assetsIn: '500000000', txHash: 'H2' })
+
+    const ledger = applyPartialWithdrawal('GOWNER', {
+      agent: 'cagent1',
+      sharesBefore: '1000000000',
+      sharesRedeemed: '400000000',
+    })
+
+    const agent1 = ledger.find((e) => e.agent === 'CAGENT1')
+    expect(agent1.assetsIn).toBe('600000000')
+    expect(agent1.txHash).toBe('H1')
+    expect(ledger.find((e) => e.agent === 'CAGENT2').assetsIn).toBe('500000000')
+    expect(loadDepositLedger('gowner').find((e) => e.agent === 'CAGENT1').assetsIn).toBe(
+      '600000000'
+    )
+  })
+
+  it('scales every deposit entry for the agent and removes them only on full share exit', () => {
+    recordDepositLedger('GOWNER', { agent: 'CAGENT1', assetsIn: '300000000', txHash: 'H1' })
+    recordDepositLedger('GOWNER', { agent: 'CAGENT1', assetsIn: '150000000', txHash: 'H2' })
+    recordDepositLedger('GOWNER', { agent: 'CAGENT2', assetsIn: '100000000', txHash: 'H3' })
+
+    let ledger = applyPartialWithdrawal('GOWNER', {
+      agent: 'CAGENT1',
+      sharesBefore: '300000000',
+      sharesRedeemed: '100000000',
+    })
+    expect(ledger.filter((e) => e.agent === 'CAGENT1').map((e) => e.assetsIn)).toEqual([
+      '200000000',
+      '100000000',
+    ])
+
+    ledger = applyPartialWithdrawal('GOWNER', {
+      agent: 'CAGENT1',
+      sharesBefore: '200000000',
+      sharesRedeemed: '200000000',
+    })
+    expect(ledger.map((e) => e.agent)).toEqual(['CAGENT2'])
+  })
+
+  it('marks the agent principal unavailable when share evidence is missing or invalid', () => {
+    recordDepositLedger('GOWNER', {
+      agent: 'CAGENT1',
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      txHash: 'H1',
+    })
+
+    let ledger = applyPartialWithdrawal('GOWNER', {
+      agent: 'CAGENT1',
+      sharesBefore: null,
+      sharesRedeemed: '400000000',
+    })
+    expect(ledger[0].principalUnavailable).toBe(true)
+    expect(loadDepositLedger('GOWNER')[0].principalUnavailable).toBe(true)
+
+    recordDepositLedger('GOWNER', { agent: 'CAGENT2', assetsIn: '100000000', txHash: 'H2' })
+    ledger = applyPartialWithdrawal('GOWNER', {
+      agent: 'CAGENT2',
+      sharesBefore: '100',
+      sharesRedeemed: '101',
+    })
+    expect(ledger.find((e) => e.agent === 'CAGENT2').principalUnavailable).toBe(true)
   })
 })
