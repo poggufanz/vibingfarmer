@@ -135,8 +135,11 @@ async function runFactsCheck() {
 async function runRiskCheck() {
   if (config?.thresholds?.riskMonitoring === false) return
   try {
-    for (const vault of config.activeVaults ?? []) {
+    const vaults = config.activeVaults ?? []
+    const scans = new Map()
+    for (const vault of vaults) {
       const query = `${vault.protocol} exploit hack vulnerability depeg 2026`
+      if (scans.has(query)) continue
       // Server-side proxy — Tavily key stays on the server (see api/search.js).
       const res = await fetch('/api/search', {
         method: 'POST',
@@ -149,6 +152,10 @@ async function runRiskCheck() {
         }),
       })
       const data = await res.json()
+      scans.set(query, data)
+    }
+    for (const vault of vaults) {
+      const data = scans.get(`${vault.protocol} exploit hack vulnerability depeg 2026`) || {}
       // Post raw findings — main thread asks Venice AI to classify severity. This is the ONLY
       // "recommendation" this worker ever produces — a search result for a human/AI reviewer to
       // weigh, never an instruction any code path executes automatically (riskWatchStore.js

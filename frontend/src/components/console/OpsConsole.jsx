@@ -130,6 +130,7 @@ export default function OpsConsole({
         phase={loop?.phase}
         nextTickAt={loop?.nextTickAt || null}
         heartbeatMs={loop?.heartbeatMs || null}
+        nowMs={now}
       />
       <LifeboatZone
         state={lifeboat.state}
