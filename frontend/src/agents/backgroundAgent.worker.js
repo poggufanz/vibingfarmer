@@ -134,12 +134,12 @@ async function runFactsCheck() {
 // ─── Monitor 4: Risk Watcher (Tavily security news) ───────────────────────────
 async function runRiskCheck() {
   if (config?.thresholds?.riskMonitoring === false) return
-  try {
-    const vaults = config.activeVaults ?? []
-    const scans = new Map()
-    for (const vault of vaults) {
-      const query = `${vault.protocol} exploit hack vulnerability depeg 2026`
-      if (scans.has(query)) continue
+  const vaults = config.activeVaults ?? []
+  const queries = [
+    ...new Set(vaults.map((vault) => `${vault.protocol} exploit hack vulnerability depeg 2026`)),
+  ]
+  const settled = await Promise.allSettled(
+    queries.map(async (query) => {
       // Server-side proxy — Tavily key stays on the server (see api/search.js).
       const res = await fetch('/api/search', {
         method: 'POST',
@@ -151,30 +151,43 @@ async function runRiskCheck() {
           include_answer: true,
         }),
       })
-      const data = await res.json()
-      scans.set(query, data)
-    }
-    for (const vault of vaults) {
-      const data = scans.get(`${vault.protocol} exploit hack vulnerability depeg 2026`) || {}
-      // Post raw findings — main thread asks Venice AI to classify severity. This is the ONLY
-      // "recommendation" this worker ever produces — a search result for a human/AI reviewer to
-      // weigh, never an instruction any code path executes automatically (riskWatchStore.js
-      // records it, it never acts on it).
+      if (res?.ok === false) throw new Error(`search failed with status ${res.status}`)
+      return await res.json()
+    })
+  )
+  const scans = new Map()
+  for (let index = 0; index < settled.length; index += 1) {
+    const result = settled[index]
+    if (result.status === 'fulfilled') {
+      scans.set(queries[index], result.value)
+    } else {
       self.postMessage({
-        type: 'RISK_SCAN_RESULT',
-        payload: {
-          vaultName: vault.name,
-          vaultAddress: vault.address,
-          protocol: vault.protocol,
-          searchAnswer: data.answer || '',
-          sources: (data.results || []).map((r) => ({ title: r.title, url: r.url })),
-          source: 'tavily',
-          checkedAt: Date.now(),
-          timestamp: Date.now(),
-        },
+        type: 'MONITOR_ERROR',
+        payload: { monitor: 'risk', error: result.reason?.message || String(result.reason) },
       })
     }
-  } catch (err) {
-    self.postMessage({ type: 'MONITOR_ERROR', payload: { monitor: 'risk', error: err.message } })
+  }
+  for (const vault of vaults) {
+    const query = `${vault.protocol} exploit hack vulnerability depeg 2026`
+    // A failed search must never be emitted as a safe ("no findings") scan result.
+    if (!scans.has(query)) continue
+    const data = scans.get(query) || {}
+    // Post raw findings — main thread asks Venice AI to classify severity. This is the ONLY
+    // "recommendation" this worker ever produces — a search result for a human/AI reviewer to
+    // weigh, never an instruction any code path executes automatically (riskWatchStore.js
+    // records it, it never acts on it).
+    self.postMessage({
+      type: 'RISK_SCAN_RESULT',
+      payload: {
+        vaultName: vault.name,
+        vaultAddress: vault.address,
+        protocol: vault.protocol,
+        searchAnswer: data.answer || '',
+        sources: (data.results || []).map((r) => ({ title: r.title, url: r.url })),
+        source: 'tavily',
+        checkedAt: Date.now(),
+        timestamp: Date.now(),
+      },
+    })
   }
 }
