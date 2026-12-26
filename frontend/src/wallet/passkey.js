@@ -73,11 +73,6 @@ export function assertChallengeMatches(clientDataJSON, expectedChallenge) {
   }
 }
 
-function b64urlToBytes(s) {
-  s = s.replace(/-/g, '+').replace(/_/g, '/')
-  return Uint8Array.from(Buffer.from(s, 'base64'))
-}
-
 // In production, the popup posts {kind, challenge, rpId} to the ceremony TAB
 // (the OS prompt closes the popup); the tab calls navigator.credentials and
 // posts the assertion back. `provider` defaults to navigator.credentials so the

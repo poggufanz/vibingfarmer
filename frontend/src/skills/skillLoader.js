@@ -28,7 +28,7 @@ export async function loadVaultSkill() {
         return { content: text, source: 'user-file' }
       }
     }
-  } catch (_) {}
+  } catch {}
 
   // Priority 3: bundled default skill
   if (defaultSkill && defaultSkill.trim().length > 100) {

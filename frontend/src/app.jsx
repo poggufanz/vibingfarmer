@@ -2,7 +2,7 @@
    VIBING FARMER — App (multi-agent + real Web3)
    Design state machine wired to real wallet.js / strategist.js / orchestrator.js
    ============================================ */
-import React, {
+import {
   useState as useS,
   useEffect as useE,
   useRef as useR,
@@ -25,7 +25,7 @@ import {
   readKnownUnwindUserOperation,
 } from './base/unwindEvidence.js'
 
-import { Icon, Sidebar, TopBar, STEPS } from './components.jsx'
+import { Sidebar, TopBar, STEPS } from './components.jsx'
 // Strategy Task 13 (Pocket Crew redesign, Wave 5) — the production `/strategy` route.
 //
 // Fix loop 1 (I1, Strategy Task 13 review): this used to duplicate StrategyRoute.jsx's
@@ -52,7 +52,7 @@ import { resolveDocumentTitle } from './app/appShellTitle.js'
 import { shortAddr } from './screens.jsx'
 import { MemoryModal, makeInitialExecState } from './agents.jsx'
 import { useTweaks, TweaksPanel, TweakSection, TweakRadio } from './dev/tweaks-panel.jsx'
-import { applyTheme, isLightTheme, normalizeTheme } from './design/theme.js'
+import { applyTheme, normalizeTheme } from './design/theme.js'
 import { buildCrewPersonas } from './crew/buildCrewPersonas.js'
 
 import {
@@ -86,7 +86,7 @@ import {
 } from './strategy/baseRecoveryClient.js'
 import { baseRecoveryIdentityKey } from './strategy/baseRecoveryIdentity.js'
 import { readContract } from './stellar/client.js'
-import { VAULT_CATALOG, VENICE_TIMEOUT_MS, BASE_POOL_CATALOG } from './config.js'
+import { VAULT_CATALOG, BASE_POOL_CATALOG } from './config.js'
 import {
   SOROBAN_ACTIVE_VAULT_ADDRESS,
   SOROBAN_RPC_URL,
@@ -358,8 +358,6 @@ const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
   speed: 'medium',
 } /*EDITMODE-END*/
 
-const SPEED_MS = { fast: 220, medium: 600, slow: 1100 }
-
 const nowT = () => {
   const d = new Date()
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`
@@ -367,78 +365,6 @@ const nowT = () => {
 
 // Map real worker step names → design's 3-step model
 const WORKER_STEP_MAP = { swap: 'swap', approve: 'approve', deposit: 'deposit' }
-
-// Map Venice strategy output (selected_vaults schema) → design strategy format
-const mapVeniceToStrategy = (veniceResult, amount, risk) => {
-  const total = Number(amount)
-  const PROTOCOLS = ['aave-v3', 'morpho-blue', 'pendle-v2']
-  const ROLES = [
-    'Conservative, lending',
-    'Balanced, liquidity provision',
-    'Aggressive, leveraged yield',
-  ]
-  const byAddr = (addr) =>
-    VAULT_CATALOG.find((c) => c.address.toLowerCase() === String(addr).toLowerCase()) || {}
-  const usedVaults = veniceResult.vaultsUsed || []
-  // Chain-aware first: 'aave-v3'/'morpho-blue' exist on BOTH chains in usedVaults (the merged
-  // catalog), so a bare protocol match alone would silently resolve to the Stellar entry even
-  // when v.chain (stamped by strategist.js's validateStrategyResponse) says 'base' — dropping
-  // factSlug/chain off the built vault below and re-colliding with the wrong eligibility facts.
-  const byLive = (v) =>
-    usedVaults.find((x) => x.protocol === v.protocol && x.chain === v.chain) ||
-    usedVaults.find((x) => x.protocol === v.protocol) ||
-    usedVaults.find((x) => x.address?.toLowerCase() === String(v.address).toLowerCase()) ||
-    {}
-  const list = veniceResult.selected_vaults || []
-  const agents = list.map((v, i) => {
-    const cat = byAddr(v.address)
-    const live = byLive(v)
-    return {
-      id: `worker-${i + 1}`,
-      idx: String(i + 1).padStart(2, '0'),
-      name: `Worker ${i + 1}, ${ROLES[i]?.split(', ')[0] || 'Conservative'}`,
-      role: ROLES[i] || 'Conservative, lending',
-      allocation: +(total * v.allocation).toFixed(2),
-      skillName: 'yield_vault_deposit',
-      reasoning: v.reasoning, // AI metadata → UI
-      riskTier: v.risk_tier, // AI metadata → UI
-      yieldSource: v.yield_source_type, // AI metadata → UI
-      vault: {
-        name: v.name || live.name || cat.name || `Pool ${i + 1}`,
-        protocol: v.protocol || live.protocol || cat.protocol || PROTOCOLS[i] || 'aave-v3',
-        apy: String(v.expected_apy ?? live.apy ?? cat.apy ?? 4.8),
-        drawdown: live.drawdown || cat.drawdown || '-1.8',
-        risk: v.risk_tier || cat.risk || 'medium',
-        // v.address first: it is the AI's actual selected address, already allowlist-validated
-        // against the merged catalog (validateStrategyResponse) — always present/correct. The
-        // VAULT_CATALOG protocol fallback below is Stellar-only lookup; for a base vault whose
-        // protocol string also exists on Stellar (aave-v3/morpho-blue) it would otherwise
-        // silently substitute the STELLAR contract address for the real Base 0x pool address.
-        addr:
-          v.address ||
-          cat.address ||
-          VAULT_CATALOG.find((c) => c.protocol === (v.protocol || ''))?.address,
-        tvl: v.tvlFormatted || live.tvlFormatted || 'N/A',
-        isLiveData: live.source === 'defiLlama',
-        defillamaPool: live.defillamaPool || null,
-        // Base pools disambiguate their eligibility-fact lookup via factSlug (basketFilter.js's
-        // slugFor); chain drives the orchestrator's Stellar/Base dispatch split.
-        factSlug: v.factSlug || live.factSlug || cat.factSlug || null,
-        chain: v.chain || live.chain || cat.chain || 'stellar',
-      },
-    }
-  })
-  const blended = agents.reduce((acc, a) => acc + Number(a.vault.apy) * (a.allocation / total), 0)
-  return {
-    agents,
-    total,
-    blendedApy: blended.toFixed(1),
-    risk,
-    rationale: veniceResult.strategy_summary || veniceResult.rationale,
-    reward: veniceResult.reward || null,
-    mdpState: veniceResult.mdpState || null,
-  }
-}
 
 // Worker monitoring list from ALL held positions (not just the latest strategy), enriched
 // with protocol/APY meta from the current strategy first, then the static catalog — so the
@@ -1216,24 +1142,6 @@ export function toKeeperHeartbeatEvents(keeperActivity) {
     .map((e) => ({ ...e, type: KEEPER_HEARTBEAT_KIND_TO_TYPE[e.kind], closedAt: e.closedAt }))
 }
 
-/**
- * My Money Task 13 Part B item 5: is any NON-revoked agent still live for `vaultAddress` in `rows`
- * (rehydrateScopes()'s own plain-scope shape -- {agent, vault, revoked}, NOT an OwnerDiscoveryV1
- * envelope)? Extracted from the withdraw-success scope-catch-up poll below, whose termination
- * condition this is: "has the post-sweep on-chain revoke landed on RPC yet". Deliberately NOT
- * `pickRecoverableVaultAgents` (the discovery-based replacement for the deleted `pickVaultAgents`)
- * -- that picker expects a completely different shape (`.address`, not `.agent`; no `.kind`) built
- * for a different question ("who must a sweep target", inclusive of revoked-but-funded agents),
- * and forcing `rows` through it would silently return every row's `.address` as `undefined`.
- */
-export function hasLiveScopeForVault(rows, vaultAddress) {
-  const want = (vaultAddress || '').toLowerCase()
-  if (!want) return false
-  return (rows || []).some(
-    (s) => s && !s.revoked && s.agent && (s.vault || '').toLowerCase() === want
-  )
-}
-
 // Task 5 chunk C -- compose the final permissionDecision. `proveReusablePermission`'s own return
 // (`raw.version === 3`) carries NONE of `planFingerprint`/`reviewedBudgets`/`reviewedAgentInits`
 // (see permissionGrantV3.js's base object) -- but `dispatchPermissioned`'s entry checks
@@ -1316,19 +1224,19 @@ const App = () => {
 
   // stage: 'strategy' | 'connect' | 'skills' | 'permission' | 'execute' | 'done'
   const [stage, setStage] = useS('strategy')
-  const [furthest, setFurthest] = useS(0) // furthest step index reached → rail can navigate to visited steps
+  const [, setFurthest] = useS(0) // furthest step index reached → rail can navigate to visited steps
   const navigate = useNavigate()
   const location = useLocation()
   const [language, setLanguage] = useS(() => loadSettings().language) // UI i18n (labels only)
   const [amount, setAmount] = useS('100')
   const [risk, setRisk] = useS('med')
-  const [devApiKey, setDevApiKey] = useS('')
+  const [devApiKey] = useS('')
 
   const [strategy, setStrategy] = useS(null)
-  const [council, setCouncil] = useS(undefined) // undefined = no strategy yet, null = deliberating
-  const [councilRetry, setCouncilRetry] = useS(0) // bump to re-run deliberation
+  const [, setCouncil] = useS(undefined) // undefined = no strategy yet, null = deliberating
+  const [councilRetry] = useS(0) // bump to re-run deliberation
   const councilCitedRef = useR({ citedRules: [], verdict: null })
-  const [debateResult, setDebateResult] = useS(null) // debate council result
+  const [debateResult] = useS(null) // debate council result
   const [debateRunning, setDebateRunning] = useS(false) // debate in progress
 
   // My Money Task 13 Part B: `monitorStatus`/`monitorTimerRef` (the council re-eval loop's own
@@ -1345,13 +1253,13 @@ const App = () => {
   const [skillDrawerOpen, setSkillDrawerOpen] = useS(false)
 
   const [connectPhase, setConnectPhase] = useS('idle')
-  const [connectError, setConnectError] = useS(null)
+  const [, setConnectError] = useS(null)
 
   // skills
-  const [skillStates, setSkillStates] = useS({})
+  const [, setSkillStates] = useS({})
 
   // Per-agent on-chain scopes. Keyed by worker agent address.
-  const [scopes, setScopes] = useS([])
+  const [, setScopes] = useS([])
 
   // ===== Strategy Task 13 (Pocket Crew redesign, Wave 5) — Plan/Protect/Start integration =====
   // The production `/strategy` route's state machine. `strategyFlowReducer` (flowState.js) is
@@ -1377,7 +1285,7 @@ const App = () => {
     action: null,
   })
   // Latest fresh testnet pool read + evaluation shared by the eligibility memo and pre-sign check.
-  const [testnetPoolRead, setTestnetPoolRead] = useS(null)
+  const [, setTestnetPoolRead] = useS(null)
   // PlanStage's amount-validation gate (strategy/amountValidation.js) needs the vault's real total
   // share supply (null while unknown -- distinct from 0n, a genuine first-deposit state).
   const [vaultTotalShares, setVaultTotalShares] = useS(null)
@@ -1559,9 +1467,9 @@ const App = () => {
   // on so the same 15s poll never re-notifies for the same keeper action.
   const keeperLedgerRef = useR(undefined)
   // Tracks which user addresses have had session key setup done (survives re-renders).
-  const [loopTick, setLoopTick] = useS(0)
+  const [, setLoopTick] = useS(0)
   const [loopRestartTick, setLoopRestartTick] = useS(0) // incremented to force loop restart after discovery
-  const [loopPhase, setLoopPhase] = useS(null) // live pipeline phase from monitorLoop onPhase
+  const [, setLoopPhase] = useS(null) // live pipeline phase from monitorLoop onPhase
   const [veniceAuth, setVeniceAuth] = useS(null)
   const [onboarded, setOnboarded] = useS(() => localStorage.getItem('yv_onboarded') === 'true')
   const [skipLanding, setSkipLanding] = useS(
@@ -1650,9 +1558,6 @@ const App = () => {
       )
     )
   }, [stage])
-
-  const paletteIsLight = isLightTheme(normalizedTheme)
-  const speed = SPEED_MS[tweaks.speed] || SPEED_MS.medium
 
   const addLog = (entry) => {
     logIdRef.current += 1
@@ -2206,88 +2111,6 @@ const App = () => {
   const dismissAlert = (id) =>
     setAgentData((d) => ({ ...d, alerts: d.alerts.filter((a) => a.id !== id) }))
 
-  // Monte Carlo "alternate futures" for the proposed allocation. Recomputes only when
-  // the strategy / inputs change. Uses the SAME live signals shown in the review panel —
-  // turbulence regime (mdpState) + live gas — so the distribution reflects real context.
-  const simulation = useM(() => {
-    if (!strategy?.agents?.length) return null
-    const state = buildStrategyState({
-      amountUsdc: Number(amount) || 0,
-      riskLevel: risk,
-      numVaults: strategy.agents.length,
-      vaultData: VAULT_CATALOG,
-      marketContext: marketLive,
-      positions: agentData.positions,
-      gas: latestGasRef.current,
-    })
-    return runSimulation(allocationsFromStrategy(strategy), state, {
-      runs: 200,
-      horizonDays: 30,
-      seed: 1,
-      context: {
-        turbulence: strategy.mdpState?.turbulence || state.market.turbulence,
-        apyTrendPct: 0,
-        gasGwei: latestGasRef.current?.gwei || null,
-      },
-    })
-  }, [strategy, amount, risk])
-
-  // Testnet approval-card view-model backed by the SAME fresh testnet pool read/evaluation used
-  // by plan generation and pre-sign checks. Mainnet/unknown networks keep the old eligibility
-  // gate; Blend mainnet reputation is never presented as this testnet pool's audit or TVL.
-  const eligibility = useM(() => {
-    if (!strategy?.agents) return null
-    if (!isTestnetNetwork(STELLAR_NETWORK)) {
-      const { verdictBySlug } = computeBasket(strategy.agents, undefined, {
-        network: STELLAR_NETWORK,
-      })
-      const rows = strategy.agents.map((a) => {
-        const slug = a.vault?.factSlug || a.vault?.protocol
-        const verdict = verdictBySlug[slug]
-        return {
-          id: a.id,
-          eligible: !!verdict?.eligible,
-          isFixture: !!verdict?.isFixture,
-          protocolLabel: a.vault?.protocol || 'Unknown venue',
-          label: verdict?.eligible
-            ? 'Eligibility checks passed'
-            : (verdict?.reasons ?? ['Eligibility rejected']).join('; '),
-          mainnetLine: 'This network uses the standard eligibility checks.',
-          testnetLine: 'This run is not a deposit into the Stellar testnet pool.',
-          asOf: 'Unavailable',
-          sourceLabel: 'Eligibility gate',
-        }
-      })
-      return {
-        fusedSentence: rows.every((row) => row.eligible)
-          ? 'Eligibility checks passed.'
-          : 'Eligibility blocked.',
-        rows,
-      }
-    }
-    const evaluation = evaluateTestnetPool(testnetPoolRead?.readResult)
-    const rows = strategy.agents.map((a) => ({
-      id: a.id,
-      eligible: evaluation.eligible,
-      isFixture: false,
-      protocolLabel: 'Blend USDC (Stellar testnet)',
-      label: evaluation.eligible ? 'Stellar testnet pool condition OK' : evaluation.message,
-      mainnetLine: 'Blend mainnet reputation is reference only — not this testnet pool.',
-      testnetLine: 'This deposit: Stellar testnet pool. APR illustrative; realized yield may be ~0',
-      asOf:
-        typeof evaluation.readAt === 'number' && Number.isFinite(evaluation.readAt)
-          ? new Date(evaluation.readAt).toISOString().slice(0, 10)
-          : 'Unavailable',
-      sourceLabel: 'Testnet pool read',
-    }))
-    return {
-      fusedSentence: evaluation.eligible
-        ? 'Stellar testnet pool condition checks passed.'
-        : evaluation.message,
-      rows,
-    }
-  }, [strategy, testnetPoolRead])
-
   // Auto-run legacy council when strategy becomes ready (backward compat) — async (3 parallel
   // AI calls + possible synthesis call) so it runs as an effect, not a useMemo. Uses the SAME
   // live signals as the simulation panel. AI-only: each specialist retries once; if the provider
@@ -2479,96 +2302,6 @@ const App = () => {
       setLifeboatState(s)
     } catch (e) {
       console.error('mandate grant failed', e)
-    }
-  }
-
-  // After a withdraw: reduce/remove the position, sync the worker, stop the agent if empty
-  const handleWithdrawSuccess = (vaultAddress, withdrawnUnits) => {
-    lastWithdrawAtRef.current[(vaultAddress || '').toLowerCase()] = Date.now()
-    const pos = agentData.positions[vaultAddress]
-    const positions = { ...agentData.positions }
-    if (pos) {
-      const newBal = BigInt(pos.balance || '0') - BigInt(withdrawnUnits || '0')
-      if (newBal <= 0n) delete positions[vaultAddress]
-      else positions[vaultAddress] = { ...pos, balance: newBal.toString() }
-    }
-    setAgentData((d) => ({ ...d, positions }))
-    const remaining = (strategy?.agents || [])
-      .filter((a) => positions[a.vault.addr])
-      .map((a) => ({
-        address: a.vault.addr,
-        name: a.vault.name,
-        protocol: a.vault.protocol,
-        depositApy: Number(a.vault.apy),
-      }))
-    if (remaining.length === 0) stopBackgroundAgent()
-    else updateAgentConfig({ activeVaults: remaining })
-    addLog({
-      event: 'PermissionRevoked',
-      meta: `Withdrew from ${shortAddr(vaultAddress)}. Position updated.`,
-      detail: 'Position balance updated after withdraw; agent monitoring config synced.',
-    })
-    // owner_withdraw is terminal: every swept agent is now revoked ON-CHAIN, but `scopes` is
-    // in-memory and nothing re-reads it until the next reconnect — so the permissions panel
-    // kept showing dead agents as active after the funds had already left. And ONE immediate
-    // re-read is not enough: RPC can serve the PRE-sweep scope state for a few ledgers (the
-    // same lag the position reconcile below polls through), which re-showed the swept agents
-    // as alive until a full reload. Same cadence as that reconcile: bounded retries, commit
-    // every pass, stop once no live agent remains for this vault.
-    if (realAddress) {
-      let scopeTries = 0
-      const refreshScopes = async () => {
-        scopeTries++
-        const gen = ++scopeGenRef.current
-        const rows = await rehydrateScopes({ owner: realAddress }).catch(() => null)
-        if (rows && gen === scopeGenRef.current) setScopes(rows)
-        if (scopeTries >= 6) return
-        // My Money Task 13 Part B item 5: `rows` is rehydrateScopes()'s own plain-scope shape
-        // ({agent, vault, revoked}), NOT an OwnerDiscoveryV1 envelope -- forcing it through the
-        // discovery-based `pickRecoverableVaultAgents` would silently break (that picker reads
-        // `.address`, which this shape doesn't have). This is also a genuinely different question
-        // than item 5's exit-enumeration concern: it's asking "has the post-sweep revoke landed on
-        // RPC yet", not "who must a sweep target" -- so it deliberately keeps excluding revoked
-        // rows via the extracted `hasLiveScopeForVault` rather than switching pickers.
-        if (rows && !hasLiveScopeForVault(rows, vaultAddress)) return
-        setTimeout(refreshScopes, 2000)
-      }
-      refreshScopes()
-    }
-    // Optimistic subtract above can drift (partial fills, share-price). Chain = truth — but the
-    // Soroban RPC read can lag the ledger that just settled the withdraw, returning the PRE-withdraw
-    // balance. Committing that stale read would bounce the UI right back up to the old number
-    // (the bug: "balance doesn't update after withdraw") — and there's no withdraw event
-    // listener to re-correct it. So we poll, and only commit the chain snapshot once it
-    // actually reflects the withdraw (target vault balance <= our optimistic value). The
-    // optimistic value stays on screen the whole time, so the drop is instant and stable.
-    if (realAddress) {
-      const targetBal = positions[vaultAddress]
-        ? BigInt(positions[vaultAddress].balance || '0')
-        : 0n
-      let attempts = 0
-      const reconcile = async () => {
-        attempts++
-        const chain = await reconcilePositions(realAddress).catch(() => null)
-        if (chain) {
-          const entry = Object.entries(chain).find(
-            ([k]) => k.toLowerCase() === vaultAddress.toLowerCase()
-          )
-          const chainBal = entry ? BigInt(entry[1].balance || '0') : 0n
-          // Trust the chain only once it has caught up to (or below) the post-withdraw value,
-          // or after a bounded number of tries so we never spin forever on a real drift.
-          if (chainBal <= targetBal || attempts >= 6) {
-            setAgentData((d) => ({
-              ...d,
-              positions: applyChainPositions(d.positions, chain),
-              lastUpdated: Date.now(),
-            }))
-            return
-          }
-        }
-        if (attempts < 6) setTimeout(reconcile, 2000)
-      }
-      reconcile()
     }
   }
 
@@ -3664,7 +3397,7 @@ const App = () => {
 
   async function onConnectForBase() {
     try {
-      const addr = installActiveWalletAccount(await connectActiveAccount()).address
+      installActiveWalletAccount(await connectActiveAccount())
       setConnectPhase('connected')
     } catch {
       // PlanStage's own header comment: no richer connect-error surface belongs on this stage.
@@ -3841,7 +3574,7 @@ const App = () => {
     dispatchFlow({ type: 'PROTECT_OPENED' })
 
     // Bridge into the surviving monitor-loop/resume/background-agent/agentVaultMeta cluster,
-    // which all read the OLD per-agent `strategy` shape (mapVeniceToStrategy/buildStrategy's
+    // which all read the legacy per-agent `strategy` shape
     // shape) -- Task 13's "must not silently detach" obligation (app.jsx:659-3116) covers that
     // whole cluster, not just orchestrator events, and it is fed by `strategy` state, not `plan`.
     const viewModel = buildStrategyViewModel({

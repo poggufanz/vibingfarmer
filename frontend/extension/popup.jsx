@@ -1,5 +1,5 @@
 import './shims.js'
-import React, { useState, useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   createPasskeyWallet,
@@ -11,14 +11,10 @@ import { addRecoverySigner } from '../src/wallet/recovery.js'
 import { eligibility } from '../src/vfapi/client.js'
 import { getTestUsdc } from '../src/wallet/faucet.js'
 import { VF_TESTNET_ISSUER } from '../src/wallet/trustline.js'
-import { ApproveOverlay } from '../src/wallet/ui/ApproveOverlay.jsx'
 import { HonestyLabels } from '../src/wallet/ui/HonestyLabels.jsx'
 import { SOROBAN_VAULT_ADDRESS } from '../src/stellar/config.js'
-import HomeScreen from '../src/wallet/ui/classic/HomeScreen.jsx'
 import SendScreen from '../src/wallet/ui/classic/SendScreen.jsx'
-import ReceiveScreen from '../src/wallet/ui/classic/ReceiveScreen.jsx'
 import AddAssetScreen from '../src/wallet/ui/classic/AddAssetScreen.jsx'
-import HistoryScreen from '../src/wallet/ui/classic/HistoryScreen.jsx'
 import { pickConfirmIndices } from '../src/wallet/ui/classic/backupConfirm.js'
 import * as C from '../src/wallet/ui/classic/controller.js'
 import { WalletOnboarding } from '../src/wallet/ui/WalletOnboarding.jsx'
@@ -587,7 +583,7 @@ function Popup() {
           setErr('')
           try {
             await C.doUnlock(cw.publicKey, pw)
-          } catch (e) {
+          } catch {
             setErr('Wrong password.')
             setBusy(false)
             return
@@ -610,7 +606,7 @@ function Popup() {
               publicKey: cw.publicKey,
             })
             setScreen('classic-backup')
-          } catch (e) {
+          } catch {
             // The password was already proven correct above — this failure means the
             // backup blob itself is missing/corrupt, so the words are unrecoverable and
             // retrying the password cannot help. Do not wedge a healthy, already-unlocked

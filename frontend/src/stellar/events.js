@@ -6,7 +6,6 @@ import {
   SOROBAN_VAULT_ADDRESS,
   SOROBAN_ACTIVE_VAULT_ADDRESS,
   SOROBAN_ATTESTATION_ADDRESS,
-  SOROBAN_FUNDING_ROUTER_ADDRESS,
 } from './config.js'
 import { fromScVal, symbolScVal } from './scval.js'
 import { rpcServer, readContract, horizonServer } from './client.js'

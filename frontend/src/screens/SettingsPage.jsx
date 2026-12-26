@@ -1,7 +1,7 @@
 // SettingsPage.jsx
 // Full settings panel. Agent config lives in app state (yv_agent_settings); the rest
 // persists via settingsStore (individual yv_* keys). Renders when view === 'settings'.
-import React, { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { VENICE_BASE_URL, DEEPSEEK_BASE_URL } from '../config.js'
 import {
@@ -315,7 +315,7 @@ export default function SettingsPage({
         signal: to.signal,
       })
       setTest((t) => ({ ...t, venice: res.ok ? 'ok' : 'fail' }))
-    } catch (e) {
+    } catch {
       setTest((t) => ({ ...t, venice: 'unreachable' }))
     } finally {
       to.done()
@@ -330,7 +330,7 @@ export default function SettingsPage({
         signal: to.signal,
       })
       setTest((t) => ({ ...t, deepseek: res.ok ? 'ok' : 'fail' }))
-    } catch (e) {
+    } catch {
       setTest((t) => ({ ...t, deepseek: 'unreachable' }))
     } finally {
       to.done()
@@ -347,7 +347,7 @@ export default function SettingsPage({
         signal: to.signal,
       })
       setTest((t) => ({ ...t, tavily: res.ok ? 'ok' : 'fail' }))
-    } catch (e) {
+    } catch {
       setTest((t) => ({ ...t, tavily: 'unreachable' }))
     } finally {
       to.done()
@@ -390,7 +390,7 @@ export default function SettingsPage({
       await navigator.clipboard.writeText(userAddress)
       setCopied(true)
       setTimeout(() => setCopied(false), 1200)
-    } catch (e) {
+    } catch {
       console.warn('[settings] clipboard failed')
     }
   }

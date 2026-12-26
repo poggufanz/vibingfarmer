@@ -1,7 +1,5 @@
 // DOM helpers, step tracker, activity log
 
-const STEP_IDS = ['connect', 'generate', 'approve', 'execute', 'done']
-
 // Escape HTML before interpolating ANY untrusted value into innerHTML. Agent
 // labels, memory lessons, log messages, and skill JSON originate from LLM output
 // or user-edited input — unescaped they enable DOM XSS (e.g. <img onerror=...>).
