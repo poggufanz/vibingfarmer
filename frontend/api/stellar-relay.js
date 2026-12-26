@@ -622,9 +622,10 @@ async function pollResult(rpcServer, hash, tries, intervalMs) {
  *                                    scValToNative }
  * @param {object} p.rpcServer      { sendTransaction, getTransaction }
  * @param {Function} [p.beforeSubmit] optional async () => boolean; called only after
- *                                  assertRelayableTransaction and the replay guard pass,
- *                                  immediately before signing/submitting. A false result
- *                                  throws RelaySponsorLimitError and nothing is signed or sent.
+ *                                  assertRelayableTransaction, the replay guard, and the
+ *                                  enforcing simulation succeed, immediately before the fee
+ *                                  bump is built, signed, and submitted. A false result throws
+ *                                  RelaySponsorLimitError and nothing is fee-bumped or sent.
  * @returns {Promise<{ hash, status, relayer }>}
  */
 export async function feeBumpAndSubmit({
@@ -712,16 +713,6 @@ export async function feeBumpAndSubmit({
   let submissionStarted = false
   let pendingResult = null
   try {
-    // Cost-bearing path: global daily sponsorship quota is reserved ONLY for a transaction that
-    // already passed assertRelayableTransaction + the replay guard, immediately before signing
-    // and sending. Non-transaction requests (wallet, malformed body, unknown action) and rejected
-    // tx shapes never touch it. The callback writes the existing 503 + Retry-After on false.
-    if (beforeSubmit) {
-      const allowed = await beforeSubmit()
-      if (allowed === false) {
-        throw new RelaySponsorLimitError('sponsor quota unavailable')
-      }
-    }
     // Agent-deposit / owner-C-auth path: the inner tx's source IS the relayer (the client cannot
     // sign as the relayer), so the relay signs the inner envelope here. This is tx-level
     // source/sequence auth only — the action itself is authorized by whichever Soroban auth entry
@@ -745,6 +736,17 @@ export async function feeBumpAndSubmit({
       !hasExpectedPayload
     ) {
       throw new RelayError('RPC enforcing simulation rejected the signed transaction')
+    }
+    // Cost-bearing path: global daily sponsorship quota is reserved ONLY after the enforced
+    // simulation succeeds, and immediately before the fee bump is constructed, signed, and sent.
+    // Non-transaction requests (wallet, malformed body, unknown action), rejected tx shapes, and
+    // failed simulations never touch it. The callback writes the existing 503 + Retry-After on
+    // false (throwing here fails before the fee bump is built or submitted).
+    if (beforeSubmit) {
+      const allowed = await beforeSubmit()
+      if (allowed === false) {
+        throw new RelaySponsorLimitError('sponsor quota unavailable')
+      }
     }
     const baseFee = (BigInt(inner.fee) + FEE_MARGIN).toString()
     const feeBump = TransactionBuilder.buildFeeBumpTransaction(kp, baseFee, inner, passphrase)

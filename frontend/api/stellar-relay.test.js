@@ -14,6 +14,7 @@ import {
   feeBumpAndSubmit,
   loadStellarRelayConfig,
   RelayError,
+  RelaySponsorLimitError,
   STELLAR_RELAY_FACTS,
   _clearSeen,
   assertRelayableTransaction,
@@ -248,6 +249,104 @@ describe('feeBumpAndSubmit', () => {
       'build-fee-bump',
       'submit-fee-bump',
     ])
+  })
+
+  it('checks beforeSubmit after simulation succeeds and right before building/signing/submitting the fee bump', async () => {
+    const { sdk, innerSignSpy, signSpy, buildFeeBumpTransaction, builtFeeBump } = makeSdk({
+      innerHashHex: '54',
+      innerSource: RELAYER_SOURCE,
+    })
+    const rpc = makeRpc({ getStatuses: ['SUCCESS'] })
+    const order = []
+    innerSignSpy.mockImplementation(() => order.push('inner-sign'))
+    rpc.simulateTransaction.mockImplementation(async () => {
+      order.push('simulate')
+      return { transactionData: {}, result: { retval: {} } }
+    })
+    const beforeSubmit = vi.fn(async () => {
+      order.push('before-submit')
+      return true
+    })
+    buildFeeBumpTransaction.mockImplementation(() => {
+      order.push('build-fee-bump')
+      return builtFeeBump
+    })
+    signSpy.mockImplementation(() => order.push('sign-fee-bump'))
+    rpc.sendTransaction.mockImplementation(async () => {
+      order.push('submit-fee-bump')
+      return { status: 'PENDING', hash: OUTER_HASH }
+    })
+
+    await feeBumpAndSubmit({
+      xdr: 'INNERXDR',
+      secret: SECRET,
+      passphrase: PASS,
+      vaultAddr: VAULT,
+      sdk,
+      rpcServer: rpc,
+      beforeSubmit,
+    })
+
+    expect(order).toEqual([
+      'inner-sign',
+      'simulate',
+      'before-submit',
+      'build-fee-bump',
+      'sign-fee-bump',
+      'submit-fee-bump',
+    ])
+  })
+
+  it('does not call beforeSubmit when enforcing simulation fails', async () => {
+    const { sdk, buildFeeBumpTransaction } = makeSdk({
+      innerHashHex: '53',
+      innerSource: RELAYER_SOURCE,
+    })
+    const rpc = makeRpc()
+    rpc.simulateTransaction.mockResolvedValue({ error: 'auth failed' })
+    const beforeSubmit = vi.fn(async () => true)
+
+    await expect(
+      feeBumpAndSubmit({
+        xdr: 'INNERXDR',
+        secret: SECRET,
+        passphrase: PASS,
+        vaultAddr: VAULT,
+        sdk,
+        rpcServer: rpc,
+        beforeSubmit,
+      })
+    ).rejects.toThrow('RPC enforcing simulation rejected the signed transaction')
+    expect(rpc.simulateTransaction).toHaveBeenCalledOnce()
+    expect(beforeSubmit).not.toHaveBeenCalled()
+    expect(buildFeeBumpTransaction).not.toHaveBeenCalled()
+    expect(rpc.sendTransaction).not.toHaveBeenCalled()
+  })
+
+  it('rejects with RelaySponsorLimitError before building/signing/submitting when beforeSubmit returns false', async () => {
+    const { sdk, signSpy, buildFeeBumpTransaction } = makeSdk({
+      innerHashHex: '52',
+      innerSource: RELAYER_SOURCE,
+    })
+    const rpc = makeRpc()
+    const beforeSubmit = vi.fn(async () => false)
+
+    await expect(
+      feeBumpAndSubmit({
+        xdr: 'INNERXDR',
+        secret: SECRET,
+        passphrase: PASS,
+        vaultAddr: VAULT,
+        sdk,
+        rpcServer: rpc,
+        beforeSubmit,
+      })
+    ).rejects.toBeInstanceOf(RelaySponsorLimitError)
+    expect(rpc.simulateTransaction).toHaveBeenCalledOnce()
+    expect(beforeSubmit).toHaveBeenCalledOnce()
+    expect(buildFeeBumpTransaction).not.toHaveBeenCalled()
+    expect(signSpy).not.toHaveBeenCalled()
+    expect(rpc.sendTransaction).not.toHaveBeenCalled()
   })
 
   it('fails closed when enforcing simulation rejects the signed inner transaction', async () => {

@@ -231,11 +231,25 @@ describe('stellar-relay handler global quota accounting', () => {
     expect(sdk.state.sendTransaction).not.toHaveBeenCalled()
   })
 
-  it('fails closed with 503 + Retry-After when the global quota is exhausted, before sendTransaction', async () => {
+  it('does not check or decrement global quota when enforcing simulation fails', async () => {
+    const db = sponsorD1()
+    sdk.state.simulateTransaction = vi.fn(async () => ({ error: 'simulation failed' }))
+    const res = response()
+    await handler(request(db, { action: 'submit', xdr: 'INNERXDR' }, { ip: '198.51.100.50' }), res)
+    expect(res.statusCode).toBe(502)
+    expect(JSON.parse(res.body)).toMatchObject({ code: 'VF_RELAY_FAILED' })
+    expect(sdk.state.simulateTransaction).toHaveBeenCalledOnce()
+    expect(globalRow(db)).toBeUndefined()
+    expect(sdk.state.sendTransaction).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 503 + Retry-After when the global quota is exhausted after a successful simulation, before sendTransaction', async () => {
     const db = sponsorD1()
     seedGlobalCount(db, STELLAR_RELAY_GLOBAL_MAX)
     const res = response()
     await handler(request(db, { action: 'submit', xdr: 'INNERXDR' }, { ip: '198.51.100.47' }), res)
+    expect(sdk.state.simulateTransaction).toHaveBeenCalledOnce()
+    expect(sdk.state.buildFeeBumpTransaction).not.toHaveBeenCalled()
     expect(res.statusCode).toBe(503)
     expect(Number(res.headers['Retry-After'])).toBeGreaterThanOrEqual(1)
     expect(JSON.parse(res.body)).toEqual({ error: 'Sponsor budget exhausted' })
