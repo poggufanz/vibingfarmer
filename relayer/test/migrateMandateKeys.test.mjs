@@ -353,6 +353,48 @@ function realLegacyV2Db() {
   return { path, directory };
 }
 
+async function completedRealMigration() {
+  const { path, directory } = realLegacyV2Db();
+  const manifestPath = join(directory, 'migration-manifest.json');
+  writeFileSync(manifestPath, JSON.stringify(createLegacyMandateMigrationManifest(path, {
+    env: { RELAYER_OFFLINE_KEY_MIGRATION: '1' },
+    config: REAL_CONFIG,
+    quarantineInvalid: true,
+  })));
+  const seeded = await runMigration(
+    ['--db', path, '--manifest', manifestPath, '--quarantine-invalid'],
+    { RELAYER_SESSION_KEY_ENCRYPTION_KEYS: keyring('old-key', 0x44) },
+    { config: REAL_CONFIG },
+  );
+  expect(seeded).toMatchObject({ code: 'MANDATE_MIGRATION_COMPLETE', migrated: 1 });
+  return { path, directory, manifestPath };
+}
+
+function sessionEnvelopeForRealRow(path) {
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    const row = db.prepare('SELECT * FROM mandates_v3 WHERE status = ?').get('activation_uncertain');
+    return {
+      row,
+      opened: createSecretEnvelope(parseSecretKeyring(keyring('old-key', 0x44))).open(
+        row.session_key_envelope,
+        mandateSessionAad({
+          mandateId: row.mandate_id,
+          approvalDigest: row.approval_digest,
+          policyDigest: row.policy_digest,
+          stellarOwner: row.stellar_owner,
+          kernelAddress: row.kernel_address,
+          sessionKeyAddress: row.session_key_address,
+          validUntilSeconds: row.valid_until_seconds,
+          bindingId: row.binding_id,
+        }),
+      ),
+    };
+  } finally {
+    db.close();
+  }
+}
+
 describe('mandates:migrate-encryption wrapper', () => {
   it('delegates an explicit quarantine manifest to the offline migration library without leaking plaintext', async () => {
     const { path, directory } = legacyDb();
@@ -747,6 +789,137 @@ describe('real canonical parser migration config validation', () => {
     const db = new DatabaseSync(path, { readOnly: true });
     try {
       expect(db.prepare('SELECT COUNT(*) AS count FROM mandates_v2').get().count).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('real canonical parser non-classifying recovery paths', () => {
+  const oldKey = keyring('old-key', 0x44);
+
+  it('reports a completed migration without canonical config', async () => {
+    const { path } = await completedRealMigration();
+    const before = sessionEnvelopeForRealRow(path);
+    const output = await runMigration(
+      ['--db', path],
+      { RELAYER_SESSION_KEY_ENCRYPTION_KEYS: oldKey },
+      {},
+    );
+    expect(output).toEqual({
+      code: 'MANDATE_MIGRATION_ALREADY_COMPLETE', migrated: 1, quarantined: 0,
+    });
+    const after = sessionEnvelopeForRealRow(path);
+    expect(after.row.session_key_envelope).toBe(before.row.session_key_envelope);
+    expect(before.opened).toMatchObject({ plaintext: REAL_SESSION_PRIVATE_KEY, needsRotation: false });
+  });
+
+  it('rotates a completed migration and replaces its key without canonical config', async () => {
+    const { path } = await completedRealMigration();
+    const db = new DatabaseSync(path, { readOnly: true });
+    let beforeMarker;
+    try {
+      beforeMarker = db.prepare(
+        'SELECT phase, manifest_version, source_digest, target_digest, migrated_count, quarantined_count FROM mandate_migration_state WHERE id = 1',
+      ).get();
+    } finally {
+      db.close();
+    }
+    expect(sessionEnvelopeForRealRow(path).row.session_key_envelope).toMatch(/^v1\.old-key\./);
+
+    const rotatingKeys = `${keyring('new-key', 0x66)},${oldKey}`;
+    const output = await runMigration(
+      ['--db', path, '--rotate'],
+      { RELAYER_SESSION_KEY_ENCRYPTION_KEYS: rotatingKeys },
+      {},
+    );
+    expect(output).toEqual({ code: 'MANDATE_MIGRATION_ROTATED', migrated: 1, quarantined: 0 });
+
+    const dbAfter = new DatabaseSync(path, { readOnly: true });
+    try {
+      const marker = dbAfter.prepare(
+        'SELECT phase, manifest_version, source_digest, target_digest, migrated_count, quarantined_count FROM mandate_migration_state WHERE id = 1',
+      ).get();
+      expect(marker).toEqual(beforeMarker);
+      const row = dbAfter.prepare('SELECT * FROM mandates_v3 WHERE status = ?').get('activation_uncertain');
+      expect(row.session_key_envelope).toMatch(/^v1\.new-key\./);
+      const opened = createSecretEnvelope(parseSecretKeyring(keyring('new-key', 0x66))).open(
+        row.session_key_envelope,
+        mandateSessionAad({
+          mandateId: row.mandate_id,
+          approvalDigest: row.approval_digest,
+          policyDigest: row.policy_digest,
+          stellarOwner: row.stellar_owner,
+          kernelAddress: row.kernel_address,
+          sessionKeyAddress: row.session_key_address,
+          validUntilSeconds: row.valid_until_seconds,
+          bindingId: row.binding_id,
+        }),
+      );
+      expect(opened).toMatchObject({ plaintext: REAL_SESSION_PRIVATE_KEY, needsRotation: false });
+      expect(() => createSecretEnvelope(parseSecretKeyring(oldKey)).open(
+        row.session_key_envelope,
+        mandateSessionAad({
+          mandateId: row.mandate_id,
+          approvalDigest: row.approval_digest,
+          policyDigest: row.policy_digest,
+          stellarOwner: row.stellar_owner,
+          kernelAddress: row.kernel_address,
+          sessionKeyAddress: row.session_key_address,
+          validUntilSeconds: row.valid_until_seconds,
+          bindingId: row.binding_id,
+        }),
+      )).toThrow();
+    } finally {
+      dbAfter.close();
+    }
+  });
+
+  it('reports not-needed for an empty database without canonical config', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vf-task16-migration-not-needed-'));
+    const path = join(directory, 'mandates.db');
+    const db = new DatabaseSync(path);
+    db.close();
+    const output = await runMigration(
+      ['--db', path],
+      { RELAYER_SESSION_KEY_ENCRYPTION_KEYS: oldKey },
+      {},
+    );
+    expect(output).toEqual({ code: 'MANDATE_MIGRATION_NOT_NEEDED', migrated: 0, quarantined: 0 });
+  });
+
+  it('resumes pending cleanup without canonical config', async () => {
+    const { path } = legacyV2Db();
+    seedPendingMigration(path, { keyringValue: oldKey });
+    const output = await runMigration(
+      ['--db', path],
+      { RELAYER_SESSION_KEY_ENCRYPTION_KEYS: oldKey },
+      {},
+    );
+    expect(output).toEqual({
+      code: 'MANDATE_MIGRATION_CLEANUP_RESUMED', migrated: 1, quarantined: 0,
+    });
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(db.prepare('SELECT phase FROM mandate_migration_state WHERE id = 1').get())
+        .toEqual({ phase: 'completed' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('still rejects a database that needs row classification when config is unavailable', async () => {
+    const { path } = realLegacyV2Db();
+    await expect(runMigration(
+      ['--db', path],
+      { RELAYER_SESSION_KEY_ENCRYPTION_KEYS: oldKey },
+      {},
+    )).rejects.toMatchObject({ code: 'MANDATE_MIGRATION_CONFIG_INVALID' });
+    const db = new DatabaseSync(path, { readOnly: true });
+    try {
+      expect(db.prepare('SELECT COUNT(*) AS count FROM mandates_v2').get().count).toBe(1);
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'mandates_v3'").get())
+        .toBeUndefined();
     } finally {
       db.close();
     }
