@@ -301,6 +301,145 @@ describe('dispatchDeposits', () => {
     });
   });
 
+  describe('EntryPoint getLogs topic filtering', () => {
+    const reconcileHandle = {
+      entryPoint: '0x0000000071727de22e5e9d8baf0edac6f37da032',
+      sender: KERNEL_ADDRESS,
+      nonce: '17',
+      startBlock: '4321',
+    };
+    const senderTopic = `0x${'0'.repeat(24)}${KERNEL_ADDRESS.slice(2)}`;
+
+    function matchingEntryPointLog(overrides = {}) {
+      return {
+        address: reconcileHandle.entryPoint,
+        topics: [USER_OPERATION_EVENT_TOPIC0],
+        args: {
+          userOpHash: USER_OP_HASH,
+          sender: KERNEL_ADDRESS,
+          nonce: 17n,
+          success: true,
+        },
+        transactionHash: TX_HASH,
+        blockNumber: 4322n,
+        ...overrides,
+      };
+    }
+
+    function clientsFor(logs) {
+      const allocation = task10Allocation();
+      const publicClient = {
+        getBlockNumber: vi.fn().mockResolvedValue(4330n),
+        getLogs: vi.fn().mockResolvedValue(logs),
+      };
+      const bundlerClient = {
+        getUserOperation: vi.fn().mockResolvedValue({
+          entryPoint: reconcileHandle.entryPoint,
+          transactionHash: TX_HASH,
+          blockNumber: 4322n,
+          userOperation: { sender: KERNEL_ADDRESS, nonce: 17n },
+        }),
+        getUserOperationReceipt: vi.fn().mockResolvedValue({
+          userOpHash: USER_OP_HASH,
+          entryPoint: reconcileHandle.entryPoint,
+          sender: KERNEL_ADDRESS,
+          nonce: 17n,
+          success: true,
+          receipt: { status: 'success', transactionHash: TX_HASH },
+          logs: [depositedLog(allocation)],
+        }),
+      };
+      return { allocation, publicClient, bundlerClient };
+    }
+
+    it('queries UserOperationEvent with userOpHash and sender topics when hash is known', async () => {
+      const { allocation, publicClient, bundlerClient } = clientsFor([matchingEntryPointLog()]);
+      const result = await readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        userOpHash: USER_OP_HASH,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      });
+
+      expect(result).toMatchObject({ status: 'fulfilled', userOpHash: USER_OP_HASH });
+      expect(publicClient.getLogs).toHaveBeenCalledWith({
+        address: reconcileHandle.entryPoint,
+        topics: [USER_OPERATION_EVENT_TOPIC0, USER_OP_HASH, senderTopic],
+        fromBlock: 4321n,
+        toBlock: 4330n,
+      });
+    });
+
+    it('uses null wildcard for an unknown userOpHash while still filtering by sender', async () => {
+      const { allocation, publicClient, bundlerClient } = clientsFor([matchingEntryPointLog()]);
+      const result = await readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      });
+
+      expect(result).toMatchObject({ status: 'fulfilled', userOpHash: USER_OP_HASH });
+      expect(publicClient.getLogs).toHaveBeenCalledWith({
+        address: reconcileHandle.entryPoint,
+        topics: [USER_OPERATION_EVENT_TOPIC0, null, senderTopic],
+        fromBlock: 4321n,
+        toBlock: 4330n,
+      });
+    });
+
+    it('rejects a returned log whose hash or sender does not match the requested operation', async () => {
+      const wrongHash = `0x${'c'.repeat(64)}`;
+      const { allocation, publicClient, bundlerClient } = clientsFor([
+        matchingEntryPointLog({
+          args: {
+            userOpHash: wrongHash,
+            sender: KERNEL_ADDRESS,
+            nonce: 17n,
+            success: true,
+          },
+        }),
+      ]);
+      const result = await readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        userOpHash: USER_OP_HASH,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      });
+
+      expect(result).toMatchObject({
+        status: 'held',
+        reasonCode: 'reconcile_userop_pending',
+      });
+      expect(bundlerClient.getUserOperation).not.toHaveBeenCalled();
+    });
+
+    it('still treats duplicate matching EntryPoint logs as ambiguous', async () => {
+      const { allocation, publicClient, bundlerClient } = clientsFor([
+        matchingEntryPointLog(),
+        matchingEntryPointLog({ logIndex: 8 }),
+      ]);
+
+      await expect(readBaseDepositEvidence({
+        publicClient,
+        bundlerClient,
+        allocation,
+        reconcileHandle,
+        userOpHash: USER_OP_HASH,
+        yieldRouterAddress: YIELD_ROUTER_ADDRESS,
+        maxBlocks: 20,
+      })).rejects.toMatchObject({ code: 'BASE_DEPOSIT_RECONCILE_AMBIGUOUS' });
+    });
+  });
+
   it('read-only reconciliation returns owner action for a definitive reverted UserOperation', async () => {
     const allocation = task10Allocation();
     const reconcileHandle = {
