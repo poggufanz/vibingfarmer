@@ -464,7 +464,7 @@ This is the crux of the "fail-closed" design: **danger without a live mandate pr
 
 **Also surface-only:** every radar tick reads the vault's `pending_upgrade()` view and logs — but never acts on — a scheduled contract upgrade, the same fail-closed "alarm, not action" posture applied to a different kind of risk; see [§3.15](#315-vault-upgrade-timelock).
 
-**Key files:** `keeper/src/radar-runner.mjs`, `keeper/src/radar.js`, `keeper/src/lifeboat.js`, `keeper/src/chain.js`, `soroban/contracts/autofarm_vault/src/vault.rs` (lines ~442–519), `keeper/src/decide.js` (Worker keeper), `frontend/src/components/console/LifeboatZone.jsx`, `frontend/src/stellar/keeperEvents.js`.
+**Key files:** `keeper/src/radar-runner.mjs`, `keeper/src/radar.js`, `keeper/src/lifeboat.js`, `keeper/src/chain.js`, `soroban/contracts/autofarm_vault/src/vault.rs` (lines ~442–519), `keeper/src/decide.js` (Worker keeper), `frontend/src/stellar/keeperEvents.js`.
 
 **For judges:** this is one of the most carefully reasoned pieces of the system — "autonomous" is only true within a scope the user explicitly and repeatedly re-authorizes; an emergency without permission produces a log line, not an action.
 
@@ -636,7 +636,7 @@ The three public pages (`/explorer`, `/ecosystem`, `/replay`) are deliberately r
 
 **A development-only "view-as" override** (`frontend/src/dev/viewAs.js`): behind an `import.meta.env.DEV` gate that is dead-code-eliminated in production builds, `/agent?as=G...` lets a developer impersonate another address to demo the console with real historical positions, without ever touching a real wallet's keys. A build-time script (`frontend/scripts/assert-no-dev-dispatch.mjs`) checks this can't leak into production.
 
-**Key files:** `DESIGN.md` (design system source of truth), `frontend/src/app.jsx` (router), `frontend/src/components/console/OpsConsole.jsx` + its 8 zone components, `frontend/src/agents.jsx` (the `AgentGraph` force-graph component and the `DecisionLogPanel`), `frontend/src/positionsStore.js`, `frontend/src/dev/viewAs.js`.
+**Key files:** `DESIGN.md` (design system source of truth), `frontend/src/app.jsx` (router), `frontend/src/components/money/MyMoneyRoute.jsx`, `frontend/src/components/crew/CrewRoute.jsx`, `frontend/src/agents.jsx`, `frontend/src/store/positionsStore.js`, `frontend/src/dev/viewAs.js`.
 
 **For judges:** the visual complexity scales with the actual stakes of the screen — the money-moving screens are the calmest ones, and the richest visuals are reserved for a read-mostly monitoring surface where extra motion genuinely communicates state rather than just decorating it.
 

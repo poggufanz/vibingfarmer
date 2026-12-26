@@ -10,7 +10,9 @@
     "active": true,
     "activatedOn": "2026-08-11",
     "baselineSha": "4f53b52cfde9c7831a7f818c8443a1d58309b45a",
-    "forbiddenCommitTypes": ["feat"]
+    "forbiddenCommitTypes": [
+      "feat"
+    ]
   },
   "claims": [
     {
@@ -86,12 +88,6 @@
         "frontend/src/components/console/instruments/Sparkline.jsx",
         "frontend/src/components/console/instruments/geometry.js",
         "frontend/src/components/console/instruments/__tests__/geometry.test.js",
-        "frontend/src/components/console/KeeperZone.jsx",
-        "frontend/src/components/console/__tests__/KeeperZone.test.jsx",
-        "frontend/src/components/console/PositionsZone.jsx",
-        "frontend/src/components/console/__tests__/PositionsZone.test.jsx",
-        "frontend/src/components/console/OpsConsole.jsx",
-        "frontend/src/components/console/__tests__/OpsConsole.test.jsx",
         "frontend/src/components/money/my-money.css",
         "frontend/src/components/money/__tests__/myMoneyCssContract.test.js",
         "frontend/src/landing/LandingHero.jsx",
@@ -139,8 +135,6 @@
         "frontend/src/base/__tests__/baseHistory.test.js",
         "frontend/src/stellar/grantFeeEstimate.js",
         "frontend/src/stellar/__tests__/grantFeeEstimate.test.js",
-        "frontend/src/components/WithdrawModal.jsx",
-        "frontend/src/components/__tests__/WithdrawModal.test.jsx",
         "frontend/src/stellar/__tests__/partialWithdrawMulti.test.js"
       ]
     },
