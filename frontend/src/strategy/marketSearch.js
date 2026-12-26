@@ -13,9 +13,20 @@ const SEARCH_PROXY_URL = '/api/search'
 const TAVILY_TIMEOUT_MS = 8000
 const MARKET_CACHE_TTL_MS = 10 * 60 * 1000
 const marketContextCache = new Map()
+let cacheGeneration = 0
+
+function keyDigest(value) {
+  let hash = 2166136261
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16)
+}
 
 // Useful for callers that need a fresh session context (and for isolated tests).
 export function clearMarketContextCache() {
+  cacheGeneration += 1
   marketContextCache.clear()
 }
 
@@ -34,10 +45,12 @@ export async function fetchMarketContext(riskLevel) {
     high: 'DeFi high yield farming opportunities risks 2026 stablecoin',
   }
 
-  const query = queries[riskLevel] || queries.medium
+  const normalizedRisk = queries[riskLevel] ? riskLevel : 'medium'
+  const query = queries[normalizedRisk]
   const userKey = loadSettings().tavilyApiKey || null
   const mode = userKey ? 'direct' : 'proxy'
-  const cacheKey = `${riskLevel || 'medium'}:${mode}`
+  const identity = userKey ? keyDigest(userKey) : 'host'
+  const cacheKey = `${normalizedRisk}:${mode}:${identity}`
   const now = Date.now()
   const cached = marketContextCache.get(cacheKey)
   if (cached) {
@@ -49,8 +62,13 @@ export async function fetchMarketContext(riskLevel) {
   }
 
   const request = fetchMarketContextUncached(query, userKey)
-  marketContextCache.set(cacheKey, { promise: request, timestamp: now })
+  const generation = cacheGeneration
+  const entry = { promise: request, timestamp: now, generation }
+  marketContextCache.set(cacheKey, entry)
   const result = await request
+  if (cacheGeneration !== generation || marketContextCache.get(cacheKey) !== entry) {
+    return result
+  }
   if (result === null) {
     marketContextCache.delete(cacheKey)
   } else {

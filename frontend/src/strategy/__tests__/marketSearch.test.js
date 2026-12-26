@@ -39,6 +39,14 @@ describe('fetchMarketContext cache', () => {
     expect(second).toBe(first)
   })
 
+  it('does not share entries between distinct direct BYOK keys', async () => {
+    loadSettings.mockReturnValue({ tavilyApiKey: 'first-key' })
+    await fetchMarketContext('low')
+    loadSettings.mockReturnValue({ tavilyApiKey: 'second-key' })
+    await fetchMarketContext('low')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps direct BYOK and proxy entries separate', async () => {
     const proxy = await fetchMarketContext('high')
     loadSettings.mockReturnValue({ tavilyApiKey: 'user-key' })
@@ -47,6 +55,28 @@ describe('fetchMarketContext cache', () => {
     expect(proxy).toBe(direct)
     expect(fetch.mock.calls[0][0]).toBe('/api/search')
     expect(fetch.mock.calls[1][0]).toBe('https://api.tavily.com/search')
+  })
+
+  it('normalizes unknown risk levels to the medium cache entry', async () => {
+    await fetchMarketContext('unknown')
+    await fetchMarketContext('medium')
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not repopulate after the cache is cleared during a request', async () => {
+    let resolveRequest
+    fetch.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        })
+    )
+    const pending = fetchMarketContext('low')
+    clearMarketContextCache()
+    resolveRequest(response())
+    await pending
+    await fetchMarketContext('low')
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('refetches expired entries', async () => {
