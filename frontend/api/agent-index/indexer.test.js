@@ -339,6 +339,97 @@ describe('ingestAgentIndexPage — decode fixtures per manifest creator', () => 
     })
     expect(rows[0].creator).toBe(REGISTRY_LEGACY.address)
   })
+
+  it('bounds registry wasm lookups while preserving canonical event order', async () => {
+    const store = freshStore()
+    const start = REGISTRY_CURRENT.coverageStartLedger
+    const events = Array.from({ length: 64 }, (_, index) =>
+      authorizedRecord({
+        owner: OWNER_A,
+        agent: generatedAgentAddress(index + 1),
+        ledger: start + index + 1,
+        txHash: `TX-BULK-${index}`,
+      })
+    )
+    let active = 0
+    let maxActive = 0
+    let calls = 0
+    const es = fakeEventSource({
+      events,
+      oldestAvailableLedger: start,
+      getAgentWasmHash: async (agent) => {
+        calls += 1
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        // Vary completion order so the output must rely on indexed results, not timing.
+        await new Promise((resolve) => setTimeout(resolve, Number(agent.slice(-2)) % 3))
+        active -= 1
+        return 'd61ceaaaf5a3fd9fd25987eba0f843ccb79880f3eaa137e066b5f63ab9eaa2ba'
+      },
+    })
+
+    const out = await ingestAgentIndexPage({
+      source: REGISTRY_CURRENT,
+      store,
+      eventSource: es,
+      finalizedLedger: start + 100,
+    })
+
+    expect(out.membershipCount).toBe(64)
+    expect(calls).toBe(64)
+    expect(maxActive).toBeGreaterThan(1)
+    expect(maxActive).toBeLessThanOrEqual(16)
+    const rows = await store.readOwnerMemberships({
+      networkId: REGISTRY_CURRENT.networkId,
+      owner: OWNER_A,
+    })
+    expect(rows).toHaveLength(64)
+    expect(rows.map((row) => row.createdLedger)).toEqual(
+      [...rows].map((row) => row.createdLedger).sort((a, b) => a - b)
+    )
+  })
+
+  it('does not commit a registry page when one bounded wasm lookup cannot be proven', async () => {
+    const store = freshStore()
+    const start = REGISTRY_CURRENT.coverageStartLedger
+    const events = [
+      authorizedRecord({
+        owner: OWNER_A,
+        agent: generatedAgentAddress(101),
+        ledger: start + 1,
+        txHash: 'TX-OK',
+      }),
+      authorizedRecord({
+        owner: OWNER_A,
+        agent: generatedAgentAddress(102),
+        ledger: start + 2,
+        txHash: 'TX-DROPPED',
+      }),
+    ]
+    const es = fakeEventSource({
+      events,
+      oldestAvailableLedger: start,
+      getAgentWasmHash: async (agent) => {
+        if (agent === generatedAgentAddress(102)) throw new Error('dropped connection')
+        return 'd61ceaaaf5a3fd9fd25987eba0f843ccb79880f3eaa137e066b5f63ab9eaa2ba'
+      },
+    })
+
+    await expect(
+      ingestAgentIndexPage({
+        source: REGISTRY_CURRENT,
+        store,
+        eventSource: es,
+        finalizedLedger: start + 10,
+      })
+    ).rejects.toThrow(/cannot prove wasm generation/)
+    expect(
+      await store.readOwnerMemberships({
+        networkId: REGISTRY_CURRENT.networkId,
+        owner: OWNER_A,
+      })
+    ).toEqual([])
+  })
 })
 
 describe('ingestAgentIndexPage — empty pages advance only to the RPC-confirmed range', () => {

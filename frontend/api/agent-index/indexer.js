@@ -26,6 +26,29 @@ const SOURCE_ERROR_CODES = Object.freeze({
   source: 'AGENT_INDEX_SOURCE_ERROR',
 })
 
+// Registry pages require one on-chain wasm-hash read per new agent. Keep those reads bounded so
+// a large historical page cannot overload the RPC endpoint. The result array is indexed by the
+// input position, which preserves the canonical event order even when reads complete out of order.
+export const AGENT_GENERATION_LOOKUP_CONCURRENCY = 16
+
+async function mapWithConcurrency(items, limit, mapper) {
+  if (items.length === 0) return []
+  const results = new Array(items.length)
+  let nextIndex = 0
+  const workerCount = Math.min(limit, items.length)
+
+  async function worker() {
+    while (true) {
+      const index = nextIndex++
+      if (index >= items.length) return
+      results[index] = await mapper(items[index], index)
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()))
+  return results
+}
+
 function sourceErrorCode(error) {
   if (error instanceof AgentIndexConflictError) return SOURCE_ERROR_CODES.conflict
   const message = String(error?.message || '').toLowerCase()
@@ -538,9 +561,15 @@ export async function ingestAgentIndexPage({
   const provenanceSource =
     source.discoverySources?.[0] ??
     (source.kind === 'funding-router' ? 'router-event' : 'registry-event')
+  const generations = await mapWithConcurrency(
+    toResolve,
+    AGENT_GENERATION_LOOKUP_CONCURRENCY,
+    (decoded) => resolveAgentGeneration(source, decoded.agentAddress, eventSource)
+  )
   const memberships = []
-  for (const decoded of toResolve) {
-    const generation = await resolveAgentGeneration(source, decoded.agentAddress, eventSource)
+  for (let index = 0; index < toResolve.length; index += 1) {
+    const decoded = toResolve[index]
+    const generation = generations[index]
     if (!generation) {
       throw new Error(
         `ingestAgentIndexPage: cannot prove wasm generation for agent ${decoded.agentAddress} ` +
