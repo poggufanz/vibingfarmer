@@ -136,10 +136,12 @@ export function saveDeployedAgents(address, agents) {
 //   (per-agent shares + live `price_per_share`), stamped at record time.
 // - `txHash`: the deposit transaction hash, for the stellar.expert link.
 // Entries are append-only per deposit (a repeat funding appends, deduped by agent+txHash,
-// so Σ assetsIn stays the true cumulative principal) and are PRUNED only when the chain
-// proves their agent holds zero shares (fully exited — no unrealized PnL left to attribute).
-// `readOwnerMoney.js` reports `earned: unavailable` unless a non-empty ledger AND live PPS
-// (all vault legs known) both exist.
+// so Σ assetsIn stays the true cumulative principal). A partial withdrawal scales each affected
+// agent's remaining `assetsIn` proportionally to the shares that exited; when the share evidence
+// is insufficient the entry is marked `principalUnavailable` so PnL fails closed to unavailable.
+// Entries are PRUNED when the chain proves their agent holds zero shares (fully exited — no
+// unrealized PnL left to attribute). `readOwnerMoney.js` reports `earned: unavailable` unless a
+// non-empty ledger AND live PPS (all vault legs known) both exist.
 
 const depositLedgerKeyFor = (addr) => `yv_deposit_ledger_${String(addr).toLowerCase()}`
 const UINT_RE = /^[0-9]+$/
@@ -176,6 +178,7 @@ function normalizeLedgerEntry(entry) {
     assetsIn: entry.assetsIn,
     ppsAtDeposit: entry.ppsAtDeposit ?? null,
     txHash: entry.txHash ?? null,
+    ...(entry.principalUnavailable === true ? { principalUnavailable: true } : {}),
   }
 }
 
@@ -303,6 +306,151 @@ export function recordDepositLedger(address, entry) {
   const next = appendLedgerEntry(ledger, entry)
   if (next !== ledger) saveDepositLedger(address, next)
   return next
+}
+
+/**
+ * Apply a confirmed partial withdrawal to this owner's deposit ledger. Reduces only the exited
+ * agent's entries, proportionally to the shares that left its position: remaining shares / shares
+ * before the withdrawal. Full share exit removes the agent's entries; missing or invalid share
+ * evidence marks them `principalUnavailable` so the earned figure fails closed rather than using a
+ * stale or guessed principal.
+ * @returns {Array} the updated ledger
+ */
+export function applyPartialWithdrawal(
+  address,
+  { agent, sharesBefore, sharesRedeemed, withdrawalId } = {}
+) {
+  if (!address) return []
+  const ledger = loadDepositLedger(address)
+  if (!isNonEmptyString(agent)) return ledger
+  const agentLower = agent.toLowerCase()
+  const entries = ledger.filter((e) => e.agent.toLowerCase() === agentLower)
+  if (entries.length === 0) return ledger
+
+  const parseUnits = (value) => {
+    if (typeof value === 'bigint') return value >= 0n ? value : null
+    if (typeof value !== 'string' || !UINT_RE.test(value)) return null
+    return BigInt(value)
+  }
+  const before = parseUnits(sharesBefore)
+  const redeemed = parseUnits(sharesRedeemed)
+  const valid =
+    before != null && redeemed != null && before > 0n && redeemed > 0n && redeemed <= before
+  if (!valid) {
+    const next = ledger.map((e) =>
+      e.agent.toLowerCase() === agentLower ? { ...e, principalUnavailable: true } : e
+    )
+    saveDepositLedger(address, next)
+    return next
+  }
+
+  const applied = loadAppliedWithdrawals(address)
+  const signature = agentEntriesSignature(ledger, agentLower)
+  const id = isNonEmptyString(withdrawalId) ? withdrawalId : null
+  const duplicate = applied.some((record) => {
+    if (id && record.id === id) return true
+    return (
+      record.agent === agentLower &&
+      record.before === before.toString() &&
+      record.redeemed === redeemed.toString() &&
+      record.after === signature
+    )
+  })
+  if (duplicate) return ledger
+
+  const remaining = before - redeemed
+  const next =
+    remaining === 0n
+      ? ledger.filter((e) => e.agent.toLowerCase() !== agentLower)
+      : ledger.map((e) => {
+          if (e.agent.toLowerCase() !== agentLower) return e
+          const principal = BigInt(e.assetsIn)
+          // Ceil so any remaining shares keep at least a non-zero cost basis.
+          const scaled = (principal * remaining + before - 1n) / before
+          return { ...e, assetsIn: scaled.toString() }
+        })
+  saveDepositLedger(address, next)
+  saveAppliedWithdrawals(address, [
+    ...applied,
+    {
+      id,
+      agent: agentLower,
+      before: before.toString(),
+      redeemed: redeemed.toString(),
+      after: agentEntriesSignature(next, agentLower),
+    },
+  ])
+  return next
+}
+
+const appliedWithdrawalsKeyFor = (addr) => `yv_deposit_withdrawals_${String(addr).toLowerCase()}`
+
+function loadAppliedWithdrawals(address) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(appliedWithdrawalsKeyFor(address)) || '[]')
+    return Array.isArray(parsed) ? parsed.filter((r) => r && typeof r === 'object') : []
+  } catch {
+    return []
+  }
+}
+
+function saveAppliedWithdrawals(address, records) {
+  try {
+    localStorage.setItem(appliedWithdrawalsKeyFor(address), JSON.stringify(records.slice(-50)))
+  } catch {
+    // localStorage unavailable/full — non-fatal, the returned ledger still serves this call.
+  }
+}
+
+function agentEntriesSignature(ledger, agentLower) {
+  return JSON.stringify(
+    ledger
+      .filter((e) => e.agent.toLowerCase() === agentLower)
+      .map((e) => [
+        e.agent.toLowerCase(),
+        e.assetsIn,
+        e.shares ?? null,
+        e.ppsAtDeposit ?? null,
+        e.txHash ?? null,
+        e.principalUnavailable === true,
+      ])
+  )
+}
+
+/**
+ * Apply one partialWithdraw outcome (success or error) to this owner's deposit ledger.
+ * ACTIVE_ACCOUNT_CHANGED never writes. A post-redeem failure carrying share evidence reduces
+ * principal once; an unknown redeem outcome with no evidence marks the agent `principalUnavailable`;
+ * a definite failure or not-submitted error leaves the ledger untouched.
+ * @returns {Array} the updated ledger
+ */
+export function applyPartialWithdrawalOutcome(address, { agent, result, error } = {}) {
+  if (!address) return []
+  if (!isNonEmptyString(agent)) return loadDepositLedger(address)
+  if (error) {
+    if (error.code === 'ACTIVE_ACCOUNT_CHANGED') return loadDepositLedger(address)
+    const hasEvidence = error.sharesBefore != null || error.redeemedShares != null
+    if (hasEvidence) {
+      return applyPartialWithdrawal(address, {
+        agent,
+        sharesBefore: error.sharesBefore,
+        sharesRedeemed: error.redeemedShares,
+        withdrawalId: error.redeemHash,
+      })
+    }
+    const unknown = error.code === 'VF_SUBMISSION_UNKNOWN' || error.submission === 'unknown'
+    if (unknown) return applyPartialWithdrawal(address, { agent })
+    return loadDepositLedger(address)
+  }
+  if (result) {
+    return applyPartialWithdrawal(address, {
+      agent,
+      sharesBefore: result.sharesBefore,
+      sharesRedeemed: result.redeemedShares,
+      withdrawalId: result.redeemHash,
+    })
+  }
+  return loadDepositLedger(address)
 }
 
 /**

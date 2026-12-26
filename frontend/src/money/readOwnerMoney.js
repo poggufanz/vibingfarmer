@@ -851,8 +851,17 @@ function validDepositLedgerEntries(ledger) {
 }
 
 function computeEarned(reads, agents) {
-  const entries = validDepositLedgerEntries(reads?.depositLedger)
-  if (entries.length === 0) return { state: 'unavailable', amount: null }
+  const rawLedger = reads?.depositLedger
+  if (!Array.isArray(rawLedger)) return { state: 'unavailable', amount: null }
+  if (rawLedger.some((e) => e?.principalUnavailable === true)) {
+    return { state: 'unavailable', amount: null }
+  }
+  const entries = validDepositLedgerEntries(rawLedger)
+  // A malformed entry is incomplete cost-basis data: fail closed rather than dropping it and
+  // understating principal (which would overstate earned).
+  if (entries.length === 0 || entries.length !== rawLedger.length) {
+    return { state: 'unavailable', amount: null }
+  }
   if (reads?.status !== 'complete') return { state: 'unavailable', amount: null }
   let currentValue = 0n
   for (const a of agents) {

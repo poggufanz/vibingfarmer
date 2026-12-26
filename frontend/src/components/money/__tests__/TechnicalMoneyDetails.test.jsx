@@ -10,20 +10,31 @@
 // comment) -- this mock just keeps the test hermetic/fast rather than changing the code path.
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+
+const pixiState = vi.hoisted(() => ({ apps: [] }))
 
 vi.mock('pixi.js', () => ({
   Application: class {
+    constructor() {
+      this.destroyed = false
+      pixiState.apps.push(this)
+    }
     async init() {
       throw new Error('no gl in jsdom')
     }
-    destroy() {}
+    destroy() {
+      this.destroyed = true
+    }
   },
 }))
 
 import { TechnicalMoneyDetails } from '../TechnicalMoneyDetails.jsx'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  pixiState.apps.length = 0
+})
 
 // The same address renders twice: once in the raw scope ledger, once as a graph node.
 const GRAPH_NODE = '.agent-graph-fallback span'
@@ -38,9 +49,16 @@ function agent(address) {
   }
 }
 
+function openGraph() {
+  const summary = screen.getByText('Agent network graph (advanced)')
+  fireEvent.click(summary)
+  return summary.closest('details')
+}
+
 describe('TechnicalMoneyDetails — agent network graph (My Money Task 13 Part B item 8)', () => {
-  it('renders a real node for every known agent address, not a fabricated/placeholder graph', async () => {
+  it('renders a real node for every known agent address once the graph is opened, not a fabricated/placeholder graph', async () => {
     render(<TechnicalMoneyDetails model={{}} agents={[agent('CAGENT1'), agent('CAGENT2')]} />)
+    openGraph()
     // jsdom has no WebGL, so PixiSwarmGraph falls back to its static DOM render (StaticGraphFallback)
     // -- real node labels, not a canvas we can't inspect. Awaited because pixi's init rejects async.
     expect(await screen.findByText('CAGENT1', { selector: GRAPH_NODE })).toBeTruthy()
@@ -48,6 +66,15 @@ describe('TechnicalMoneyDetails — agent network graph (My Money Task 13 Part B
     expect(screen.getByText('Your vault')).toBeTruthy()
     // The old placeholder copy must be gone -- this is a real graph now, not "planned for this space".
     expect(screen.queryByText(/planned for this space/)).toBeNull()
+  })
+
+  it('does not load pixi or mount the graph while the disclosure is closed', async () => {
+    render(<TechnicalMoneyDetails model={{}} agents={[agent('CAGENT1')]} />)
+    expect(document.querySelector('.agent-graph')).toBeNull()
+    expect(pixiState.apps).toHaveLength(0)
+    openGraph()
+    expect(await screen.findByText('CAGENT1', { selector: GRAPH_NODE })).toBeTruthy()
+    expect(pixiState.apps).toHaveLength(1)
   })
 
   it('never attempts a graph of nothing when there are no agents', () => {
@@ -61,6 +88,7 @@ describe('TechnicalMoneyDetails — agent network graph (My Money Task 13 Part B
     // "Raw agent scope fields" (this component's own earlier disclosure) must still list the real
     // agent -- the graph augments, it does not substitute.
     const rawFieldsRow = screen.getByText('CAGENT1', { selector: RAW_SCOPE_VALUE })
+    openGraph()
     const graphNode = await screen.findByText('CAGENT1', { selector: GRAPH_NODE })
     expect(rawFieldsRow).toBeTruthy()
     expect(graphNode).toBeTruthy()
@@ -69,17 +97,20 @@ describe('TechnicalMoneyDetails — agent network graph (My Money Task 13 Part B
     ).toBeTruthy()
   })
 
-  it('keeps raw evidence available while closed and opens the real graph as a separate disclosure', async () => {
+  it('keeps raw evidence available while closed, opens the real graph, and unmounts it on close', async () => {
     render(<TechnicalMoneyDetails model={{ state: 'stale' }} agents={[agent('CAGENT1')]} />)
     const summary = screen.getByText('Agent network graph (advanced)')
     const details = summary.closest('details')
     expect(details.open).toBe(false)
+    expect(document.querySelector('.agent-graph')).toBeNull()
     expect(screen.getByText('CAGENT1', { selector: RAW_SCOPE_VALUE })).toBeTruthy()
     fireEvent.click(summary)
     expect(details.open).toBe(true)
     expect(await screen.findByText('CAGENT1', { selector: GRAPH_NODE })).toBeTruthy()
+    expect(pixiState.apps.at(-1).destroyed).toBe(true)
     fireEvent.click(summary)
     expect(details.open).toBe(false)
+    await waitFor(() => expect(document.querySelector('.agent-graph')).toBeNull())
     expect(screen.getByText('CAGENT1', { selector: RAW_SCOPE_VALUE })).toBeTruthy()
   })
 

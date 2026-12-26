@@ -722,7 +722,7 @@ export default function SettingsPage({
                 sel={s.modelPreference === 'venice'}
                 onClick={() => set('modelPreference', 'venice')}
                 title="Venice AI"
-                desc="Prefer Venice (x402 wallet or your Venice key); skip DeepSeek"
+                desc="Prefer Venice with your Venice key; skip DeepSeek"
               />
               <Radio
                 sel={s.modelPreference === 'deepseek'}
@@ -732,11 +732,10 @@ export default function SettingsPage({
               />
               <div className="pc-settings-note" data-tone={activeProvider.tone}>
                 Active: {activeProvider.label}
-                {userAddress ? ', a funded x402 wallet overrides this.' : ''}
               </div>
               <Row
                 label="Venice API key"
-                desc="Routes strategy to api.venice.ai (Bearer auth). Alternative to the x402 wallet path; not required for it. Stored in this tab's sessionStorage, never sent to our servers."
+                desc="Routes strategy to api.venice.ai (Bearer auth). Stored in this tab's sessionStorage, never sent to our servers."
               >
                 <span />
               </Row>

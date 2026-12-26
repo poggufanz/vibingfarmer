@@ -112,24 +112,10 @@ function buildAgentNetworkGraphData(agents) {
   return { nodes, links }
 }
 
-// My Money Task 14 scoped exception (owner-authorized precedent: Strategy Task 14's
-// aria-describedby/focus wiring), surfaced while writing the a11y/motion suite: the brief's Step 3
-// requires the graph to go still once its disclosure closes, but nothing before this task ever
-// stopped PixiSwarmGraph's Pixi ticker on close -- the graph mounts once (TechnicalMoneyDetails.
-// test.jsx's own "renders a real node... " test proves it mounts immediately, NOT gated on the
-// <details> being open) and, absent this wiring, keeps redrawing every frame forever underneath a
-// visually closed disclosure. Fixed via the native `toggle` event (no new prop threaded through
-// the shared Primitives.jsx <details> wrapper -- every other TechnicalDetails caller across
-// Foundation/Strategy/this route is unaffected) driving PixiSwarmGraph's own new `paused` prop
-// (stops/starts the SAME ticker, never destroys the scene -- see PixiSwarmGraph.jsx's own note).
-// MM14 fix round 1 (M-1, reviewer finding): `paused` actually starts `true` -- `open` initializes
-// `false` (matching `TechnicalDetails`' own closed-by-default state) and `!open` is what this hook
-// returns, so the graph is paused from first paint. The mount effect also does NOT wait for a user
-// toggle: it runs immediately and calls `setOpen(details.open)` on mount, reconfirming the same
-// `true` value the initial state already had. The prior wording here claimed the opposite of both.
-// ponytail: this reads the closed-source's own DOM state via a plain `toggle` listener rather than
-// widening the shared <details> primitive's prop surface for one caller.
-function useGraphDisclosurePaused() {
+// Load the Pixi graph only while its disclosure is actually open -- mounting it hidden behind a
+// closed <details> still loads the lazy chunk and initializes WebGL. Native `toggle` keeps this
+// component's state synced without widening the shared Primitives.jsx <details> prop surface.
+function useGraphDisclosureOpen() {
   const wrapRef = useRef(null)
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -140,21 +126,13 @@ function useGraphDisclosurePaused() {
     details.addEventListener('toggle', onToggle)
     return () => details.removeEventListener('toggle', onToggle)
   }, [])
-  return [wrapRef, !open]
+  return [wrapRef, open]
 }
 
 export function TechnicalMoneyDetails({ model, factView = null, agents = [] }) {
-  const [graphWrapRef, graphPaused] = useGraphDisclosurePaused()
-  // My Money Task 14: memoized on `agents` itself, not recomputed on every render. Toggling the
-  // disclosure re-renders this component (useGraphDisclosurePaused's own `open` state) -- an
-  // unmemoized call here would hand PixiSwarmGraph a new `graphData` OBJECT on every toggle, and
-  // its own `data = useMemo(..., [strategy, graphData])` would then see a changed reference and
-  // tear down + recreate the WHOLE Pixi Application on every open/close (found empirically: with
-  // this unmemoized, the pause wiring below appeared to work only because each toggle already
-  // rebuilt a fresh, correctly-initialized app from scratch -- reverting the actual stop()/start()
-  // effect entirely still passed the graph-pause e2e test, which is what exposed this). Real
-  // pause-in-place (positions/particles surviving a close/reopen) requires the app to survive the
-  // toggle, which requires this reference to stay stable across it.
+  const [graphWrapRef, graphOpen] = useGraphDisclosureOpen()
+  // Memoized on `agents` so opening again reuses the same graph data reference, rather than
+  // rebuilding an identical object on each toggle render.
   const graphData = useMemo(() => buildAgentNetworkGraphData(agents), [agents])
   const freshness = factView?.freshness ?? toFreshnessView(toFactView({ state: 'unavailable' }))
   const technicalState = factView ? freshness.label : model?.state
@@ -287,11 +265,11 @@ export function TechnicalMoneyDetails({ model, factView = null, agents = [] }) {
             </p>
             {agents.length === 0 ? (
               <p className="pc-money-empty">No agents yet to graph.</p>
-            ) : (
+            ) : graphOpen ? (
               <Suspense fallback={<p>Loading graph…</p>}>
-                <PixiSwarmGraph graphData={graphData} paused={graphPaused} />
+                <PixiSwarmGraph graphData={graphData} />
               </Suspense>
-            )}
+            ) : null}
           </TechnicalDetails>
         </div>
       </div>
