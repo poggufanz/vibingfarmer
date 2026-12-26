@@ -21,6 +21,7 @@ import handler from './agent-index.js'
 import { receiptProofMessage, receiptRequestDigest } from './agent-index/executionReceipts.js'
 import { AGENT_CREATORS } from '../src/stellar/agentCreatorManifest.js'
 import { AgentIndexConflictError, sourceIdFor } from './agent-index/models.js'
+import { createDurableRateLimiter } from './durableRateLimit.js'
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
 const RATE_LIMIT_MIGRATION = readFileSync(
@@ -1653,11 +1654,12 @@ describe('/api/agent-index public read durability', () => {
     '&execution=execution-route-1&allocation=allocation-route-1'
 
   it('rate limits public receipt reads in the durable public-read bucket before store access', async () => {
+    const rateLimitImpl = createDurableRateLimiter({ now: () => 1_000_000 })
     let out
     for (let attempt = 0; attempt < 241; attempt += 1) {
       const req = mockReq({ url: '/api/agent-index?' + receiptQuery(), ip: '203.0.113.250' })
       delete req.headers.authorization
-      out = await call(req)
+      out = await call(req, { rateLimitImpl })
     }
     expect(out.res.statusCode).toBe(429)
     expect(Number(out.res.headers['Retry-After'])).toBeGreaterThan(0)
