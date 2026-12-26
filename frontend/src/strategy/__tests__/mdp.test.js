@@ -160,6 +160,20 @@ describe('enforceActionSpace', () => {
     expect(allocations[0].address).toBe('0xAAA') // lowest-risk in universe
     expect(violations.some((v) => v.includes('safest eligible vault was selected'))).toBe(true)
   })
+  it('ignores the proposed risk label and enforces the universe tier', () => {
+    const state = stateWith('low', null) // ceiling = low
+    const proposed = [{ address: '0xCCC', allocation: 1, risk_tier: 'low' }] // catalog CCC is high
+    const { allocations, violations } = enforceActionSpace(proposed, state)
+    expect(allocations.some((a) => a.address.toLowerCase() === '0xccc')).toBe(false)
+    expect(allocations[0]?.address).toBe('0xAAA')
+    expect(violations.some((v) => v.includes('pendle-v2') && v.includes('high'))).toBe(true)
+  })
+  it('stamps kept allocations with the universe risk tier for UI callers', () => {
+    const state = stateWith('high', null)
+    const proposed = [{ address: '0xAAA', allocation: 1, risk_tier: 'high' }] // catalog AAA is low
+    const { allocations } = enforceActionSpace(proposed, state)
+    expect(allocations[0].risk_tier).toBe('low')
+  })
   it('exposes a static ACTION_SPACE description for the UI', () => {
     expect(ACTION_SPACE.allocate.constraint).toMatch(/sum to 1\.0/)
   })
@@ -213,6 +227,41 @@ describe('scoreReward (projected reward)', () => {
     expect(scoreReward(alloc, turbulent).riskPenalty).toBeGreaterThan(
       scoreReward(alloc, calm).riskPenalty
     )
+  })
+  it('weights risk from the universe tier, never the proposed risk_tier', () => {
+    const state = buildStrategyState({
+      amountUsdc: 10000,
+      riskLevel: 'high',
+      numVaults: 2,
+      vaultData: UNIVERSE,
+      marketContext: null,
+    })
+    const asLow = scoreReward(
+      [
+        {
+          address: '0xCCC',
+          allocation: 1,
+          expected_apy: 9.4,
+          risk_tier: 'low',
+          drawdown: -6.5,
+        },
+      ],
+      state
+    )
+    const asHigh = scoreReward(
+      [
+        {
+          address: '0xCCC',
+          allocation: 1,
+          expected_apy: 9.4,
+          risk_tier: 'high',
+          drawdown: -6.5,
+        },
+      ],
+      state
+    )
+    expect(asLow.riskAdjustedScore).toBe(asHigh.riskAdjustedScore)
+    expect(asLow.riskAdjustedScore).toBeCloseTo(9.4 / 3, 2) // catalog CCC is high
   })
   it('risk-adjusted score rewards safer allocations per unit of risk', () => {
     const lowOnly = scoreReward(

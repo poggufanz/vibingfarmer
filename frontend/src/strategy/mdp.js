@@ -164,10 +164,10 @@ export function enforceActionSpace(proposed, state) {
       violations.push(`Unknown vault: ${p.address}.`)
       return false
     }
-    const tier = RISK_RANK[normalizeRisk(p.risk_tier || obs.riskTier)]
+    const tier = RISK_RANK[obs.riskTier]
     if (tier > ceiling) {
       violations.push(
-        `${obs.protocol} (${normalizeRisk(p.risk_tier || obs.riskTier)}) exceeds the ${RANK_TO_TIER[ceiling]} risk limit in a ${state.market.turbulence} market.`
+        `${obs.protocol} (${obs.riskTier}) exceeds the ${RANK_TO_TIER[ceiling]} risk limit in a ${state.market.turbulence} market.`
       )
       return false
     }
@@ -186,10 +186,14 @@ export function enforceActionSpace(proposed, state) {
   }
 
   const sum = pool.reduce((s, p) => s + (Number(p.allocation) || 0), 0) || 1
-  const allocations = pool.map((p) => ({
-    ...p,
-    allocation: +((Number(p.allocation) || 0) / sum).toFixed(4),
-  }))
+  const allocations = pool.map((p) => {
+    const obs = byAddr.get(String(p.address).toLowerCase())
+    return {
+      ...p,
+      risk_tier: obs?.riskTier || p.risk_tier,
+      allocation: +((Number(p.allocation) || 0) / sum).toFixed(4),
+    }
+  })
   return { allocations, violations }
 }
 
@@ -227,7 +231,8 @@ export function scoreReward(allocations, state) {
     const draw = Math.abs(Number(a.drawdown != null ? a.drawdown : obs.drawdown) || 0)
     blended += w * apy
     drawWeighted += w * draw
-    riskWeighted += w * (RISK_RANK[normalizeRisk(a.risk_tier || obs.riskTier)] + 1)
+    const riskTier = obs.riskTier ?? normalizeRisk(a.risk_tier)
+    riskWeighted += w * (RISK_RANK[normalizeRisk(riskTier)] + 1)
   })
   const turbMult = TURBULENCE_MULTIPLIER[state.market.turbulence] || 1
   const riskPenalty = +(drawWeighted * turbMult).toFixed(2)

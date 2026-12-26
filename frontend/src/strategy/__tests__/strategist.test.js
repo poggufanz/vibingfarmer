@@ -22,8 +22,8 @@ import { buildMergedCatalog } from '../mergedCatalog.js'
 import { RISK_PROFILES } from '../planModel.js'
 
 const VAULTS = [
-  { address: '0xAAAa000000000000000000000000000000000001', name: 'A' },
-  { address: '0xBBBb000000000000000000000000000000000002', name: 'B' },
+  { address: '0xAAAa000000000000000000000000000000000001', name: 'A', risk: 'low' },
+  { address: '0xBBBb000000000000000000000000000000000002', name: 'B', risk: 'low' },
 ]
 
 const validVault = (over = {}) => ({
@@ -95,6 +95,19 @@ describe('validateStrategyResponse', () => {
     expect(out.selected_vaults[0].expected_apy).toBeNull()
     expect(out.selected_vaults[0].venueKind).toBe('base-custody-proxy')
     expect(out.selected_vaults[0].proxyTarget).toBe(proxyEntry.proxyTarget)
+  })
+
+  it('stamps the catalog risk tier instead of trusting the model label', () => {
+    const catalog = [{ address: VAULTS[0].address, name: 'A', risk: 'high' }]
+    const res = { selected_vaults: [validVault({ risk_tier: 'low' })] }
+    const out = validateStrategyResponse(res, catalog)
+    expect(out.selected_vaults[0].risk_tier).toBe('high')
+  })
+
+  it('lowers a model risk label to the catalog tier when the catalog is safer', () => {
+    const res = { selected_vaults: [validVault({ risk_tier: 'high' })] }
+    const out = validateStrategyResponse(res, VAULTS)
+    expect(out.selected_vaults[0].risk_tier).toBe('low')
   })
 
   it('stamps venueKind from the allowlisted catalog for a live Stellar venue', () => {

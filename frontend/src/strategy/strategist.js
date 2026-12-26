@@ -20,7 +20,7 @@ import { runStrategyFetchDag } from './fetchDag.js'
 import { saveStrategy, saveReasoning } from '../history/history.js'
 import { loadSettings } from '../store/settingsStore.js'
 import { hashStrategy } from './attestation.js'
-import { buildStrategyState, enforceActionSpace, scoreReward, riskCeiling } from './mdp.js'
+import { buildStrategyState, enforceActionSpace, scoreReward, riskCeiling, normalizeRisk } from './mdp.js'
 import { expandAgentSlots } from './planModel.js'
 import { venueYield } from './venueTruth.js'
 
@@ -734,6 +734,8 @@ export function validateStrategyResponse(response, vaultData = VAULT_CATALOG) {
     v.chain = entry?.chain || 'stellar'
     v.venueKind = entry?.venueKind || 'stellar-live'
     v.proxyTarget = entry?.venueKind === 'base-custody-proxy' ? entry.proxyTarget : undefined
+    // Risk class always comes from the catalog, never the model's label.
+    v.risk_tier = normalizeRisk(entry?.risk ?? entry?.risk_tier)
   })
 
   return response
