@@ -173,6 +173,31 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
 
+  # Base contracts: Solidity unit/fuzz/invariant tests (fork tests excluded — they require live
+  # Base mainnet/sepolia RPC) plus the Node deployment-script tests. Foundry action commit and
+  # binary version stay pinned; checkout initializes forge-std/openzeppelin submodules.
+  base-contracts:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: base-contracts
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf
+        with:
+          version: v1.11.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: base-contracts/package-lock.json
+      - run: forge build
+      - run: forge test --no-match-path '*.fork.t.sol'
+      - run: npm ci
+      - run: node --test test/deploymentScripts.test.mjs
+
   playwright:
     runs-on: ubuntu-latest
     strategy:
@@ -269,6 +294,7 @@ jobs:
       - relayer
       - keeper
       - soroban
+      - base-contracts
       - playwright
       - claim-evidence
     if: always()

@@ -820,6 +820,46 @@ test('workflow: soroban caches the stellar-cli install and actually asserts the 
   )
 })
 
+test('workflow: base-contracts job is gated, pinned, checks out submodules, and runs unit Forge + Node tests without fork tests', () => {
+  const workflow = loadWorkflow()
+  const job = workflow.jobs['base-contracts']
+  assert.ok(job, 'jobs.base-contracts must exist')
+  assert.ok(REQUIRED_JOBS.includes('base-contracts'), 'release gate must require base-contracts')
+  assert.ok(workflow.jobs['release-gate'].needs.includes('base-contracts'))
+
+  const checkout = job.steps.find((step) => step.uses === 'actions/checkout@v4')
+  assert.ok(checkout, 'base-contracts must check out the repository')
+  assert.equal(checkout.with?.submodules, 'recursive', 'submodules (forge-std/OZ) must be checked out')
+
+  const foundry = job.steps.find(
+    (step) => typeof step.uses === 'string' && step.uses.startsWith('foundry-rs/foundry-toolchain@')
+  )
+  assert.ok(foundry, 'base-contracts must install Foundry')
+  assert.match(
+    foundry.uses,
+    /^foundry-rs\/foundry-toolchain@[0-9a-f]{40}$/,
+    'Foundry action must be pinned to a full commit SHA'
+  )
+  assert.match(String(foundry.with?.version), /^v\d+\.\d+\.\d+$/, 'Foundry binary version must be pinned')
+
+  const runCommands = job.steps
+    .filter((step) => typeof step.run === 'string')
+    .flatMap((step) => step.run.split('\n').map((line) => line.trim()))
+    .filter(Boolean)
+  assert.ok(runCommands.includes('forge build'), 'base-contracts must run forge build')
+  const forgeTest = runCommands.find((line) => line.startsWith('forge test'))
+  assert.ok(forgeTest, 'base-contracts must run forge test')
+  assert.match(forgeTest, /--no-match-path\s+'?\*\.fork\.t\.sol'?/, 'forge test must exclude fork tests')
+  assert.ok(runCommands.includes('npm ci'), 'base-contracts must install Node test dependencies')
+  const nodeTestIdx = runCommands.findIndex((line) => line.startsWith('node --test'))
+  assert.ok(nodeTestIdx !== -1, 'base-contracts must run its Node script tests')
+  assert.match(runCommands[nodeTestIdx], /deploymentScripts\.test\.mjs/)
+  assert.ok(
+    runCommands.indexOf('npm ci') < nodeTestIdx,
+    'Node test dependencies must be installed before Node tests'
+  )
+})
+
 test('workflow: release-gate verifies its own tooling (node --test) before or independently of gate evaluation', () => {
   const workflow = loadWorkflow()
   const releaseGate = workflow.jobs['release-gate']
