@@ -728,9 +728,9 @@ test('workflow: CI Playwright keeps browser assertions while opting out of pixel
   )
 
   assert.ok(visualStep, 'playwright job must run the visual Playwright suite')
-  assert.equal(
+  assert.match(
     visualStep.run.trim(),
-    'npm run test:visual -- --ignore-snapshots',
+    /^npm run test:visual -- --ignore-snapshots(?: --shard=\$\{\{ matrix\.shard \}\})?$/,
     'CI must use Playwright’s official snapshot-ignore flag, preserving all non-pixel assertions',
   )
 })
