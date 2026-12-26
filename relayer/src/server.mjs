@@ -215,7 +215,16 @@ export async function startVerifiedRelayer({
 }) {
   await verifyReadiness();
   await resumeMandateActivations();
-  await reconcileCctpRelays();
+  // Startup recovery continues in the background: a slow Iris attestation row must not delay
+  // listener startup or GET /config. The watcher's single-flight sweep still guarantees only one
+  // pass runs at a time, and the server's close path aborts it cleanly.
+  let cctpRecovery;
+  try {
+    cctpRecovery = Promise.resolve(reconcileCctpRelays());
+  } catch (error) {
+    cctpRecovery = Promise.reject(error);
+  }
+  const background = [cctpRecovery.catch(() => {})];
   await resumeUnwindJobs();
   await resumeBaseRecovery();
   await resumeFarmJobs();
@@ -234,6 +243,7 @@ export async function startVerifiedRelayer({
       worker: workers[workers.length - 1] ?? null,
       workers,
       stopWorkers,
+      background,
       server,
     };
   } catch (error) {
@@ -1710,9 +1720,14 @@ export function createRelayerServer(
   );
 
   async function listen(port) {
+    const sweepController = new AbortController();
     const reconcileCctpRelays = ({ limit = recoveryLimit } = {}) =>
       sqlite && baseCrossChainAvailable
-        ? watcher.sweepStuck({ limit })
+        ? watcher.sweepStuck({
+            limit,
+            concurrency: recoveryConcurrency,
+            signal: sweepController.signal,
+          })
         : Promise.resolve({
             redriven: [],
             held: [],
@@ -1720,7 +1735,9 @@ export function createRelayerServer(
             uncertain: [],
           });
     const resumeUnwindJobs = ({ limit = recoveryLimit } = {}) => router.resumeUnwindJobs({ limit });
-    const started = await startVerifiedRelayer({
+    let started;
+    try {
+      started = await startVerifiedRelayer({
       verifyReadiness: production
         ? () =>
             verifyRelayerReadiness({
@@ -1814,8 +1831,13 @@ export function createRelayerServer(
           }
         });
       },
-    });
+      });
+    } catch (error) {
+      sweepController.abort();
+      throw error;
+    }
     started.server.on('close', () => {
+      sweepController.abort();
       started.stopWorkers();
       void router.stopMandateActivationQueue?.({ cancelPending: true });
     });

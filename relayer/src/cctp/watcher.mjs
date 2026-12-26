@@ -30,6 +30,7 @@ import {
 import { normalizeMintTxHash } from '../store.mjs';
 
 const DEFAULT_LEASE_MS = 60_000;
+const DEFAULT_SWEEP_CONCURRENCY = 4;
 // Mirrors iris.mjs's poll defaults; the claim lease must outlive the worst-case attestation
 // poll (~25 min at standard finality) or every post-poll durable transition CAS-fails.
 const DEFAULT_POLL_MAX_ATTEMPTS = 300;
@@ -61,11 +62,13 @@ const MESSAGE_MISMATCH_CODES = new Set([
  * @param {Function} [config.confirmMintBaseFn]
  * @param {Function} [config.submitMintAndForwardStellarFn]
  * @param {Function} [config.confirmMintAndForwardStellarFn]
+ * @param {number} [config.sweepConcurrency] - max rows driven concurrently by sweepStuck (default 4)
  */
 export function createWatcher(config) {
   const {
     store, irisUrl, domains, base, stellar,
     leaseMs = DEFAULT_LEASE_MS,
+    sweepConcurrency = DEFAULT_SWEEP_CONCURRENCY,
     pollMaxAttempts = DEFAULT_POLL_MAX_ATTEMPTS,
     pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
     nowFn = Date.now,
@@ -83,11 +86,21 @@ export function createWatcher(config) {
     leaseMs,
     pollMaxAttempts * pollIntervalMs + LEASE_MARGIN_MS,
   );
+  if (!Number.isSafeInteger(sweepConcurrency) || sweepConcurrency < 1 || sweepConcurrency > 32) {
+    throw new Error('relay sweep concurrency must be between 1 and 32');
+  }
 
   // In-flight dedupe: concurrent identical relayMint calls cause exactly one external
   // submission; a joiner gets an explicit non-minted shape the farm flow can never mistake
   // for confirmed mint evidence.
   const inFlight = new Set();
+  // One watcher-level sweep at a time so overlapping startup/worker ticks never scan or drive
+  // the same page concurrently; the durable claim lease still guards across separate processes.
+  let activeSweep = null;
+  // Destination transactions for one signer/chain are serialized through submit+confirm so
+  // nonce/sequence assignment keeps the existing deterministic ordering even while polls run
+  // concurrently.
+  const transactionLanes = { forward: Promise.resolve(), reverse: Promise.resolve() };
 
   const isForward = (record) => record.sourceDomain === domains.stellar;
 
@@ -120,19 +133,52 @@ export function createWatcher(config) {
     }
   }
 
+  function awaitWithAbort(promise, signal) {
+    if (!signal) return promise.then((value) => ({ value }));
+    if (signal.aborted) return Promise.resolve({ aborted: true });
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        signal.removeEventListener?.('abort', onAbort);
+        resolve({ aborted: true });
+      };
+      signal.addEventListener?.('abort', onAbort, { once: true });
+      promise.then(
+        (value) => {
+          signal.removeEventListener?.('abort', onAbort);
+          resolve({ value });
+        },
+        (error) => {
+          signal.removeEventListener?.('abort', onAbort);
+          reject(error);
+        },
+      );
+    });
+  }
+
   // Poll Iris with the immutable expectation, re-run the real raw assertion, and checkpoint
   // the evidence. Returns { record } once attested, or { result } for a classified stop.
-  async function pollPhase(record, claimed) {
+  async function pollPhase(record, claimed, signal) {
     const { execId } = record;
     const { leaseToken } = claimed;
+    if (signal?.aborted) {
+      releaseQuietly(execId, leaseToken);
+      return { result: { status: 'in-progress' } };
+    }
     let evidence;
     let parsed;
     try {
-      evidence = await pollAttestationFn({
+      const polling = Promise.resolve(pollAttestationFn({
         irisUrl, sourceDomain: record.sourceDomain, txHash: record.burnTxHash,
         expectation: record.expectation,
         maxAttempts: pollMaxAttempts, intervalMs: pollIntervalMs,
-      });
+      }));
+      const outcome = await awaitWithAbort(polling, signal);
+      if (outcome.aborted) {
+        polling.catch(() => {});
+        releaseQuietly(execId, leaseToken);
+        return { result: { status: 'attestation_pending' } };
+      }
+      evidence = outcome.value;
       // The poll may be an injected fake — the durable checkpoint only ever carries evidence
       // that passes the REAL Task 7 assertion against the immutable expectation.
       parsed = assertCctpV2BurnMatches(evidence?.message, record.expectation);
@@ -247,9 +293,37 @@ export function createWatcher(config) {
     return { status: 'minted', mintTxHash: hash };
   }
 
+  function withTransactionLane(record, fn) {
+    const lane = isForward(record) ? 'forward' : 'reverse';
+    const run = transactionLanes[lane].then(() => fn());
+    transactionLanes[lane] = run.then(() => {}, () => {});
+    return run;
+  }
+
+  async function transactionPhase(record, working, leaseToken, signal) {
+    return withTransactionLane(record, async () => {
+      let current = working;
+      if (current.state === 'attested') {
+        if (signal?.aborted) {
+          releaseQuietly(record.execId, leaseToken);
+          return { status: 'in-progress' };
+        }
+        const submitted = await submitPhase(record, current, leaseToken);
+        if (submitted.result) return submitted.result;
+        current = submitted.record;
+      }
+      if (signal?.aborted) {
+        releaseQuietly(record.execId, leaseToken);
+        return { status: 'in-progress' };
+      }
+      // mint_submitted: confirm the persisted hash only — no poll, no submit.
+      return await confirmPhase(record, current, leaseToken);
+    });
+  }
+
   // Drives one durable record through the state machine. Assumes the record exists and is
   // non-terminal.
-  async function drive(execId) {
+  async function drive(execId, { signal } = {}) {
     const record = store.get(execId);
     if (!record) throw new Error(`relayMint: no durable record for ${execId}`);
     const terminal = terminalResult(record);
@@ -265,17 +339,11 @@ export function createWatcher(config) {
       let working = claimed;
       if (claimed.state === 'attestation_pending' || claimed.state === 'attested') {
         // Resumed attested work re-polls and revalidates before any submit fence.
-        const polled = await pollPhase(record, claimed);
+        const polled = await pollPhase(record, claimed, signal);
         if (polled.result) return polled.result;
         working = polled.record;
       }
-      if (working.state === 'attested') {
-        const submitted = await submitPhase(record, working, leaseToken);
-        if (submitted.result) return submitted.result;
-        working = submitted.record;
-      }
-      // mint_submitted: confirm the persisted hash only — no poll, no submit.
-      return await confirmPhase(record, working, leaseToken);
+      return await transactionPhase(record, working, leaseToken, signal);
     } catch (err) {
       releaseQuietly(execId, leaseToken);
       throw err;
@@ -334,7 +402,12 @@ export function createWatcher(config) {
    * One row's failure never aborts classification of later rows. Outward shape is execId
    * lists only (invariant 8).
    */
-  async function sweepStuck({ now = nowFn(), limit = 100 } = {}) {
+  async function runSweep({
+    now = nowFn(), limit = 100, concurrency = sweepConcurrency, signal,
+  } = {}) {
+    if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 32) {
+      throw new Error('relay sweep concurrency must be between 1 and 32');
+    }
     store.reconcileExpired({ now, limit });
     // Reporting is a separate bounded page. Historical terminal/live-lease rows therefore
     // remain observable without consuming any slot from the actionable recovery budget.
@@ -349,21 +422,44 @@ export function createWatcher(config) {
       else if (row.state === 'uncertain') sweep.uncertain.push(row.execId);
       else if (row.leaseToken !== null || inFlight.has(row.execId)) sweep.held.push(row.execId);
     }
-    for (const row of rows) {
-      if (inFlight.has(row.execId)) continue;
-      try {
-        await drive(row.execId);
-        const after = store.get(row.execId);
-        if (after?.state === 'blocked') sweep.blocked.push(row.execId);
-        else if (after?.state === 'uncertain') sweep.uncertain.push(row.execId);
-        else sweep.redriven.push(row.execId);
-      } catch {
-        // A transient drive failure (store I/O, boundary error) leaves the row recoverable;
-        // it was attempted, and later rows still classify.
-        sweep.redriven.push(row.execId);
+    const outcomes = new Array(rows.length);
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(concurrency, rows.length) }, async () => {
+      while (cursor < rows.length) {
+        const index = cursor;
+        cursor += 1;
+        const row = rows[index];
+        if (signal?.aborted || inFlight.has(row.execId)) continue;
+        try {
+          await drive(row.execId, { signal });
+          const after = store.get(row.execId);
+          if (after?.state === 'blocked') outcomes[index] = 'blocked';
+          else if (after?.state === 'uncertain') outcomes[index] = 'uncertain';
+          else outcomes[index] = 'redriven';
+        } catch {
+          // A transient drive failure (store I/O, boundary error) leaves the row recoverable;
+          // it was attempted, and later rows still classify.
+          outcomes[index] = 'redriven';
+        }
       }
+    });
+    await Promise.all(workers);
+    for (let index = 0; index < rows.length; index += 1) {
+      const bucket = outcomes[index];
+      if (bucket) sweep[bucket].push(rows[index].execId);
     }
     return sweep;
+  }
+
+  async function sweepStuck(options = {}) {
+    if (activeSweep) return activeSweep;
+    const current = runSweep(options);
+    activeSweep = current;
+    try {
+      return await current;
+    } finally {
+      if (activeSweep === current) activeSweep = null;
+    }
   }
 
   function getRecoveryEvidence(execId) {

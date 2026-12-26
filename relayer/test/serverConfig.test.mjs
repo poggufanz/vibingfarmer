@@ -163,6 +163,7 @@ function productionListenHarness({
   includeEvidenceOutbox = false,
   startBaseEvidenceWorkerFn = null,
   startBaseRecoveryWorkerFn = null,
+  sweepStuck = null,
 }) {
   const config = serverConfig({
     mode: 'production',
@@ -296,6 +297,7 @@ function productionListenHarness({
       async sweepStuck(options) {
         state.order.push('cctp');
         state.sweepCalls.push(options);
+        if (sweepStuck) return sweepStuck(options);
         return { redriven: [], held: [], blocked: [], uncertain: [] };
       },
     }),
@@ -1435,10 +1437,118 @@ describe('runtimeServerConfig', () => {
 
     await state.workerOptions.reconcileCctpRelays({ limit: 7 });
     await state.workerOptions.resumeUnwindJobs({ limit: 7 });
-    expect(state.sweepCalls.at(-1)).toEqual({ limit: 7 });
+    expect(state.sweepCalls.at(-1)).toMatchObject({
+      limit: 7,
+      concurrency: 4,
+      signal: expect.any(AbortSignal),
+    });
     expect(state.unwindResumeCalls.at(-1)).toEqual({ limit: 7 });
     httpServer.close();
     expect(state.workerStops).toBe(1);
+  });
+
+  it('opens the listener while a stuck CCTP sweep is pending and aborts it on close', async () => {
+    let resolveSweep;
+    const sweepGate = new Promise((resolve) => { resolveSweep = resolve; });
+    const { relayer, state, httpServer } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      sweepStuck: () => sweepGate,
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    let timer;
+    try {
+      const started = await Promise.race([
+        relayer.listen(8788),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('listen waited for the stuck CCTP sweep')), 150);
+        }),
+      ]);
+      expect(started).toBe(httpServer);
+    } finally {
+      clearTimeout(timer);
+    }
+    expect(state.listenerCalls).toBe(1);
+    expect(state.sweepCalls).toHaveLength(1);
+    expect(state.sweepCalls[0]).toMatchObject({
+      limit: 100,
+      concurrency: 4,
+      signal: expect.any(AbortSignal),
+    });
+    expect(state.sweepCalls[0].signal.aborted).toBe(false);
+
+    httpServer.close();
+    expect(state.sweepCalls[0].signal.aborted).toBe(true);
+    resolveSweep({ redriven: [], held: [], blocked: [], uncertain: [] });
+    await Promise.resolve();
+  });
+
+  it('serves /config from the real composed handler', async () => {
+    const config = serverConfig({ dbPath: null, mode: 'test' });
+    config.publicRuntime = { ...config.publicRuntime, sweepStartupMarker: 'config-ready' };
+    let handler = null;
+    const closeCallbacks = [];
+    const fakeServer = {
+      listen() {},
+      on(event, callback) {
+        if (event === 'close') closeCallbacks.push(callback);
+        return this;
+      },
+      close() {
+        for (const callback of closeCallbacks) callback();
+      },
+    };
+    const relayer = serverModule.createRelayerServer(config, {
+      createWatcherFn: () => ({
+        relayMint() {},
+        async resumeExisting() {
+          return { status: 'in-progress' };
+        },
+        async sweepStuck() {
+          return { redriven: [], held: [], blocked: [], uncertain: [] };
+        },
+      }),
+      createHttpServer: (createdHandler) => {
+        handler = createdHandler;
+        return fakeServer;
+      },
+    });
+    await relayer.listen(0);
+    const res = {
+      statusCode: 0,
+      headers: {},
+      body: '',
+      setHeader(name, value) {
+        this.headers[name] = value;
+      },
+      end(body) {
+        this.body = body || '';
+      },
+    };
+    await handler(
+      { method: 'GET', url: '/config', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      res,
+    );
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body)).toEqual(config.publicRuntime);
+    fakeServer.close();
   });
 
   it('rejects the offline plaintext-key migration flag before constructing an HTTP server', () => {
