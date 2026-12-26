@@ -316,7 +316,10 @@ export function recordDepositLedger(address, entry) {
  * stale or guessed principal.
  * @returns {Array} the updated ledger
  */
-export function applyPartialWithdrawal(address, { agent, sharesBefore, sharesRedeemed } = {}) {
+export function applyPartialWithdrawal(
+  address,
+  { agent, sharesBefore, sharesRedeemed, withdrawalId } = {}
+) {
   if (!address) return []
   const ledger = loadDepositLedger(address)
   if (!isNonEmptyString(agent)) return ledger
@@ -341,6 +344,20 @@ export function applyPartialWithdrawal(address, { agent, sharesBefore, sharesRed
     return next
   }
 
+  const applied = loadAppliedWithdrawals(address)
+  const signature = agentEntriesSignature(ledger, agentLower)
+  const id = isNonEmptyString(withdrawalId) ? withdrawalId : null
+  const duplicate = applied.some((record) => {
+    if (id && record.id === id) return true
+    return (
+      record.agent === agentLower &&
+      record.before === before.toString() &&
+      record.redeemed === redeemed.toString() &&
+      record.after === signature
+    )
+  })
+  if (duplicate) return ledger
+
   const remaining = before - redeemed
   const next =
     remaining === 0n
@@ -353,7 +370,87 @@ export function applyPartialWithdrawal(address, { agent, sharesBefore, sharesRed
           return { ...e, assetsIn: scaled.toString() }
         })
   saveDepositLedger(address, next)
+  saveAppliedWithdrawals(address, [
+    ...applied,
+    {
+      id,
+      agent: agentLower,
+      before: before.toString(),
+      redeemed: redeemed.toString(),
+      after: agentEntriesSignature(next, agentLower),
+    },
+  ])
   return next
+}
+
+const appliedWithdrawalsKeyFor = (addr) => `yv_deposit_withdrawals_${String(addr).toLowerCase()}`
+
+function loadAppliedWithdrawals(address) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(appliedWithdrawalsKeyFor(address)) || '[]')
+    return Array.isArray(parsed) ? parsed.filter((r) => r && typeof r === 'object') : []
+  } catch {
+    return []
+  }
+}
+
+function saveAppliedWithdrawals(address, records) {
+  try {
+    localStorage.setItem(appliedWithdrawalsKeyFor(address), JSON.stringify(records.slice(-50)))
+  } catch {
+    // localStorage unavailable/full — non-fatal, the returned ledger still serves this call.
+  }
+}
+
+function agentEntriesSignature(ledger, agentLower) {
+  return JSON.stringify(
+    ledger
+      .filter((e) => e.agent.toLowerCase() === agentLower)
+      .map((e) => [
+        e.agent.toLowerCase(),
+        e.assetsIn,
+        e.shares ?? null,
+        e.ppsAtDeposit ?? null,
+        e.txHash ?? null,
+        e.principalUnavailable === true,
+      ])
+  )
+}
+
+/**
+ * Apply one partialWithdraw outcome (success or error) to this owner's deposit ledger.
+ * ACTIVE_ACCOUNT_CHANGED never writes. A post-redeem failure carrying share evidence reduces
+ * principal once; an unknown redeem outcome with no evidence marks the agent `principalUnavailable`;
+ * a definite failure or not-submitted error leaves the ledger untouched.
+ * @returns {Array} the updated ledger
+ */
+export function applyPartialWithdrawalOutcome(address, { agent, result, error } = {}) {
+  if (!address) return []
+  if (!isNonEmptyString(agent)) return loadDepositLedger(address)
+  if (error) {
+    if (error.code === 'ACTIVE_ACCOUNT_CHANGED') return loadDepositLedger(address)
+    const hasEvidence = error.sharesBefore != null || error.redeemedShares != null
+    if (hasEvidence) {
+      return applyPartialWithdrawal(address, {
+        agent,
+        sharesBefore: error.sharesBefore,
+        sharesRedeemed: error.redeemedShares,
+        withdrawalId: error.redeemHash,
+      })
+    }
+    const unknown = error.code === 'VF_SUBMISSION_UNKNOWN' || error.submission === 'unknown'
+    if (unknown) return applyPartialWithdrawal(address, { agent })
+    return loadDepositLedger(address)
+  }
+  if (result) {
+    return applyPartialWithdrawal(address, {
+      agent,
+      sharesBefore: result.sharesBefore,
+      sharesRedeemed: result.redeemedShares,
+      withdrawalId: result.redeemHash,
+    })
+  }
+  return loadDepositLedger(address)
 }
 
 /**

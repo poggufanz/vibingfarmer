@@ -291,6 +291,89 @@ describe('partialWithdraw', () => {
     expect(failure.sharesBefore).toBe(100_000_000n)
     expect(failure.redeemedShares).toBe(20_000_000n)
   })
+  test('redeem confirmed but balance read throws → error carries withdrawal evidence', async () => {
+    const deps = baseDeps()
+    deps.readTokenBalance = async () => {
+      throw new Error('balance rpc failed')
+    }
+    const failure = await partialWithdraw({
+      owner: 'G',
+      agentAddress: 'C',
+      amountUnits: 20_000_000n,
+      ...ownerBoundary('G'),
+      deps,
+    }).catch((error) => error)
+    expect(failure.sharesBefore).toBe(100_000_000n)
+    expect(failure.redeemedShares).toBe(20_000_000n)
+    expect(failure.redeemHash).toBe('H:XDR:redeem')
+  })
+
+  test.each([
+    ['zero', 0n],
+    ['null', null],
+  ])(
+    'redeem confirmed but %s balance → error carries withdrawal evidence',
+    async (_label, balance) => {
+      const deps = baseDeps()
+      deps.readTokenBalance = async () => balance
+      const failure = await partialWithdraw({
+        owner: 'G',
+        agentAddress: 'C',
+        amountUnits: 20_000_000n,
+        ...ownerBoundary('G'),
+        deps,
+      }).catch((error) => error)
+      expect(failure.sharesBefore).toBe(100_000_000n)
+      expect(failure.redeemedShares).toBe(20_000_000n)
+      expect(failure.redeemHash).toBe('H:XDR:redeem')
+    }
+  )
+
+  test('redeem confirmed but transfer ends VF_SUBMISSION_UNKNOWN → keeps code and carries evidence', async () => {
+    const deps = baseDeps()
+    const unknown = Object.assign(new Error('lost contact after transfer submit'), {
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+    })
+    deps.submitViaRelay = async ({ xdr }) => {
+      deps.submitted.push(xdr)
+      if (xdr === 'XDR:transfer') throw unknown
+      return { hash: 'H:XDR:redeem', status: 'SUCCESS' }
+    }
+    const failure = await partialWithdraw({
+      owner: 'G',
+      agentAddress: 'C',
+      amountUnits: 20_000_000n,
+      ...ownerBoundary('G'),
+      deps,
+    }).catch((error) => error)
+    expect(failure).toBe(unknown)
+    expect(failure.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(failure.submission).toBe('unknown')
+    expect(failure.sharesBefore).toBe(100_000_000n)
+    expect(failure.redeemedShares).toBe(20_000_000n)
+    expect(failure.redeemHash).toBe('H:XDR:redeem')
+  })
+
+  test('a redeem duplicate still PENDING after polling is unknown, not a confirmed failure', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: `H:${xdr}`, status: 'duplicate' })
+    )
+    deps.waitForTx = vi.fn(async () => ({ status: 'PENDING' }))
+    const failure = await partialWithdraw({
+      owner: 'G',
+      agentAddress: 'C',
+      amountUnits: 20_000_000n,
+      ...ownerBoundary('G'),
+      deps,
+    }).catch((error) => error)
+    expect(failure).toMatchObject({
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+    })
+  })
+
   test('never accepts a bare duplicate without chain-proving the original transaction', async () => {
     const deps = baseDeps()
     deps.submitViaRelay = vi.fn(async ({ xdr }) => {

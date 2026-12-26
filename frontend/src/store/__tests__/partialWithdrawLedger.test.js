@@ -1,0 +1,243 @@
+// Stage 5B: real partialWithdraw outcomes -> deposit-ledger contents for every terminal state.
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { partialWithdraw } from '../../stellar/partialWithdraw.js'
+import {
+  applyPartialWithdrawal,
+  applyPartialWithdrawalOutcome,
+  loadDepositLedger,
+  recordDepositLedger,
+} from '../positionsStore.js'
+
+const PPS_SCALE = 10_000_000n
+const SECRET = 'SANNPHPONDNLIZ7DWOSNPUSVWJF7ILLMVQWGURVNYXHI6J6QFGXLNSQM'
+const AGENT = 'CAGENT'
+const OWNER = 'GOWNER'
+
+const ownerBoundary = (owner = OWNER, epoch = 1) => {
+  const activeAccount = Object.freeze({
+    version: 1,
+    kind: owner.startsWith('C') ? 'C' : 'G',
+    address: owner,
+    networkPassphrase: 'Test SDF Network ; September 2015',
+    connectorId: owner.startsWith('C') ? 'vf-wallet' : 'freighter',
+    epoch,
+  })
+  return { activeAccount, getCurrentActiveAccount: () => activeAccount }
+}
+
+function baseDeps() {
+  const submitted = []
+  return {
+    submitted,
+    getRelayerAddress: async () => 'GRELAYER',
+    readVaultShares: async () => 100_000_000n,
+    readPricePerShare: async () => PPS_SCALE,
+    readTokenBalance: async () => 20_000_000n,
+    loadExitKey: () => ({ publicKey: 'GPUB', secret: SECRET }),
+    buildAgentAuthedInvoke: async ({ method }) => ({ xdr: `XDR:${method}` }),
+    submitViaRelay: async ({ xdr }) => (
+      submitted.push(xdr),
+      { hash: `H:${xdr}`, status: 'SUCCESS' }
+    ),
+    waitForTx: async () => ({ status: 'SUCCESS' }),
+  }
+}
+
+async function withdraw(deps = baseDeps(), overrides = {}) {
+  return partialWithdraw({
+    owner: OWNER,
+    agentAddress: AGENT,
+    amountUnits: 20_000_000n,
+    ...ownerBoundary(),
+    deps,
+    ...overrides,
+  })
+}
+
+function seedLedger(owner = OWNER, agent = AGENT) {
+  recordDepositLedger(owner, {
+    agent,
+    shares: '1000000000',
+    assetsIn: '1000000000',
+    ppsAtDeposit: String(PPS_SCALE),
+    txHash: 'HDEPOSIT',
+  })
+}
+
+function applyOutcome(error, result, { owner = OWNER, agent = AGENT } = {}) {
+  return applyPartialWithdrawalOutcome(owner, { agent, error, result })
+}
+
+describe('partialWithdraw outcome -> deposit ledger', () => {
+  let store
+  let prevLocalStorage
+  beforeEach(() => {
+    store = new Map()
+    prevLocalStorage = globalThis.localStorage
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => void store.set(k, String(v)),
+      removeItem: (k) => void store.delete(k),
+    }
+    seedLedger()
+  })
+  afterEach(() => {
+    globalThis.localStorage = prevLocalStorage
+  })
+
+  test('confirmed success reduces principal proportionally', async () => {
+    const result = await withdraw()
+    const ledger = applyOutcome(null, result)
+    expect(ledger[0]).toEqual(expect.objectContaining({ agent: AGENT, assetsIn: '800000000' }))
+    expect(ledger[0].principalUnavailable).toBeUndefined()
+    expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('800000000')
+  })
+
+  test('redeem SUCCESS then balance read failure carries evidence and reduces principal', async () => {
+    const deps = baseDeps()
+    deps.readTokenBalance = async () => {
+      throw new Error('rpc balance read failed')
+    }
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.sharesBefore).toBe(100_000_000n)
+    expect(error.redeemedShares).toBe(20_000_000n)
+    const ledger = applyOutcome(error, null)
+    expect(ledger[0]).toEqual(expect.objectContaining({ agent: AGENT, assetsIn: '800000000' }))
+    expect(ledger[0].principalUnavailable).toBeUndefined()
+  })
+
+  test.each([
+    ['zero', 0n],
+    ['null', null],
+  ])(
+    'redeem SUCCESS then %s balance carries evidence and reduces principal',
+    async (_label, balance) => {
+      const deps = baseDeps()
+      deps.readTokenBalance = async () => balance
+      const error = await withdraw(deps).catch((e) => e)
+      expect(error.sharesBefore).toBe(100_000_000n)
+      expect(error.redeemedShares).toBe(20_000_000n)
+      const ledger = applyOutcome(error, null)
+      expect(ledger[0]).toEqual(expect.objectContaining({ agent: AGENT, assetsIn: '800000000' }))
+    }
+  )
+
+  test('redeem SUCCESS then transfer VF_SUBMISSION_UNKNOWN keeps code, adds evidence, reduces principal', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = async ({ xdr }) => {
+      deps.submitted.push(xdr)
+      if (xdr === 'XDR:redeem') return { hash: 'HREDEEM', status: 'SUCCESS' }
+      throw Object.assign(new Error('lost contact after transfer submission'), {
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+      })
+    }
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(error.submission).toBe('unknown')
+    expect(error.sharesBefore).toBe(100_000_000n)
+    expect(error.redeemedShares).toBe(20_000_000n)
+    const ledger = applyOutcome(error, null)
+    expect(ledger[0]).toEqual(expect.objectContaining({ agent: AGENT, assetsIn: '800000000' }))
+    expect(ledger[0].principalUnavailable).toBeUndefined()
+  })
+
+  test('unknown redeem outcome marks the agent principalUnavailable', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = async () => {
+      throw Object.assign(new Error('lost contact after redeem submission'), {
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+      })
+    }
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(error.submission).toBe('unknown')
+    const ledger = applyOutcome(error, null)
+    expect(ledger[0].principalUnavailable).toBe(true)
+    expect(loadDepositLedger(OWNER)[0].principalUnavailable).toBe(true)
+  })
+
+  test('redeem PENDING after duplicate submission marks principalUnavailable', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'H:PENDING', status: 'duplicate' })
+    )
+    deps.waitForTx = vi.fn(async () => ({ status: 'PENDING' }))
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+    expect(error.submission).toBe('unknown')
+    const ledger = applyOutcome(error, null)
+    expect(ledger[0].principalUnavailable).toBe(true)
+  })
+
+  test('definite redeem failure leaves principal untouched', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = vi.fn(
+      async ({ xdr }) => (deps.submitted.push(xdr), { hash: 'H:FAILED', status: 'FAILED' })
+    )
+    deps.waitForTx = vi.fn(async () => ({ status: 'FAILED' }))
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.code).toBeUndefined()
+    expect(error.sharesBefore).toBeUndefined()
+    const ledger = applyOutcome(error, null)
+    expect(ledger).toEqual([expect.objectContaining({ agent: AGENT, assetsIn: '1000000000' })])
+    expect(ledger[0].principalUnavailable).toBeUndefined()
+  })
+
+  test('redeem not submitted (relay refusal) leaves principal untouched', async () => {
+    const deps = baseDeps()
+    deps.submitViaRelay = async () => {
+      throw new Error('The Stellar relay refused this transaction')
+    }
+    const error = await withdraw(deps).catch((e) => e)
+    expect(error.code).toBeUndefined()
+    expect(error.sharesBefore).toBeUndefined()
+    const ledger = applyOutcome(error, null)
+    expect(ledger[0]).toEqual(expect.objectContaining({ agent: AGENT, assetsIn: '1000000000' }))
+    expect(ledger[0].principalUnavailable).toBeUndefined()
+  })
+
+  test('ACTIVE_ACCOUNT_CHANGED never writes the ledger, even with share evidence', async () => {
+    const error = Object.assign(new Error('active account changed'), {
+      code: 'ACTIVE_ACCOUNT_CHANGED',
+      sharesBefore: 100_000_000n,
+      redeemedShares: 20_000_000n,
+      redeemHash: 'HREDEEM',
+    })
+    const ledger = applyOutcome(error, null)
+    expect(ledger).toEqual([expect.objectContaining({ agent: AGENT, assetsIn: '1000000000' })])
+    expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('1000000000')
+    expect(loadDepositLedger('GOTHER')).toEqual([])
+  })
+
+  test('repeating the same withdrawal never reduces principal twice', async () => {
+    const deps = baseDeps()
+    const result = await withdraw(deps)
+    const first = applyOutcome(null, result)
+    expect(first[0].assetsIn).toBe('800000000')
+    const retried = applyOutcome(null, result)
+    expect(retried[0].assetsIn).toBe('800000000')
+    expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('800000000')
+
+    // Same evidence repeated without a withdrawal id is also idempotent.
+    const again = applyPartialWithdrawal(OWNER, {
+      agent: AGENT,
+      sharesBefore: 100_000_000n,
+      sharesRedeemed: 20_000_000n,
+    })
+    expect(again[0].assetsIn).toBe('800000000')
+  })
+
+  test('a later distinct withdrawal still reduces principal once', async () => {
+    const result = await withdraw()
+    applyOutcome(null, result)
+    const second = applyPartialWithdrawal(OWNER, {
+      agent: AGENT,
+      sharesBefore: 80_000_000n,
+      sharesRedeemed: 20_000_000n,
+      withdrawalId: 'HREDEEM-2',
+    })
+    expect(second[0].assetsIn).toBe('600000000')
+  })
+})
