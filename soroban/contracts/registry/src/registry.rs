@@ -11,6 +11,9 @@ impl Registry {
         // Authoritative fields come from the agent contract itself; the caller
         // supplies nothing but the address.
         let scope = AgentClient::new(env, &agent).scope_of();
+        if scope.kind != 0 {
+            return Err(RegistryError::NotVault);
+        }
         scope.owner.require_auth();
 
         let key = DataKey::Record(agent.clone());
@@ -22,7 +25,7 @@ impl Registry {
 
         let rec = AgentRecord {
             owner: scope.owner.clone(),
-            vault: scope.vault.clone(),
+            vault: scope.target.clone(),
             token: scope.token.clone(),
             cap_per_period: scope.cap_per_period,
             period_duration: scope.period_duration,

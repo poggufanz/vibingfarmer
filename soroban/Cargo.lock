@@ -1180,6 +1180,7 @@ dependencies = [
 name = "registry"
 version = "0.1.0"
 dependencies = [
+ "agent_account",
  "soroban-sdk",
 ]
 
