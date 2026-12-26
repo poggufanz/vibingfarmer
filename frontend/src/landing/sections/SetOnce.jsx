@@ -166,7 +166,7 @@ export default function SetOnce() {
             </svg>
           ))}
         </div>
-        <p className="vf-sigs__label vf-sigs__after">Vibing Farmer: 1 to start · 0 to repeat</p>
+        <p className="vf-sigs__label vf-sigs__after">Vibing Farmer: 1 to start</p>
       </div>
     </section>
   )
