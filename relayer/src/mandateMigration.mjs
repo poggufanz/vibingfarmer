@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { StrKey } from '@stellar/stellar-sdk';
-import { parseCanonicalMandate } from './base/canonicalMandate.mjs';
+import {
+  parseCanonicalMandate,
+  validateCanonicalMandateConfig,
+} from './base/canonicalMandate.mjs';
 import {
   MANDATE_V3_SCHEMA,
   canonicalMandateMigrationDestinationDigest as canonicalDestinationDigest,
@@ -711,13 +714,28 @@ function finishPhysicalCleanup(db, cipher, migrationHooks) {
   }
 }
 
+function validateMigrationConfig(options = {}) {
+  const parser = options.parseCanonicalApproval ?? parseCanonicalMandate;
+  if (parser !== parseCanonicalMandate) return;
+  try {
+    validateCanonicalMandateConfig(options.config);
+  } catch (error) {
+    const failure = new Error('canonical mandate config is invalid or unavailable');
+    failure.code = 'MANDATE_MIGRATION_CONFIG_INVALID';
+    failure.cause = error;
+    throw failure;
+  }
+}
+
 export function createLegacyMandateMigrationManifest(path, options = {}) {
   requireOffline(options.env);
+  validateMigrationConfig(options);
   return inspect(path, options).manifest;
 }
 
 export function migrateLegacyMandates(path, options = {}) {
   requireOffline(options.env);
+  validateMigrationConfig(options);
   const disposition = migrationDisposition(path);
   if (disposition.action === 'completed') {
     if (options.rotate) {

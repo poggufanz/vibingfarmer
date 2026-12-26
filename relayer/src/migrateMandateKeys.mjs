@@ -121,7 +121,11 @@ export async function runMigration(
     writeJsonLine(output?.stdout, resultOutput);
     return resultOutput;
   } catch (error) {
-    const code = error instanceof MigrationCliError ? error.code : 'MANDATE_MIGRATION_FAILED';
+    const code = error instanceof MigrationCliError
+      ? error.code
+      : error?.code === 'MANDATE_MIGRATION_CONFIG_INVALID'
+        ? 'MANDATE_MIGRATION_CONFIG_INVALID'
+        : 'MANDATE_MIGRATION_FAILED';
     logger.error(code, {});
     writeJsonLine(output?.stderr, { code });
     const failure = new MigrationCliError(code);
