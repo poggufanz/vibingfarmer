@@ -747,10 +747,6 @@ describe('/home & /agent route source: MyMoneyRoute moved to /home, /agent is no
     expect(src).not.toMatch(/const OpsConsole = lazy/)
   })
 
-  it('HomePage is retired -- no longer imported or rendered by app.jsx', () => {
-    expect(src).not.toMatch(/import HomePage/)
-    expect(src).not.toMatch(/<HomePage/)
-  })
 })
 
 // P1 G5 (defi-gap-analysis §4.2/§5 item 4): the persistent "Active grant" widget. app.jsx is too

@@ -168,6 +168,10 @@ jobs:
 
   playwright:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
     defaults:
       run:
         working-directory: frontend
@@ -183,12 +187,12 @@ jobs:
       # Keep the browser-level functional, layout, and accessibility assertions in CI while
       # leaving pixel baselines opt-in for local/manual review (the repository does not commit
       # generated screenshot evidence).
-      - run: npm run test:visual -- --ignore-snapshots
+      - run: npm run test:visual -- --ignore-snapshots --shard=${{ matrix.shard }}
       - name: Upload Playwright report/screenshots/traces
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.shard }}
           path: |
             frontend/playwright-report
             frontend/test-results
