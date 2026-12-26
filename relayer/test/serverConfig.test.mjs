@@ -164,6 +164,7 @@ function productionListenHarness({
   startBaseEvidenceWorkerFn = null,
   startBaseRecoveryWorkerFn = null,
   sweepStuck = null,
+  holdClose = false,
 }) {
   const config = serverConfig({
     mode: 'production',
@@ -209,9 +210,19 @@ function productionListenHarness({
     closeCallbacks: [],
     order: [],
     routerDeps: null,
+    dbCloses: 0,
+    confirmReleases: 0,
+    serverCloses: 0,
+    forceCloses: 0,
+    holdCloseResolve: null,
   };
   const sqlite = {
     probe: async () => local,
+    db: {
+      close() {
+        state.dbCloses += 1;
+      },
+    },
     jobs: new Map(),
     mandatesV3: {},
     mandateActivations: {},
@@ -262,8 +273,20 @@ function productionListenHarness({
       if (event === 'close') state.closeCallbacks.push(callback);
       return this;
     },
-    close() {
-      for (const callback of state.closeCallbacks) callback();
+    close(callback) {
+      state.serverCloses += 1;
+      for (const closeCallback of state.closeCallbacks) closeCallback();
+      if (holdClose) state.holdCloseResolve = callback;
+      else if (typeof callback === 'function') callback();
+    },
+    closeIdleConnections() {},
+    closeAllConnections() {
+      state.forceCloses += 1;
+    },
+    completeClose() {
+      const callback = state.holdCloseResolve;
+      state.holdCloseResolve = null;
+      if (typeof callback === 'function') callback();
     },
   };
   const relayer = serverModule.createRelayerServer(config, {
@@ -299,6 +322,10 @@ function productionListenHarness({
         state.sweepCalls.push(options);
         if (sweepStuck) return sweepStuck(options);
         return { redriven: [], held: [], blocked: [], uncertain: [] };
+      },
+      releaseConfirmingLeases() {
+        state.confirmReleases += 1;
+        return ['fake-confirm'];
       },
     }),
     startUnwindRecoveryWorkerFn(options) {
@@ -1560,6 +1587,203 @@ describe('runtimeServerConfig', () => {
     } finally {
       sink.mockRestore();
     }
+  });
+
+  it('shutdown aborts sweep, stops workers once, waits for in-flight work before closing SQLite, and is idempotent', async () => {
+    let releaseSweep;
+    const sweepGate = new Promise((resolve) => { releaseSweep = resolve; });
+    const { relayer, state } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      sweepStuck: () => sweepGate,
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    expect(typeof relayer.shutdown).toBe('function');
+    expect(state.sweepCalls).toHaveLength(1);
+    expect(state.sweepCalls[0].signal.aborted).toBe(false);
+
+    const first = relayer.shutdown({ timeoutMs: 250 });
+    const second = relayer.shutdown({ timeoutMs: 250 });
+    expect(second).toBe(first);
+    expect(state.sweepCalls[0].signal.aborted).toBe(true);
+    expect(state.workerStops).toBe(1);
+    expect(state.serverCloses).toBe(1);
+    expect(state.dbCloses).toBe(0);
+
+    releaseSweep({ redriven: [], held: [], blocked: [], uncertain: [] });
+    const result = await first;
+    expect(result).toMatchObject({ timedOut: false });
+    expect(state.dbCloses).toBe(1);
+    expect(state.confirmReleases).toBe(0);
+    expect(state.forceCloses).toBe(0);
+    await expect(relayer.shutdown()).resolves.toBe(result);
+    expect(state.dbCloses).toBe(1);
+    expect(state.workerStops).toBe(1);
+  });
+
+  it('shutdown deadline releases pending confirmation leases before closing SQLite and forces pending server close', async () => {
+    const never = new Promise(() => {});
+    const { relayer, state } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      sweepStuck: () => never,
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    const startedAt = Date.now();
+    const result = await relayer.shutdown({ timeoutMs: 25 });
+    expect(result).toMatchObject({ timedOut: true });
+    expect(Date.now() - startedAt).toBeLessThan(1_000);
+    expect(state.dbCloses).toBe(1);
+    expect(state.confirmReleases).toBe(1);
+    expect(state.forceCloses).toBe(1);
+  });
+
+  it('shutdown waits for an in-flight periodic worker stop before closing SQLite', async () => {
+    let releaseStop;
+    let workerStopCalls = 0;
+    const stopGate = new Promise((resolve) => { releaseStop = resolve; });
+    const { relayer, state } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      includeRecovery: true,
+      startBaseRecoveryWorkerFn: () => ({
+        stop() {
+          workerStopCalls += 1;
+          return stopGate;
+        },
+      }),
+      sweepStuck: async () => ({ redriven: [], held: [], blocked: [], uncertain: [] }),
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    const shutdown = relayer.shutdown({ timeoutMs: 250 });
+    await vi.waitFor(() => expect(workerStopCalls).toBe(1));
+    await Promise.resolve();
+    expect(state.dbCloses).toBe(0);
+    releaseStop();
+    expect(await shutdown).toMatchObject({ timedOut: false });
+    expect(state.dbCloses).toBe(1);
+    expect(state.forceCloses).toBe(0);
+  });
+
+  it('shutdown waits for a pending HTTP server close until deadline and forces it afterwards', async () => {
+    const { relayer, state, httpServer } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      holdClose: true,
+      sweepStuck: async () => ({ redriven: [], held: [], blocked: [], uncertain: [] }),
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+
+    await relayer.listen(8788);
+    const waiting = relayer.shutdown({ timeoutMs: 250 });
+    await vi.waitFor(() => expect(state.serverCloses).toBe(1));
+    await Promise.resolve();
+    expect(state.dbCloses).toBe(0);
+    httpServer.completeClose();
+    expect(await waiting).toMatchObject({ timedOut: false });
+    expect(state.dbCloses).toBe(1);
+    expect(state.forceCloses).toBe(0);
+
+    // Second run proves the deadline branch forces a still-pending HTTP close.
+    const { relayer: timedRelayer, state: timedState, httpServer: timedServer } = productionListenHarness({
+      baseCrossChainAvailable: true,
+      holdClose: true,
+      sweepStuck: async () => ({ redriven: [], held: [], blocked: [], uncertain: [] }),
+      local: {
+        writable: true,
+        baseEvidenceDurable: true,
+        farmIntentDurable: true,
+        unwindDurable: true,
+        baseRecoveryWorkDurable: true,
+        legacyMandateTables: [],
+        mandateMigrationCleanupPending: false,
+      },
+      remote: {
+        ready: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      },
+    });
+    await timedRelayer.listen(8788);
+    const timedResult = await timedRelayer.shutdown({ timeoutMs: 25 });
+    expect(timedResult).toMatchObject({ timedOut: true });
+    expect(timedState.forceCloses).toBe(1);
+    expect(timedState.dbCloses).toBe(1);
+    timedServer.completeClose();
   });
 
   it('serves /config from the real composed handler', async () => {

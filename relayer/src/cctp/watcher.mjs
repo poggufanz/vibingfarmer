@@ -97,6 +97,15 @@ export function createWatcher(config) {
   // One watcher-level sweep at a time so overlapping startup/worker ticks never scan or drive
   // the same page concurrently; the durable claim lease still guards across separate processes.
   let activeSweep = null;
+  const shutdownController = new AbortController();
+  const activeConfirmations = new Map();
+  function combinedSignal(signal) {
+    const internal = shutdownController.signal;
+    if (!signal || signal === internal) return internal;
+    if (internal.aborted) return internal;
+    if (signal.aborted) return signal;
+    return AbortSignal.any([internal, signal]);
+  }
   // Destination transactions for one signer/chain are serialized through submit+confirm so
   // nonce/sequence assignment keeps the existing deterministic ordering even while polls run
   // concurrently.
@@ -263,34 +272,57 @@ export function createWatcher(config) {
   async function confirmPhase(record, submitted, leaseToken) {
     const { execId } = record;
     const hash = submitted.mintTxHash;
+    activeConfirmations.set(execId, { leaseToken, hash });
     try {
-      if (isForward(record)) {
-        await confirmMintBaseFn({ publicClient: base.publicClient, hash });
-      } else {
-        await confirmMintAndForwardStellarFn({ server: stellar.server, hash });
+      try {
+        if (isForward(record)) {
+          await confirmMintBaseFn({ publicClient: base.publicClient, hash });
+        } else {
+          await confirmMintAndForwardStellarFn({ server: stellar.server, hash });
+        }
+      } catch (err) {
+        const code = err?.code;
+        if (code === 'CCTP_MINT_REVERTED' || code === 'STELLAR_TX_FAILED') {
+          // Definitive destination failure — the durable hash is retained as evidence.
+          store.finishBlocked({ execId, leaseToken, reasonCode: 'destination_reverted', now: nowFn() });
+          return { status: 'blocked', reasonCode: 'destination_reverted' };
+        }
+        // Transient/timeout on a KNOWN hash (CCTP_MINT_CONFIRMATION_RETRYABLE,
+        // STELLAR_TX_TIMEOUT, or anything else): stay mint_submitted and confirm the same hash
+        // later — the confirmation identity is never thrown away.
+        releaseQuietly(execId, leaseToken);
+        return { status: 'mint_submitted', mintTxHash: hash };
       }
-    } catch (err) {
-      const code = err?.code;
-      if (code === 'CCTP_MINT_REVERTED' || code === 'STELLAR_TX_FAILED') {
-        // Definitive destination failure — the durable hash is retained as evidence.
-        store.finishBlocked({ execId, leaseToken, reasonCode: 'destination_reverted', now: nowFn() });
-        return { status: 'blocked', reasonCode: 'destination_reverted' };
+      try {
+        store.finishMinted({ execId, leaseToken, mintTxHash: hash, now: nowFn() });
+      } catch {
+        // The receipt proved the hash but the minted commit failed: stay mint_submitted so a
+        // resume reconfirms the same hash (never re-submits).
+        releaseQuietly(execId, leaseToken);
+        return { status: 'mint_submitted', mintTxHash: hash };
       }
-      // Transient/timeout on a KNOWN hash (CCTP_MINT_CONFIRMATION_RETRYABLE,
-      // STELLAR_TX_TIMEOUT, or anything else): stay mint_submitted and confirm the same hash
-      // later — the confirmation identity is never thrown away.
-      releaseQuietly(execId, leaseToken);
-      return { status: 'mint_submitted', mintTxHash: hash };
+      return { status: 'minted', mintTxHash: hash };
+    } finally {
+      const current = activeConfirmations.get(execId);
+      if (current?.leaseToken === leaseToken) activeConfirmations.delete(execId);
     }
-    try {
-      store.finishMinted({ execId, leaseToken, mintTxHash: hash, now: nowFn() });
-    } catch {
-      // The receipt proved the hash but the minted commit failed: stay mint_submitted so a
-      // resume reconfirms the same hash (never re-submits).
-      releaseQuietly(execId, leaseToken);
-      return { status: 'mint_submitted', mintTxHash: hash };
+  }
+
+  // Graceful shutdown deadline: confirmation is read-only on a persisted hash, so releasing its
+  // lease is safe and makes the row immediately reclaimable as mint_submitted after restart.
+  // mint_submitting (an in-flight send) is deliberately absent from this map and never released.
+  function releaseConfirmingLeases() {
+    const released = [];
+    for (const [execId, entry] of [...activeConfirmations]) {
+      try {
+        store.release({ execId, leaseToken: entry.leaseToken, now: nowFn() });
+        released.push(execId);
+        activeConfirmations.delete(execId);
+      } catch {
+        // A terminal/CAS-raced confirmation owns the durable truth; never force a release.
+      }
     }
-    return { status: 'minted', mintTxHash: hash };
+    return released;
   }
 
   function withTransactionLane(record, fn) {
@@ -324,6 +356,7 @@ export function createWatcher(config) {
   // Drives one durable record through the state machine. Assumes the record exists and is
   // non-terminal.
   async function drive(execId, { signal } = {}) {
+    const driveSignal = combinedSignal(signal);
     const record = store.get(execId);
     if (!record) throw new Error(`relayMint: no durable record for ${execId}`);
     const terminal = terminalResult(record);
@@ -339,7 +372,7 @@ export function createWatcher(config) {
       if (claimed.state === 'mint_submitted') {
         // Confirming an already-persisted hash is read-only and needs no signer nonce, so a
         // stuck old confirmation must never hold the transaction lane for new attested mints.
-        if (signal?.aborted) {
+        if (driveSignal.aborted) {
           releaseQuietly(execId, leaseToken);
           return { status: 'in-progress' };
         }
@@ -348,11 +381,11 @@ export function createWatcher(config) {
       let working = claimed;
       if (claimed.state === 'attestation_pending' || claimed.state === 'attested') {
         // Resumed attested work re-polls and revalidates before any submit fence.
-        const polled = await pollPhase(record, claimed, signal);
+        const polled = await pollPhase(record, claimed, driveSignal);
         if (polled.result) return polled.result;
         working = polled.record;
       }
-      return await transactionPhase(record, working, leaseToken, signal);
+      return await transactionPhase(record, working, leaseToken, driveSignal);
     } catch (err) {
       releaseQuietly(execId, leaseToken);
       throw err;
@@ -417,6 +450,7 @@ export function createWatcher(config) {
     if (!Number.isSafeInteger(concurrency) || concurrency < 1 || concurrency > 32) {
       throw new Error('relay sweep concurrency must be between 1 and 32');
     }
+    const sweepSignal = combinedSignal(signal);
     store.reconcileExpired({ now, limit });
     // Reporting is a separate bounded page. Historical terminal/live-lease rows therefore
     // remain observable without consuming any slot from the actionable recovery budget.
@@ -438,9 +472,9 @@ export function createWatcher(config) {
         const index = cursor;
         cursor += 1;
         const row = rows[index];
-        if (signal?.aborted || inFlight.has(row.execId)) continue;
+        if (sweepSignal.aborted || inFlight.has(row.execId)) continue;
         try {
-          await drive(row.execId, { signal });
+          await drive(row.execId, { signal: sweepSignal });
           const after = store.get(row.execId);
           if (after?.state === 'blocked') outcomes[index] = 'blocked';
           else if (after?.state === 'uncertain') outcomes[index] = 'uncertain';
@@ -479,5 +513,12 @@ export function createWatcher(config) {
     return recoveryEvidence(record);
   }
 
-  return { relayMint, resumeExisting, sweepStuck, getRecoveryEvidence };
+  function beginShutdown() {
+    if (!shutdownController.signal.aborted) shutdownController.abort();
+  }
+
+  return {
+    relayMint, resumeExisting, sweepStuck, getRecoveryEvidence,
+    beginShutdown, releaseConfirmingLeases,
+  };
 }

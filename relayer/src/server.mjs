@@ -26,6 +26,12 @@ import { confirmMintBase, submitMintBase } from './cctp/forward.mjs';
 import { assertCctpV2BurnMatches } from './cctp/messageV2.mjs';
 import { createSafeLogger } from './safeLogger.mjs';
 
+export const DEFAULT_SHUTDOWN_TIMEOUT_MS = 8_000;
+
+const EMPTY_SWEEP = Object.freeze({
+  redriven: [], held: [], blocked: [], uncertain: [],
+});
+
 export function runtimeServerConfig(config) {
   const runtime = {
     relayerOrigin: config.publicOrigin,
@@ -274,7 +280,14 @@ export async function startVerifiedRelayer({
   await resumeFarmJobs();
   const workers = [];
   const stopWorkers = () => {
-    for (const worker of [...workers].reverse()) worker?.stop?.();
+    const stopping = [];
+    for (const worker of [...workers].reverse()) {
+      try {
+        const result = worker?.stop?.();
+        if (result && typeof result.then === 'function') stopping.push(Promise.resolve(result));
+      } catch {}
+    }
+    return Promise.allSettled(stopping);
   };
   try {
     if (startUnwindWorker) workers.push(startUnwindWorker());
@@ -1763,22 +1776,52 @@ export function createRelayerServer(
     ingressLimitFromEnv()
   );
 
+  let shutdownPromise = null;
+  let shuttingDown = false;
+  let activeListener = null;
+  let stopRuntimeFn = null;
+  const activeWork = new Set();
+  function trackWork(promise) {
+    const work = Promise.resolve(promise);
+    activeWork.add(work);
+    const remove = () => activeWork.delete(work);
+    work.then(remove, remove);
+    return work;
+  }
+
   async function listen(port) {
     const sweepController = new AbortController();
-    const reconcileCctpRelays = ({ limit = recoveryLimit } = {}) =>
-      sqlite && baseCrossChainAvailable
+    const reconcileCctpRelays = ({ limit = recoveryLimit } = {}) => {
+      if (shuttingDown) return Promise.resolve({ ...EMPTY_SWEEP });
+      const work = sqlite && baseCrossChainAvailable
         ? watcher.sweepStuck({
             limit,
             concurrency: recoveryConcurrency,
             signal: sweepController.signal,
           })
-        : Promise.resolve({
-            redriven: [],
-            held: [],
-            blocked: [],
-            uncertain: [],
-          });
-    const resumeUnwindJobs = ({ limit = recoveryLimit } = {}) => router.resumeUnwindJobs({ limit });
+        : Promise.resolve({ ...EMPTY_SWEEP });
+      return trackWork(work);
+    };
+    const resumeUnwindJobs = ({ limit = recoveryLimit } = {}) => {
+      if (shuttingDown) {
+        return Promise.resolve({ resumed: [], held: [], blocked: [], uncertain: [], expired: [] });
+      }
+      return trackWork(router.resumeUnwindJobs({ limit }));
+    };
+    const resumeBaseRecovery = (options) => {
+      if (shuttingDown) return Promise.resolve();
+      return typeof router.resumeBaseRecoveryJobs === 'function'
+        ? trackWork(router.resumeBaseRecoveryJobs(options))
+        : Promise.resolve();
+    };
+    const resumeFarmJobs = () => {
+      if (shuttingDown) return Promise.resolve({ resumed: [], held: [], blocked: [], uncertain: [] });
+      return trackWork(router.resumeFarmJobs());
+    };
+    const resumeMandateActivations = () => {
+      if (shuttingDown) return Promise.resolve({ resumed: [], held: [] });
+      return trackWork(router.resumeMandateActivations());
+    };
     let started;
     try {
       started = await startVerifiedRelayer({
@@ -1793,12 +1836,11 @@ export function createRelayerServer(
               writable: Boolean(sqlite),
               reporterSchema: runtimeConfig.reporterSchema,
             }),
-        resumeMandateActivations: () => router.resumeMandateActivations(),
+        resumeMandateActivations,
         reconcileCctpRelays,
         resumeUnwindJobs,
-        resumeFarmJobs: () => router.resumeFarmJobs(),
-        resumeBaseRecovery: () =>
-          typeof router.resumeBaseRecoveryJobs === 'function' ? router.resumeBaseRecoveryJobs() : undefined,
+        resumeFarmJobs,
+        resumeBaseRecovery,
         startUnwindRecoveryWorker: sqlite
           ? () =>
               startUnwindRecoveryWorkerFn({
@@ -1811,7 +1853,7 @@ export function createRelayerServer(
         startBaseRecoveryWorker: sqlite?.baseRecoveryWorks && baseCrossChainAvailable
           ? () =>
               startBaseRecoveryWorkerFn({
-                resumeBaseRecovery: (options) => router.resumeBaseRecoveryJobs(options),
+                resumeBaseRecovery,
                 recoveryLimit,
                 intervalMs: baseRecoveryIntervalMs,
               })
@@ -1881,10 +1923,26 @@ export function createRelayerServer(
       sweepController.abort();
       throw error;
     }
-    started.server.on('close', () => {
+    activeListener = started.server;
+    let runtimeStopped = false;
+    let stopQueuePromise = Promise.resolve();
+    const stopRuntime = () => {
+      if (runtimeStopped) return stopQueuePromise;
+      runtimeStopped = true;
       sweepController.abort();
-      started.stopWorkers();
-      void router.stopMandateActivationQueue?.({ cancelPending: true });
+      try { watcher.beginShutdown?.(); } catch {}
+      let workersStopped = Promise.resolve();
+      try { workersStopped = started.stopWorkers() ?? Promise.resolve(); } catch {}
+      stopQueuePromise = Promise.resolve()
+        .then(() => router.stopMandateActivationQueue?.({ cancelPending: true }))
+        .catch(() => {})
+        .then(() => workersStopped)
+        .catch(() => {});
+      return stopQueuePromise;
+    };
+    stopRuntimeFn = stopRuntime;
+    started.server.on('close', () => {
+      void stopRuntime();
     });
     return started.server;
   }
@@ -1910,7 +1968,76 @@ export function createRelayerServer(
     try { sqlite?.db?.close?.(); } catch {}
   };
 
-  return { handler, listen, preflightDependencies, close };
+  const waitUntilDeadline = (promise, deadlineAt) => new Promise((resolve) => {
+    let settled = false;
+    let timer;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    timer = setTimeout(() => finish(false), Math.max(0, deadlineAt - Date.now()));
+    Promise.resolve(promise).then(() => finish(true), () => finish(true));
+  });
+
+  const shutdown = ({ timeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS } = {}) => {
+    if (shutdownPromise) return shutdownPromise;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0) {
+      return Promise.reject(new Error('shutdown timeout must be a non-negative safe integer'));
+    }
+    shuttingDown = true;
+    const deadlineAt = Date.now() + timeoutMs;
+    shutdownPromise = (async () => {
+      try {
+        const stopQueue = stopRuntimeFn ? stopRuntimeFn() : Promise.resolve();
+        let serverClosed = Promise.resolve();
+        if (activeListener && typeof activeListener.close === 'function') {
+          serverClosed = new Promise((resolve) => {
+            let closed = false;
+            const finish = () => {
+              if (closed) return;
+              closed = true;
+              resolve();
+            };
+            try {
+              const result = activeListener.close(finish);
+              if (result && typeof result.then === 'function') result.then(finish, finish);
+              activeListener.closeIdleConnections?.();
+            } catch {
+              finish();
+            }
+          });
+        }
+        const drainWork = async () => {
+          while (activeWork.size > 0) {
+            const batch = [...activeWork];
+            const drained = await waitUntilDeadline(Promise.allSettled(batch), deadlineAt);
+            if (!drained) return false;
+          }
+          return true;
+        };
+        const [workDrained, serverDrained] = await Promise.all([
+          drainWork(),
+          waitUntilDeadline(Promise.all([serverClosed, stopQueue]), deadlineAt),
+        ]);
+        const timedOut = !workDrained || !serverDrained;
+        let releasedConfirmations = [];
+        if (timedOut) {
+          try { releasedConfirmations = watcher.releaseConfirmingLeases?.() ?? []; } catch {
+            releasedConfirmations = [];
+          }
+          try { activeListener?.closeAllConnections?.(); } catch {}
+        }
+        return { timedOut, releasedConfirmations };
+      } finally {
+        close();
+      }
+    })();
+    return shutdownPromise;
+  };
+
+  return { handler, listen, preflightDependencies, close, shutdown };
   } catch (error) {
     try { sqlite?.db?.close?.(); } catch {}
     throw error;

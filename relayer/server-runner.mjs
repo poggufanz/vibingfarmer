@@ -3,7 +3,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './src/config.mjs';
-import { createRelayerServer } from './src/server.mjs';
+import { createRelayerServer, DEFAULT_SHUTDOWN_TIMEOUT_MS } from './src/server.mjs';
 import { runtimePreflight } from './src/runtimePreflight.mjs';
 import { createSafeLogger } from './src/safeLogger.mjs';
 
@@ -15,6 +15,7 @@ export async function runRelayer({
   preflightFn = runtimePreflight,
   logger = createSafeLogger({ mode: env.NODE_ENV || 'development' }),
   processLike = process,
+  shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
 } = {}) {
   let server = null;
   let serverClosed = false;
@@ -48,8 +49,46 @@ export async function runRelayer({
       server = createServerFn(config);
     }
     const listener = await server.listen(port);
+    let signalShutdown = null;
+    const signalHandlers = [];
+    const cleanupSignalHandlers = () => {
+      for (const [signal, handler] of signalHandlers) {
+        try { processLike.removeListener?.(signal, handler); } catch {}
+      }
+    };
+    const requestShutdown = () => {
+      if (signalShutdown) return signalShutdown;
+      signalShutdown = (async () => {
+        let exitCode = 0;
+        try {
+          if (typeof server?.shutdown === 'function') {
+            await server.shutdown({ timeoutMs: shutdownTimeoutMs });
+          } else {
+            closeServer();
+          }
+        } catch (error) {
+          exitCode = 1;
+          try { logger.error('RELAYER_SHUTDOWN_FAILED', {}); } catch {}
+        } finally {
+          cleanupSignalHandlers();
+        }
+        try {
+          if (typeof processLike.exit === 'function') processLike.exit(exitCode);
+          else processLike.exitCode = exitCode;
+        } catch {}
+        return exitCode;
+      })();
+      return signalShutdown;
+    };
+    if (typeof processLike.on === 'function') {
+      for (const signal of ['SIGTERM', 'SIGINT']) {
+        const handler = () => { void requestShutdown(); };
+        signalHandlers.push([signal, handler]);
+        processLike.on(signal, handler);
+      }
+    }
     try { logger.info('RELAYER_LISTENING', { port }); } catch {}
-    return { ok: true, config, server, listener };
+    return { ok: true, config, server, listener, shutdown: requestShutdown };
   } catch (error) {
     closeServer();
     const code = error?.code === 'RUNTIME_PREFLIGHT_FAILED'
