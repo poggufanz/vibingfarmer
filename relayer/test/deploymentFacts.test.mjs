@@ -13,6 +13,8 @@ const ADMIN_SAFE = '0x1234567890AbcdEF1234567890aBcdef12345678';
 const SAFE_IMPLEMENTATION = '0xCafEBAbECAFEbAbEcaFEbabECAfebAbEcAFEBaBe';
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const ZERO_HASH = `0x${'00'.repeat(32)}`;
+const SITE_RELAYER = 'GBVJ34MT4GDKZJGILI6DRYGD75ZNUBJGGZIDUV7IPFNVVDWGE5GBLV3X';
+const CROSS_CHAIN_RELAYER = 'GAYFSHJXQHXK4CBTULSQWI5MU5XCVTNKGNPZAN5ZEERO4VKTJQHUAADL';
 const POOLS = [
   '0x389250872044368759D3db5C09b2706A6628d4e0',
   '0x5E843A639F0555E2A6669601621befC887Bdb479',
@@ -98,6 +100,16 @@ function validatedIdenticallyMalformedFacts(mutate) {
     { approvedHardenedDeployment },
   );
 }
+
+describe('tracked relayer identities', () => {
+  it('records the VPS cross-chain relayer separately from the site relayer', () => {
+    const facts = loadDeploymentFacts();
+
+    expect(facts.raw.stellar.relayer).toBe(SITE_RELAYER);
+    expect(facts.raw.stellar.crossChainRelayer).toBe(CROSS_CHAIN_RELAYER);
+    expect(facts.raw.stellar.crossChainRelayer).not.toBe(facts.raw.stellar.relayer);
+  });
+});
 
 describe('Base deployment availability', () => {
   it('loads the tracked legacy deployment as historical facts while Base execution stays closed', () => {
