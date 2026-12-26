@@ -9,6 +9,7 @@ import '@fontsource-variable/newsreader'
 import '../style.css'
 import './design/pocket-crew.css'
 import App from './app.jsx'
+import { ErrorBoundary } from './components/ErrorBoundary.jsx'
 
 // @zerodev/webauthn-key's toWebAuthnKey uses the Node `Buffer` global after the passkey
 // register/verify round-trip; Vite ships no Buffer shim, so without this the Base passkey
@@ -26,8 +27,10 @@ if (import.meta.env.DEV) {
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
-      <App />
-    </BrowserRouter>
+    <ErrorBoundary>
+      <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <App />
+      </BrowserRouter>
+    </ErrorBoundary>
   </React.StrictMode>
 )

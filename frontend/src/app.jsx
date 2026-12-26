@@ -47,6 +47,7 @@ import { buildStrategyViewModel } from './strategy/planModel.js'
 import { AGENT_KIND_DEPOSIT, AGENT_KIND_BRIDGE, revokeGrant } from './stellar/grant.js'
 import { RouteFocus, SkipLink } from './components/pocket/RouteFocus.jsx'
 import { Dialog } from './components/pocket/Primitives.jsx'
+import { ErrorBoundary, RouteLoading } from './components/ErrorBoundary.jsx'
 import { resolveDocumentTitle } from './app/appShellTitle.js'
 import { shortAddr } from './screens.jsx'
 import { MemoryModal, makeInitialExecState } from './agents.jsx'
@@ -4907,10 +4908,12 @@ const App = () => {
             once the chunk resolves, so its effect never fires while <main> doesn't exist yet
             (the loading fallback has no landmark at all). Mounting it outside would run the
             focus effect immediately against the fallback and silently find nothing. */}
-        <Suspense fallback={<div className="route-loading" aria-busy="true" />}>
-          <ExplorerPage />
-          <RouteFocus pathname={location.pathname} />
-        </Suspense>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<RouteLoading />}>
+            <ExplorerPage />
+            <RouteFocus pathname={location.pathname} />
+          </Suspense>
+        </ErrorBoundary>
       </>
     )
   }
@@ -4918,10 +4921,12 @@ const App = () => {
     return (
       <>
         <SkipLink />
-        <Suspense fallback={<div className="route-loading" aria-busy="true" />}>
-          <EcosystemPage />
-          <RouteFocus pathname={location.pathname} />
-        </Suspense>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<RouteLoading />}>
+            <EcosystemPage />
+            <RouteFocus pathname={location.pathname} />
+          </Suspense>
+        </ErrorBoundary>
       </>
     )
   }
@@ -4929,10 +4934,12 @@ const App = () => {
     return (
       <>
         <SkipLink />
-        <Suspense fallback={<div className="route-loading" aria-busy="true" />}>
-          <ReplayPage />
-          <RouteFocus pathname={location.pathname} />
-        </Suspense>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<RouteLoading />}>
+            <ReplayPage />
+            <RouteFocus pathname={location.pathname} />
+          </Suspense>
+        </ErrorBoundary>
       </>
     )
   }
@@ -4944,18 +4951,20 @@ const App = () => {
     return (
       <>
         <SkipLink />
-        <Suspense fallback={<div className="route-loading" aria-busy="true" />}>
-          <LandingHero
-            onStart={() => {
-              localStorage.setItem('yv_skip_landing', 'true')
-              localStorage.setItem('yv_onboarded', 'true')
-              setSkipLanding(true)
-              setOnboarded(true)
-              navigate('/strategy')
-            }}
-          />
-          <RouteFocus pathname={location.pathname} />
-        </Suspense>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<RouteLoading />}>
+            <LandingHero
+              onStart={() => {
+                localStorage.setItem('yv_skip_landing', 'true')
+                localStorage.setItem('yv_onboarded', 'true')
+                setSkipLanding(true)
+                setOnboarded(true)
+                navigate('/strategy')
+              }}
+            />
+            <RouteFocus pathname={location.pathname} />
+          </Suspense>
+        </ErrorBoundary>
       </>
     )
   }
@@ -5197,14 +5206,16 @@ const App = () => {
           <Route
             path="/developers/*"
             element={
-              <Suspense fallback={<div className="route-loading" aria-busy="true" />}>
-                {/* Inside the Suspense boundary, so the wrapper commits with the lazy chunk rather
-                    than framing an empty fallback. `pc-route` stays the base class: `.main:has(.pc-route)`
-                    is what unclips `.main` scrolling; `pc-route--developers` only restyles the column. */}
-                <div className="pc-route pc-route--developers">
-                  <DevelopersLayout />
-                </div>
-              </Suspense>
+              <ErrorBoundary resetKey={location.pathname}>
+                <Suspense fallback={<RouteLoading />}>
+                  {/* Inside the Suspense boundary, so the wrapper commits with the lazy chunk rather
+                      than framing an empty fallback. `pc-route` stays the base class: `.main:has(.pc-route)`
+                      is what unclips `.main` scrolling; `pc-route--developers` only restyles the column. */}
+                  <div className="pc-route pc-route--developers">
+                    <DevelopersLayout />
+                  </div>
+                </Suspense>
+              </ErrorBoundary>
             }
           />
           <Route path="/farm" element={<Navigate to="/home" replace />} />
@@ -5297,22 +5308,24 @@ const App = () => {
       )}
 
       {baseWithdraw && (
-        <Suspense fallback={<div className="route-loading" aria-busy="true" />}>
-          <Withdraw
-            positions={baseWithdraw.positions}
-            idleUsdc={baseWithdraw.idleUsdc}
-            ownerKernelAccount={baseWithdraw.ownerKernelAccount}
-            publicClient={baseWithdraw.publicClient}
-            stellarRecipient={realAddress}
-            onClose={() => setBaseWithdraw(null)}
-            onDone={() => {
-              const captured = baseWithdraw.activeAccount
-              loadDeviceBasePositions({ stellarOwner: realAddress }).then((bp) => {
-                if (activeAccountRef.current === captured) setBasePositions(bp)
-              })
-            }}
-          />
-        </Suspense>
+        <ErrorBoundary resetKey={location.pathname}>
+          <Suspense fallback={<RouteLoading />}>
+            <Withdraw
+              positions={baseWithdraw.positions}
+              idleUsdc={baseWithdraw.idleUsdc}
+              ownerKernelAccount={baseWithdraw.ownerKernelAccount}
+              publicClient={baseWithdraw.publicClient}
+              stellarRecipient={realAddress}
+              onClose={() => setBaseWithdraw(null)}
+              onDone={() => {
+                const captured = baseWithdraw.activeAccount
+                loadDeviceBasePositions({ stellarOwner: realAddress }).then((bp) => {
+                  if (activeAccountRef.current === captured) setBasePositions(bp)
+                })
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
       )}
 
       {devMode && (
