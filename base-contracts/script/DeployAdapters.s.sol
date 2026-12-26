@@ -35,6 +35,15 @@ contract DeployAdapters is Script {
     address constant DEFAULT_POOL = 0xA238Dd80C259a72e81d7e4664a9801593F98d1c5;
     address constant DEFAULT_ATOKEN = 0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB;
 
+    // Shared pre-broadcast validation. Takes router/USDC explicitly so tests can exercise every
+    // guard directly without touching process-global env vars in parallel Forge tests.
+    function _validateDeployment(address router_, address usdc) internal view {
+        require(block.chainid == BASE_MAINNET_CHAIN_ID, "DeployAdapters: Base mainnet only");
+        require(router_ != address(0), "DeployAdapters: ROUTER is required");
+        require(router_.code.length > 0, "DeployAdapters: ROUTER has no code");
+        require(usdc.code.length > 0, "DeployAdapters: USDC has no code");
+    }
+
     function run() external {
         address usdc = vm.envOr("USDC", DEFAULT_USDC);
         address router_ = vm.envAddress("ROUTER");
@@ -44,10 +53,7 @@ contract DeployAdapters is Script {
         address mock2 = vm.envOr("MOCK_POOL_2", address(0));
         address mock3 = vm.envOr("MOCK_POOL_3", address(0));
 
-        require(block.chainid == BASE_MAINNET_CHAIN_ID, "DeployAdapters: Base mainnet only");
-        require(router_ != address(0), "DeployAdapters: ROUTER is required");
-        require(router_.code.length > 0, "DeployAdapters: ROUTER has no code");
-        require(usdc.code.length > 0, "DeployAdapters: USDC has no code");
+        _validateDeployment(router_, usdc);
 
         vm.startBroadcast();
         AaveV3Adapter4626 a1 = new AaveV3Adapter4626(IERC20(usdc), aavePool, aToken, "VF Aave USDC 1", "vfaUSDC1");

@@ -1028,4 +1028,9 @@ test('DeployAdapters requires explicit mainnet ROUTER and validates chain/router
   );
   assert.match(beforeBroadcast, /router_\.code\.length\s*>\s*0/, 'must require router runtime code');
   assert.match(beforeBroadcast, /usdc\.code\.length\s*>\s*0/, 'must require USDC runtime code');
+  assert.match(
+    beforeBroadcast,
+    /_validateDeployment\(router_,\s*usdc\)/,
+    'run() must call the shared validation before broadcasting'
+  );
 });
