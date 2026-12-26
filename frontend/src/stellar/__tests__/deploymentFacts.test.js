@@ -27,6 +27,14 @@ describe('deployment facts', () => {
     ])
   })
 
+  it('keeps the site relayer separate from the VPS cross-chain relayer in the live manifest', () => {
+    expect(manifest.relayer).toBe('GBVJ34MT4GDKZJGILI6DRYGD75ZNUBJGGZIDUV7IPFNVVDWGE5GBLV3X')
+    expect(manifest.crossChainRelayer).toBe(
+      'GAYFSHJXQHXK4CBTULSQWI5MU5XCVTNKGNPZAN5ZEERO4VKTJQHUAADL'
+    )
+    expect(manifest.crossChainRelayer).not.toBe(manifest.relayer)
+  })
+
   it('publishes the seven Soroban source crates and derives the category counts', () => {
     expect(SOROBAN_SOURCE_CRATES).toEqual([
       'agent_account',
