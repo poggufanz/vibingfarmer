@@ -1500,6 +1500,68 @@ describe('runtimeServerConfig', () => {
     await Promise.resolve();
   });
 
+  it.each([
+    ['known coded error', () => Object.assign(new Error('T16-RAW-SWEEP-SECRET'), {
+      code: 'RELAY_CAS_CONFLICT',
+    }), 'RELAY_CAS_CONFLICT'],
+    ['unknown error without code', () => new Error('T16-UNKNOWN-SWEEP-SECRET'), 'UNKNOWN_ERROR'],
+    ['unsafe coded error', () => Object.assign(new Error('T16-UNSAFE-CODE-SECRET'), {
+      code: 'TOKEN_SECRET',
+    }), 'UNKNOWN_ERROR'],
+  ])('logs startup CCTP sweep failure safely for %s without blocking startup', async (_label, makeError, expectedCode) => {
+    const sink = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { relayer, httpServer } = productionListenHarness({
+        baseCrossChainAvailable: true,
+        sweepStuck: () => Promise.reject(makeError()),
+        local: {
+          writable: true,
+          baseEvidenceDurable: true,
+          farmIntentDurable: true,
+          unwindDurable: true,
+          baseRecoveryWorkDurable: true,
+          legacyMandateTables: [],
+          mandateMigrationCleanupPending: false,
+        },
+        remote: {
+          ready: true,
+          schemaVersion: 1,
+          stores: {
+            executionReceipts: true,
+            baseChildIntents: true,
+            baseRecoveryEvidence: true,
+          },
+        },
+      });
+
+      await expect(relayer.listen(8788)).resolves.toBe(httpServer);
+      await vi.waitFor(() => {
+        const events = sink.mock.calls
+          .map(([line]) => {
+            try {
+              return JSON.parse(line);
+            } catch {
+              return null;
+            }
+          })
+          .filter(Boolean);
+        expect(events).toContainEqual(expect.objectContaining({
+          level: 'error',
+          code: 'CCTP_RECOVERY_FAILED',
+          details: expect.objectContaining({ code: expectedCode }),
+        }));
+      });
+      const output = JSON.stringify(sink.mock.calls);
+      expect(output).not.toContain('T16-RAW-SWEEP-SECRET');
+      expect(output).not.toContain('T16-UNKNOWN-SWEEP-SECRET');
+      expect(output).not.toContain('T16-UNSAFE-CODE-SECRET');
+      expect(output).not.toContain('TOKEN_SECRET');
+      httpServer.close();
+    } finally {
+      sink.mockRestore();
+    }
+  });
+
   it('serves /config from the real composed handler', async () => {
     const config = serverConfig({ dbPath: null, mode: 'test' });
     config.publicRuntime = { ...config.publicRuntime, sweepStartupMarker: 'config-ready' };

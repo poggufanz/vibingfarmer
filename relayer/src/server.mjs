@@ -221,10 +221,24 @@ export function startBaseRecoveryWorker({
   });
 }
 
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9]*(?:[._-][A-Z0-9]+)*$/;
+const SECRET_ERROR_CODE_RE = /(secret|private|plaintext|authorization|cookie|session|password|bearer|token|credential|provider)/i;
+
+function safeBackgroundErrorCode(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  return code.length > 0
+    && code.length <= 64
+    && SAFE_ERROR_CODE_RE.test(code)
+    && !SECRET_ERROR_CODE_RE.test(code)
+    ? code
+    : 'UNKNOWN_ERROR';
+}
+
 export async function startVerifiedRelayer({
   verifyReadiness,
   resumeMandateActivations,
   reconcileCctpRelays = async () => {},
+  logger = null,
   resumeUnwindJobs = async () => {},
   resumeBaseRecovery = async () => {},
   resumeFarmJobs,
@@ -246,7 +260,15 @@ export async function startVerifiedRelayer({
   } catch (error) {
     cctpRecovery = Promise.reject(error);
   }
-  const background = [cctpRecovery.catch(() => {})];
+  const background = [cctpRecovery.catch((error) => {
+    try {
+      logger?.error?.('CCTP_RECOVERY_FAILED', {
+        code: safeBackgroundErrorCode(error),
+        phase: 'recovery',
+        state: 'failed',
+      });
+    } catch {}
+  })];
   await resumeUnwindJobs();
   await resumeBaseRecovery();
   await resumeFarmJobs();
@@ -1760,99 +1782,100 @@ export function createRelayerServer(
     let started;
     try {
       started = await startVerifiedRelayer({
-      verifyReadiness: production
-        ? () =>
-            verifyRelayerReadiness({
-              sqlite,
-              reporter: agentIndexReporter,
-              baseCrossChainAvailable,
-            })
-        : async () => ({
-            writable: Boolean(sqlite),
-            reporterSchema: runtimeConfig.reporterSchema,
-          }),
-      resumeMandateActivations: () => router.resumeMandateActivations(),
-      reconcileCctpRelays,
-      resumeUnwindJobs,
-      resumeFarmJobs: () => router.resumeFarmJobs(),
-      resumeBaseRecovery: () =>
-        typeof router.resumeBaseRecoveryJobs === 'function' ? router.resumeBaseRecoveryJobs() : undefined,
-      startUnwindRecoveryWorker: sqlite
-        ? () =>
-            startUnwindRecoveryWorkerFn({
-              reconcileCctpRelays,
-              resumeUnwindJobs,
-              recoveryLimit,
-              intervalMs: unwindRecoveryIntervalMs,
-            })
-        : null,
-      startBaseRecoveryWorker: sqlite?.baseRecoveryWorks && baseCrossChainAvailable
-        ? () =>
-            startBaseRecoveryWorkerFn({
-              resumeBaseRecovery: (options) => router.resumeBaseRecoveryJobs(options),
-              recoveryLimit,
-              intervalMs: baseRecoveryIntervalMs,
-            })
-        : null,
-      startBaseEvidenceWorker: () =>
-        sqlite?.baseEvidenceOutbox
-          ? startBaseEvidenceWorkerFn({
-              outbox: sqlite.baseEvidenceOutbox,
-              reporter: agentIndexReporter,
-              onConflict: (leased) => {
-                const authority = sqlite.farmIntents.evidenceConflictAuthority({
-                  identity: leased.identity,
-                });
-                if (authority === 'v2') {
-                  return sqlite.farmIntents.blockEvidenceConflict(
-                    { identity: leased.identity },
-                    { transaction: false },
-                  );
-                }
-                if (authority === 'legacy') {
-                  return sqlite.farmExecutions.blockEvidenceConflict(
-                    { identity: leased.identity },
-                    { transaction: false },
-                  );
-                }
-                throw new Error('Base evidence conflict has no owning authority');
-              },
-            })
+        verifyReadiness: production
+          ? () =>
+              verifyRelayerReadiness({
+                sqlite,
+                reporter: agentIndexReporter,
+                baseCrossChainAvailable,
+              })
+          : async () => ({
+              writable: Boolean(sqlite),
+              reporterSchema: runtimeConfig.reporterSchema,
+            }),
+        resumeMandateActivations: () => router.resumeMandateActivations(),
+        reconcileCctpRelays,
+        resumeUnwindJobs,
+        resumeFarmJobs: () => router.resumeFarmJobs(),
+        resumeBaseRecovery: () =>
+          typeof router.resumeBaseRecoveryJobs === 'function' ? router.resumeBaseRecoveryJobs() : undefined,
+        startUnwindRecoveryWorker: sqlite
+          ? () =>
+              startUnwindRecoveryWorkerFn({
+                reconcileCctpRelays,
+                resumeUnwindJobs,
+                recoveryLimit,
+                intervalMs: unwindRecoveryIntervalMs,
+              })
           : null,
-      startAssociationWorker: () =>
-        associationOutbox
-          ? startAssociationOutboxWorker({
-              outbox: associationOutbox,
-              reporter: agentIndexReporter,
-            })
+        startBaseRecoveryWorker: sqlite?.baseRecoveryWorks && baseCrossChainAvailable
+          ? () =>
+              startBaseRecoveryWorkerFn({
+                resumeBaseRecovery: (options) => router.resumeBaseRecoveryJobs(options),
+                recoveryLimit,
+                intervalMs: baseRecoveryIntervalMs,
+              })
           : null,
-      openListener: () => {
-        const server = createHttpServer(handler);
-        if (typeof server.once !== 'function') {
-          server.listen(port);
-          return server;
-        }
-        return new Promise((resolve, reject) => {
-          const onError = (error) => {
-            server.off?.('listening', onListening);
-            try {
-              server.close();
-            } catch {}
-            reject(error);
-          };
-          const onListening = () => {
-            server.off?.('error', onError);
-            resolve(server);
-          };
-          server.once('error', onError);
-          server.once('listening', onListening);
-          try {
+        startBaseEvidenceWorker: () =>
+          sqlite?.baseEvidenceOutbox
+            ? startBaseEvidenceWorkerFn({
+                outbox: sqlite.baseEvidenceOutbox,
+                reporter: agentIndexReporter,
+                onConflict: (leased) => {
+                  const authority = sqlite.farmIntents.evidenceConflictAuthority({
+                    identity: leased.identity,
+                  });
+                  if (authority === 'v2') {
+                    return sqlite.farmIntents.blockEvidenceConflict(
+                      { identity: leased.identity },
+                      { transaction: false },
+                    );
+                  }
+                  if (authority === 'legacy') {
+                    return sqlite.farmExecutions.blockEvidenceConflict(
+                      { identity: leased.identity },
+                      { transaction: false },
+                    );
+                  }
+                  throw new Error('Base evidence conflict has no owning authority');
+                },
+              })
+            : null,
+        startAssociationWorker: () =>
+          associationOutbox
+            ? startAssociationOutboxWorker({
+                outbox: associationOutbox,
+                reporter: agentIndexReporter,
+              })
+            : null,
+        openListener: () => {
+          const server = createHttpServer(handler);
+          if (typeof server.once !== 'function') {
             server.listen(port);
-          } catch (error) {
-            onError(error);
+            return server;
           }
-        });
-      },
+          return new Promise((resolve, reject) => {
+            const onError = (error) => {
+              server.off?.('listening', onListening);
+              try {
+                server.close();
+              } catch {}
+              reject(error);
+            };
+            const onListening = () => {
+              server.off?.('error', onError);
+              resolve(server);
+            };
+            server.once('error', onError);
+            server.once('listening', onListening);
+            try {
+              server.listen(port);
+            } catch (error) {
+              onError(error);
+            }
+          });
+        },
+        logger,
       });
     } catch (error) {
       sweepController.abort();
