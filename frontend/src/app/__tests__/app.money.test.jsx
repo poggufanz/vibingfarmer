@@ -746,7 +746,6 @@ describe('/home & /agent route source: MyMoneyRoute moved to /home, /agent is no
   it('OpsConsole is not imported as a top-level lazy production route (kept only inside its own retired file)', () => {
     expect(src).not.toMatch(/const OpsConsole = lazy/)
   })
-
 })
 
 // P1 G5 (defi-gap-analysis §4.2/§5 item 4): the persistent "Active grant" widget. app.jsx is too
