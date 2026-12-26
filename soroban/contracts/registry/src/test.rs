@@ -1,41 +1,32 @@
 #![cfg(test)]
-use crate::types::AgentScope;
+use crate::types::RegistryError;
 use crate::{Registry, RegistryClient};
+use agent_account::types::{AgentScope, DataKey as AgentDataKey};
+use agent_account::AgentAccount;
 use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
-use soroban_sdk::{contract, contractimpl, symbol_short, Address, Env};
+use soroban_sdk::{Address, BytesN, Env};
 
-// Test-double agent: exposes the same `scope_of` the real agent_account wasm
-// exports (crate dep is impossible — sibling `__constructor` link collision).
-// `set_scope` exists ONLY here, to simulate a hostile source feeding the
-// registry a different owner for an already-recorded agent.
-#[contract]
-pub struct MockAgent;
-
-#[contractimpl]
-impl MockAgent {
-    pub fn __constructor(env: Env, scope: AgentScope) {
-        env.storage().instance().set(&symbol_short!("scope"), &scope);
-    }
-    pub fn scope_of(env: Env) -> AgentScope {
-        env.storage().instance().get(&symbol_short!("scope")).unwrap()
-    }
-    pub fn set_scope(env: Env, scope: AgentScope) {
-        env.storage().instance().set(&symbol_short!("scope"), &scope);
-    }
-}
-
-fn scope(env: &Env, owner: &Address) -> AgentScope {
+fn scope(env: &Env, owner: &Address, target: &Address, token: &Address, kind: u32) -> AgentScope {
     AgentScope {
         owner: owner.clone(),
-        vault: Address::generate(env),
-        token: Address::generate(env),
+        target: target.clone(),
+        token: token.clone(),
+        kind,
+        mint_recipient: BytesN::from_array(env, &[0u8; 32]),
+        destination_domain: 0,
         cap_per_period: 1_000_000_000,
         period_duration: 86_400,
         spent_in_period: 0,
         period_start: 0,
         expiry: 4_000_000_000,
         revoked: false,
+        per_execution_max: 500_000_000,
     }
+}
+
+fn sac_token(env: &Env) -> Address {
+    let admin = Address::generate(env);
+    env.register_stellar_asset_contract_v2(admin).address()
 }
 
 struct Setup {
@@ -48,12 +39,23 @@ struct Setup {
 
 fn setup() -> Setup {
     let env = Env::default();
+    env.mock_all_auths();
     let admin = Address::generate(&env);
     let id = env.register(Registry, (admin,));
     let registry = RegistryClient::new(&env, &id);
     let owner = Address::generate(&env);
-    let agent_scope = scope(&env, &owner);
-    let agent = env.register(MockAgent, (agent_scope.clone(),));
+    let token = sac_token(&env);
+    let vault = Address::generate(&env);
+    let agent_scope = scope(&env, &owner, &vault, &token, 0);
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            BytesN::from_array(&env, &[7u8; 32]),
+            agent_scope.clone(),
+            None::<Address>,
+        ),
+    );
     Setup {
         env,
         registry,
@@ -64,7 +66,7 @@ fn setup() -> Setup {
 }
 
 #[test]
-fn authorize_derives_record_from_agent_scope() {
+fn authorize_derives_record_from_real_agent_scope() {
     let s = setup();
     s.env.mock_all_auths();
 
@@ -72,10 +74,10 @@ fn authorize_derives_record_from_agent_scope() {
     // authorize emits exactly one event (SDK 26 events().all() = last invocation only).
     assert_eq!(s.env.events().all().events().len(), 1);
 
-    // Every stored field equals the agent contract's own scope — no caller input.
+    // Every stored field equals the real agent contract's own scope — no caller input.
     let rec = s.registry.record_of(&s.agent);
     assert_eq!(rec.owner, s.agent_scope.owner);
-    assert_eq!(rec.vault, s.agent_scope.vault);
+    assert_eq!(rec.vault, s.agent_scope.target);
     assert_eq!(rec.token, s.agent_scope.token);
     assert_eq!(rec.cap_per_period, s.agent_scope.cap_per_period);
     assert_eq!(rec.period_duration, s.agent_scope.period_duration);
@@ -83,6 +85,31 @@ fn authorize_derives_record_from_agent_scope() {
     assert!(!rec.revoked);
     assert!(!s.registry.is_revoked(&s.agent));
     assert!(s.registry.is_active(&s.agent));
+}
+
+#[test]
+fn authorize_rejects_non_vault_agent_kind() {
+    let s = setup();
+    s.env.mock_all_auths();
+    let token = sac_token(&s.env);
+    let messenger = Address::generate(&s.env);
+    let bridge_scope = scope(&s.env, &s.owner, &messenger, &token, 1);
+    let bridge = s.env.register(
+        AgentAccount,
+        (
+            s.owner.clone(),
+            BytesN::from_array(&s.env, &[9u8; 32]),
+            bridge_scope,
+            None::<Address>,
+        ),
+    );
+
+    assert_eq!(
+        s.registry.try_authorize(&bridge),
+        Err(Ok(RegistryError::NotVault))
+    );
+    assert!(s.registry.is_revoked(&bridge));
+    assert!(!s.registry.is_active(&bridge));
 }
 
 #[test]
@@ -101,12 +128,17 @@ fn authorize_rejects_owner_swap_for_existing_record() {
     s.env.mock_all_auths();
     s.registry.authorize(&s.agent);
 
-    // Attacker rewires the scope source to claim a different owner and
+    // Attacker rewires the real agent contract's stored scope to claim a different owner and
     // re-authorizes (fully authed) — the existing record must not flip owner.
     let attacker = Address::generate(&s.env);
     let mut hostile = s.agent_scope.clone();
-    hostile.owner = attacker.clone();
-    MockAgentClient::new(&s.env, &s.agent).set_scope(&hostile);
+    hostile.owner = attacker;
+    s.env.as_contract(&s.agent, || {
+        s.env
+            .storage()
+            .instance()
+            .set(&AgentDataKey::Scope, &hostile);
+    });
 
     assert!(s.registry.try_authorize(&s.agent).is_err());
     assert_eq!(s.registry.record_of(&s.agent).owner, s.owner);
@@ -129,8 +161,15 @@ fn is_active_is_fail_closed_and_tracks_revoke_and_expiry() {
     s.registry.revoke(&s.owner, &s.agent);
     assert!(!s.registry.is_active(&s.agent));
     assert!(s.registry.is_revoked(&s.agent));
-    // …but is METADATA ONLY: the agent contract's own scope is untouched.
-    assert!(!MockAgentClient::new(&s.env, &s.agent).scope_of().revoked);
+    // …but is METADATA ONLY: the real agent contract's own scope is untouched.
+    let current = s.env.as_contract(&s.agent, || {
+        s.env
+            .storage()
+            .instance()
+            .get::<_, AgentScope>(&AgentDataKey::Scope)
+            .unwrap()
+    });
+    assert!(!current.revoked);
 }
 
 #[test]

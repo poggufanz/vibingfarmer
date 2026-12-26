@@ -163,6 +163,10 @@ function assertPinnedConfig(config) {
   return policy;
 }
 
+export function validateCanonicalMandateConfig(config) {
+  return assertPinnedConfig(config);
+}
+
 function decodeCanonicalBase64(serializedApproval) {
   if (typeof serializedApproval !== 'string' || !serializedApproval
     || !BASE64_RE.test(serializedApproval)) {

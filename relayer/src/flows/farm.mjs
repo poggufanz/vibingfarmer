@@ -133,14 +133,20 @@ export function createFarmFlow({ watcher, orchestrator, domains }) {
           if (result?.status !== 'fulfilled') holdLater = true;
         } catch (reason) {
           holdLater = true;
+          const permanent = [
+            'BASE_DEPOSIT_RECONCILE_MISMATCH',
+            'BASE_DEPOSIT_RECONCILE_AMBIGUOUS',
+            'BASE_DEPOSIT_RECONCILE_VALIDATION',
+          ].includes(reason?.code);
           results.push({
             identity: allocation.identity,
             allocationId: allocation.identity.allocationId,
             pool: allocation.pool,
-            status: 'uncertain',
+            status: permanent ? 'uncertain' : 'held',
             reason,
-            reasonCode: 'base_reconciliation_ambiguous',
-            executionStatus: 'unknown',
+            reasonCode: permanent
+              ? 'base_reconciliation_ambiguous' : 'base_reconciliation_retryable',
+            executionStatus: permanent ? 'unknown' : 'confirming',
             custody: { location: 'agent' },
           });
         }

@@ -2,6 +2,7 @@ import { accessSync, constants as fsConstants, readFileSync, statSync } from 'no
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSecretEnvelope, parseSecretKeyring } from './secretEnvelope.mjs';
+import { loadDeploymentFacts } from './deploymentFacts.mjs';
 import {
   createLegacyMandateMigrationManifest,
   migrateLegacyMandates,
@@ -121,7 +122,11 @@ export async function runMigration(
     writeJsonLine(output?.stdout, resultOutput);
     return resultOutput;
   } catch (error) {
-    const code = error instanceof MigrationCliError ? error.code : 'MANDATE_MIGRATION_FAILED';
+    const code = error instanceof MigrationCliError
+      ? error.code
+      : error?.code === 'MANDATE_MIGRATION_CONFIG_INVALID'
+        ? 'MANDATE_MIGRATION_CONFIG_INVALID'
+        : 'MANDATE_MIGRATION_FAILED';
     logger.error(code, {});
     writeJsonLine(output?.stderr, { code });
     const failure = new MigrationCliError(code);
@@ -133,10 +138,34 @@ export async function runMigration(
 export const main = runMigration;
 export { MigrationCliError, parseArgs };
 
+export function deploymentMigrationConfig(
+  env = process.env,
+  { loadFacts = loadDeploymentFacts } = {},
+) {
+  const facts = loadFacts();
+  const origin = env?.RELAYER_PUBLIC_ORIGIN;
+  return {
+    publicOrigin: typeof origin === 'string' && origin ? origin : null,
+    base: {
+      chain: { id: facts?.base?.chainId },
+      mandatePolicy: facts?.base?.mandatePolicy,
+      baseCrossChainAvailable: facts?.base?.baseCrossChainAvailable,
+      hardenedDeployment: facts?.base?.hardenedDeployment,
+    },
+  };
+}
+
 const invokedDirectly = process.argv[1]
   && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 if (invokedDirectly) {
-  void runMigration(undefined, undefined, {
+  let config;
+  try {
+    config = deploymentMigrationConfig(process.env);
+  } catch {
+    config = undefined;
+  }
+  void runMigration(undefined, process.env, {
+    config,
     output: { stdout: process.stdout, stderr: process.stderr },
   }).catch(() => { process.exitCode = 1; });
 }

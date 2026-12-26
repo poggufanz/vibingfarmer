@@ -1,10 +1,137 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { Keypair } from '@stellar/stellar-sdk';
+import { loadConfig } from '../src/config.mjs';
+import { loadDeploymentFacts } from '../src/deploymentFacts.mjs';
 
 const root = join(import.meta.dirname, '..', '..');
 const dockerfile = readFileSync(join(root, 'relayer', 'Dockerfile'), 'utf8');
-const compose = readFileSync(join(root, 'deploy', 'docker-compose.yml'), 'utf8');
+const keeperDockerfile = readFileSync(join(root, 'keeper', 'Dockerfile'), 'utf8');
+const composeText = readFileSync(join(root, 'deploy', 'docker-compose.yml'), 'utf8');
+const relayerEnvText = readFileSync(join(root, 'deploy', 'relayer.env.example'), 'utf8');
+const radarEnvText = readFileSync(join(root, 'deploy', 'radar.env.example'), 'utf8');
+const tunnelEnvText = readFileSync(join(root, 'deploy', '.env.example'), 'utf8');
+
+function parseEnvFile(text) {
+  const parsed = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const index = line.indexOf('=');
+    if (index < 1) throw new Error(`invalid env line: ${line}`);
+    const key = line.slice(0, index).trim();
+    if (Object.hasOwn(parsed, key)) throw new Error(`duplicate env key: ${key}`);
+    parsed[key] = line.slice(index + 1).trim();
+  }
+  return parsed;
+}
+
+function parseCompose(text) {
+  const services = {};
+  let inServices = false;
+  let service = null;
+  let currentKey = null;
+  for (const raw of text.split(/\r?\n/)) {
+    if (!raw.trim() || raw.trim().startsWith('#')) continue;
+    const indent = raw.length - raw.trimStart().length;
+    const line = raw.trim();
+    if (indent === 0) {
+      inServices = line === 'services:';
+      service = null;
+      currentKey = null;
+      continue;
+    }
+    if (!inServices) continue;
+    if (indent === 2 && line.endsWith(':')) {
+      service = line.slice(0, -1);
+      services[service] = {
+        environment: {},
+        capDrop: [],
+        securityOpt: [],
+        tmpfs: [],
+        volumes: [],
+        ports: [],
+      };
+      currentKey = null;
+      continue;
+    }
+    if (!service) continue;
+    const entry = services[service];
+    if (indent === 4) {
+      const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+      if (!match) continue;
+      const [, key, value] = match;
+      currentKey = key;
+      if (key === 'env_file') entry.envFile = value;
+      else if (key === 'user') entry.user = value;
+      else if (key === 'read_only') entry.readOnly = value === 'true';
+      else if (key === 'cap_drop') {
+        entry.capDrop = value.replace(/^\[|\]$/g, '').split(',').map((v) => v.trim()).filter(Boolean);
+      } else if (key === 'security_opt') {
+        entry.securityOpt = value.replace(/^\[|\]$/g, '').split(',').map((v) => v.trim()).filter(Boolean);
+      } else if (key === 'command') entry.command = value;
+      else if (key === 'ports') entry.ports.push(value);
+      continue;
+    }
+    if (indent === 6) {
+      if (currentKey === 'environment') {
+        const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+        if (match) entry.environment[match[1]] = match[2];
+      } else if (line.startsWith('- ')) {
+        const value = line.slice(2).trim();
+        if (currentKey === 'tmpfs') entry.tmpfs.push(value);
+        if (currentKey === 'volumes') entry.volumes.push(value);
+        if (currentKey === 'ports') entry.ports.push(value);
+      }
+    }
+  }
+  return services;
+}
+
+const compose = parseCompose(composeText);
+const relayerEnv = parseEnvFile(relayerEnvText);
+const radarEnv = parseEnvFile(radarEnvText);
+const tunnelEnv = parseEnvFile(tunnelEnvText);
+
+function productionRelayerConfig() {
+  const keypair = Keypair.random();
+  const fillers = {
+    RELAYER_STELLAR_PUBLIC: keypair.publicKey(),
+    RELAYER_STELLAR_SECRET: keypair.secret(),
+    RELAYER_BASE_PRIVKEY: `0x${'11'.repeat(32)}`,
+    ZERODEV_PROJECT_ID: 'test-zerodev-project',
+    RELAYER_PROXY_KEY: 'a'.repeat(64),
+    RELAYER_PUBLIC_ORIGIN: 'https://relayer.example',
+    AGENT_INDEX_REPORTER_URL: 'https://index.example/api/agent-index',
+    AGENT_INDEX_REPORTER_SECRET: 'test-reporter-secret',
+    RELAYER_SESSION_KEY_ENCRYPTION_KEYS: `k1:${Buffer.alloc(32, 7).toString('base64')}`,
+  };
+  const env = {};
+  for (const [key, value] of Object.entries(relayerEnv)) {
+    if (!value.includes('FILL_ME')) {
+      env[key] = value;
+      continue;
+    }
+    if (!Object.hasOwn(fillers, key)) throw new Error(`no valid test value for placeholder ${key}`);
+    env[key] = fillers[key];
+  }
+  Object.assign(env, compose.relayer.environment);
+  const realFacts = loadDeploymentFacts();
+  const facts = {
+    ...realFacts,
+    stellar: { ...realFacts.stellar, relayerPublic: keypair.publicKey() },
+  };
+  return loadConfig(env, { loadDeploymentFactsFn: () => facts });
+}
 
 describe('Task 16 container contract', () => {
   it('uses Node 24, the official node user, owned copies, and tracked deployment facts', () => {
@@ -15,16 +142,310 @@ describe('Task 16 container contract', () => {
     expect(dockerfile).not.toMatch(/\.env|\.dev\.vars|SECRET|PRIVATE_KEY/);
   });
 
-  it('pins the hardened Compose runtime and keeps env-file tests overrideable', () => {
-    expect(compose).toMatch(/context:\s+\.\./);
-    expect(compose).toMatch(/env_file:\s*\$\{RELAYER_ENV_FILE:-\.env\}/);
-    expect(compose).toMatch(/user:\s*["']?1000:1000/);
-    expect(compose).toMatch(/read_only:\s*true/);
-    expect(compose).toMatch(/cap_drop:\s*\[?ALL/);
-    expect(compose).toMatch(/no-new-privileges:true/);
-    expect(compose).toMatch(/\/tmp/);
-    expect(compose).toMatch(/relayer-data:\/data/);
-    expect(compose).not.toMatch(/^\s+ports:/m);
-    expect(compose).not.toContain('deploy/.env');
+  it('hardens the radar image to the same non-root read-only contract', () => {
+    expect(keeperDockerfile).toMatch(/^FROM node:24-slim/m);
+    expect(keeperDockerfile).toMatch(/USER node/);
+    expect(keeperDockerfile).toMatch(/COPY --chown=node:node/);
+    expect(keeperDockerfile).not.toMatch(/\.env|\.dev\.vars|SECRET|PRIVATE_KEY/);
+  });
+
+  it('pins the hardened Compose runtime with separate overrideable env files', () => {
+    expect(compose.relayer.envFile).toBe('${RELAYER_ENV_FILE:-relayer.env}');
+    expect(compose.radar.envFile).toBe('${RADAR_ENV_FILE:-radar.env}');
+    expect(compose.relayer.envFile).not.toBe(compose.radar.envFile);
+    expect(compose.relayer.environment.NODE_ENV).toBe('production');
+    expect(compose.relayer.environment.RELAYER_DB_PATH).toBe('/data/relayer.db');
+    for (const name of ['relayer', 'radar']) {
+      expect(compose[name].user).toMatch(/^["']?1000:1000["']?$/);
+      expect(compose[name].readOnly).toBe(true);
+      expect(compose[name].capDrop).toEqual(['ALL']);
+      expect(compose[name].securityOpt).toContain('no-new-privileges:true');
+      expect(compose[name].tmpfs).toContain('/tmp');
+      expect(compose[name].ports).toEqual([]);
+    }
+    expect(compose.relayer.volumes).toContain('relayer-data:/data');
+    expect(compose.cloudflared.command).toContain('${CLOUDFLARED_TUNNEL_TOKEN}');
+  });
+
+  it('keeps .env limited to the tunnel token and rejects real env files while tracking examples', () => {
+    expect(Object.keys(tunnelEnv)).toEqual(['CLOUDFLARED_TUNNEL_TOKEN']);
+    const check = (path) => spawnSync(
+      'git', ['check-ignore', '--no-index', path], { cwd: root, encoding: 'utf8' },
+    ).status;
+    expect(check('deploy/.env')).toBe(0);
+    expect(check('deploy/relayer.env')).toBe(0);
+    expect(check('deploy/radar.env')).toBe(0);
+    expect(check('deploy/.env.example')).toBe(1);
+    expect(check('deploy/relayer.env.example')).toBe(1);
+    expect(check('deploy/radar.env.example')).toBe(1);
+  });
+
+  it('accepts the production relayer example after placeholders are filled with valid test values', () => {
+    for (const key of [
+      'NODE_ENV', 'SOROBAN_RPC_URL', 'STELLAR_NETWORK_PASSPHRASE',
+      'RELAYER_STELLAR_SECRET', 'RELAYER_BASE_PRIVKEY', 'ZERODEV_PROJECT_ID',
+      'IRIS_URL', 'RELAYER_PUBLIC_ORIGIN', 'AGENT_INDEX_REPORTER_URL',
+      'AGENT_INDEX_REPORTER_SCHEMA', 'AGENT_INDEX_REPORTER_SECRET',
+      'RELAYER_PROXY_KEY', 'RELAYER_DB_PATH', 'RELAYER_SESSION_KEY_ENCRYPTION_KEYS',
+    ]) {
+      expect(relayerEnv).toHaveProperty(key);
+      expect(relayerEnv[key]).not.toBe('');
+    }
+    expect(relayerEnv).not.toHaveProperty('STELLAR_KEEPER_SECRET');
+    const config = productionRelayerConfig();
+    expect(config.mode).toBe('production');
+    expect(config.publicOrigin).toBe('https://relayer.example');
+    expect(config.reporter).toMatchObject({ schema: 1, hasSecret: true });
+    expect(config.readiness.ready).toBe(true);
+  });
+
+  it('keeps radar secrets out of the relayer example and relayer secrets out of the radar example', () => {
+    const radarRequired = [
+      'SOROBAN_RPC_URL', 'NETWORK_PASSPHRASE', 'VAULT_ADDRESS', 'POOL_1', 'USDC',
+      'STELLAR_KEEPER_SECRET',
+    ];
+    for (const key of radarRequired) {
+      expect(radarEnv).toHaveProperty(key);
+      expect(radarEnv[key]).not.toBe('');
+    }
+    expect(relayerEnv).not.toHaveProperty('STELLAR_KEEPER_SECRET');
+    for (const key of [
+      'RELAYER_STELLAR_SECRET', 'RELAYER_STELLAR_PUBLIC', 'RELAYER_BASE_PRIVKEY',
+      'ZERODEV_PROJECT_ID', 'RELAYER_PROXY_KEY', 'RELAYER_PROXY_KEY_PREVIOUS',
+      'AGENT_INDEX_REPORTER_SECRET', 'RELAYER_SESSION_KEY_ENCRYPTION_KEYS', 'IRIS_URL',
+    ]) {
+      expect(radarEnv).not.toHaveProperty(key);
+    }
+  });
+
+  it('documents the split migration and rollback without printing env values', () => {
+    const docPath = join(root, 'deploy', 'README.md');
+    expect(existsSync(docPath)).toBe(true);
+    const doc = readFileSync(docPath, 'utf8');
+    expect(doc).toMatch(/relayer\.env/);
+    expect(doc).toMatch(/radar\.env/);
+    expect(doc).toMatch(/rollback|kembali/i);
+  });
+});
+
+const README = readFileSync(join(root, 'deploy', 'README.md'), 'utf8');
+const KEEPER_ENV_KEYS = [
+  'AGENT_INDEX_INGEST_SECRET',
+  'AGENT_INDEX_URL',
+  'BLND',
+  'COOLDOWN_S',
+  'LIFEBOAT_ALL_CLEAR_LEDGERS',
+  'LIFEBOAT_LIQ_DROP_ENGAGE_BPS',
+  'LIFEBOAT_ORACLE_DIV_ENGAGE_BPS',
+  'LIFEBOAT_ORACLE_DIV_RESUME_BPS',
+  'LIFEBOAT_REF_PRICE',
+  'LIFEBOAT_REF_URLS',
+  'LIFEBOAT_UTIL_ENGAGE_BPS',
+  'LIFEBOAT_UTIL_RESUME_BPS',
+  'MIN_COMPOUND',
+  'NETWORK_PASSPHRASE',
+  'POOL_1',
+  'POOL_2',
+  'POOL_ORACLE',
+  'REBALANCE_BPS',
+  'SLIPPAGE_BPS',
+  'SOROBAN_RPC_URL',
+  'SOROSWAP_ROUTER',
+  'STELLAR_KEEPER_SECRET',
+  'STRATEGY_1',
+  'STRATEGY_2',
+  'USDC',
+  'VAULT_ADDRESS',
+];
+const RELAYER_ENV_KEYS = [
+  'AGENT_INDEX_REPORTER_SCHEMA',
+  'AGENT_INDEX_REPORTER_SECRET',
+  'AGENT_INDEX_REPORTER_URL',
+  'BASE_EXIT_SWEEPER_ADDRESS',
+  'BASE_SEPOLIA_RPC_URL',
+  'IRIS_URL',
+  'NODE_ENV',
+  'RELAYER_ALLOW_OPEN_PROXY',
+  'RELAYER_BASE_PRIVKEY',
+  'RELAYER_DEBUG_ERRORS',
+  'RELAYER_DB_PATH',
+  'RELAYER_INGRESS_MAX_PER_MIN',
+  'RELAYER_INGRESS_WINDOW_MS',
+  'RELAYER_OFFLINE_KEY_MIGRATION',
+  'RELAYER_PROXY_KEY',
+  'RELAYER_PROXY_KEY_PREVIOUS',
+  'RELAYER_PUBLIC_ORIGIN',
+  'RELAYER_SESSION_KEY_ENCRYPTION_KEYS',
+  'RELAYER_STELLAR_PUBLIC',
+  'RELAYER_STELLAR_SECRET',
+  'RELAYER_STORE_PATH',
+  'SOROBAN_RPC_URL',
+  'STELLAR_NETWORK_PASSPHRASE',
+  'YIELD_ROUTER_ADDRESS',
+  'ZERODEV_PROJECT_ID',
+];
+const SHARED_ENV_KEYS = ['SOROBAN_RPC_URL'];
+const KEEPER_SECRET_KEYS = ['STELLAR_KEEPER_SECRET', 'AGENT_INDEX_INGEST_SECRET'];
+const RELAYER_SECRET_KEYS = [
+  'RELAYER_STELLAR_SECRET', 'RELAYER_BASE_PRIVKEY', 'RELAYER_PROXY_KEY',
+  'RELAYER_PROXY_KEY_PREVIOUS', 'AGENT_INDEX_REPORTER_SECRET',
+  'RELAYER_SESSION_KEY_ENCRYPTION_KEYS',
+];
+const TUNNEL_KEY = 'CLOUDFLARED_TUNNEL_TOKEN';
+const UNMATCHED_KEY = 'ORPHAN_UNMATCHED_KEY';
+
+function readmeBashBlocks(markdown) {
+  return [...markdown.matchAll(/```bash\n([\s\S]*?)```/g)].map((match) => match[1]);
+}
+
+function readmeBashBlock(markdown, predicate, label) {
+  const block = readmeBashBlocks(markdown).find(predicate);
+  if (!block) throw new Error(`README bash block not found: ${label}`);
+  return block;
+}
+
+function fakePreSplitEnv() {
+  const values = {
+    [TUNNEL_KEY]: 'cloudflare-tunnel-token-SENTINEL',
+    [UNMATCHED_KEY]: 'orphan-value-SENTINEL',
+  };
+  for (const key of [...KEEPER_ENV_KEYS, ...RELAYER_ENV_KEYS]) {
+    if (Object.hasOwn(values, key)) continue;
+    values[key] = `${key.toLowerCase()}-value`;
+  }
+  for (const key of KEEPER_SECRET_KEYS) values[key] = `keeper-${key}-SENTINEL`;
+  for (const key of RELAYER_SECRET_KEYS) values[key] = `relayer-${key}-SENTINEL`;
+  return values;
+}
+
+function writeEnvLines(path, values) {
+  const order = [TUNNEL_KEY, UNMATCHED_KEY, ...KEEPER_ENV_KEYS, ...RELAYER_ENV_KEYS];
+  const seen = new Set();
+  const lines = [];
+  for (const key of order) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    lines.push(`${key}=${values[key]}`);
+  }
+  writeFileSync(path, `${lines.join('\n')}\n`);
+}
+
+describe('deploy README env split instructions', () => {
+  it('executes the split, comparison, and unmatched-key commands on a fake env without leaking values', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vf-deploy-split-'));
+    const fake = fakePreSplitEnv();
+    writeEnvLines(join(directory, '.env'), fake);
+    copyFileSync(join(root, 'deploy', 'relayer.env.example'), join(directory, 'relayer.env.example'));
+    copyFileSync(join(root, 'deploy', 'radar.env.example'), join(directory, 'radar.env.example'));
+
+    const splitBlock = readmeBashBlock(
+      README,
+      (block) => block.includes('cp -p .env .env.pre-split'),
+      'split',
+    );
+    const unmatchedBlock = readmeBashBlock(
+      README,
+      (block) => block.includes('/tmp/pre-split.keys') && block.includes('comm -23'),
+      'unmatched keys',
+    );
+    const compareBlock = readmeBashBlock(
+      README,
+      (block) => block.includes('relayer.env.example') && block.includes('radar.env.example'),
+      'comparison',
+    );
+    expect(compareBlock).not.toContain('deploy/relayer.env.example');
+    expect(compareBlock).not.toContain('deploy/radar.env.example');
+
+    const run = (block) => spawnSync(
+      'bash',
+      ['-euo', 'pipefail', '-c', block.replaceAll('/opt/vibingfarmer/deploy', directory)],
+      { cwd: directory, encoding: 'utf8' },
+    );
+
+    const split = run(splitBlock);
+    expect(split.status, split.stderr).toBe(0);
+
+    const env = parseEnvFile(readFileSync(join(directory, '.env'), 'utf8'));
+    const relayer = parseEnvFile(readFileSync(join(directory, 'relayer.env'), 'utf8'));
+    const radar = parseEnvFile(readFileSync(join(directory, 'radar.env'), 'utf8'));
+
+    expect(Object.keys(env)).toEqual([TUNNEL_KEY]);
+    expect(env[TUNNEL_KEY]).toBe(fake[TUNNEL_KEY]);
+    for (const key of KEEPER_ENV_KEYS) {
+      expect(radar, `radar.env missing ${key}`).toHaveProperty(key, fake[key]);
+      if (!SHARED_ENV_KEYS.includes(key)) {
+        expect(relayer, `relayer.env must not contain keeper key ${key}`).not.toHaveProperty(key);
+      }
+    }
+    for (const key of RELAYER_ENV_KEYS) {
+      expect(relayer, `relayer.env missing ${key}`).toHaveProperty(key, fake[key]);
+      if (!SHARED_ENV_KEYS.includes(key)) {
+        expect(radar, `radar.env must not contain relayer key ${key}`).not.toHaveProperty(key);
+      }
+    }
+    for (const key of [UNMATCHED_KEY]) {
+      expect(env).not.toHaveProperty(key);
+      expect(relayer).not.toHaveProperty(key);
+      expect(radar).not.toHaveProperty(key);
+    }
+
+    const relayerText = readFileSync(join(directory, 'relayer.env'), 'utf8');
+    const radarText = readFileSync(join(directory, 'radar.env'), 'utf8');
+    const tunnelText = readFileSync(join(directory, '.env'), 'utf8');
+    for (const key of KEEPER_SECRET_KEYS) {
+      expect(relayerText).not.toContain(fake[key]);
+      expect(tunnelText).not.toContain(fake[key]);
+    }
+    for (const key of RELAYER_SECRET_KEYS) {
+      expect(radarText).not.toContain(fake[key]);
+      expect(tunnelText).not.toContain(fake[key]);
+    }
+    expect(relayerText).not.toContain(fake[TUNNEL_KEY]);
+    expect(radarText).not.toContain(fake[TUNNEL_KEY]);
+
+    const unmatched = run(unmatchedBlock);
+    expect(unmatched.status, unmatched.stderr).toBe(0);
+    expect(unmatched.stdout.trim().split(/\r?\n/)).toEqual([UNMATCHED_KEY]);
+    expect(`${unmatched.stdout}${unmatched.stderr}`).not.toContain(fake[UNMATCHED_KEY]);
+
+    const compare = run(compareBlock);
+    expect(compare.status, compare.stderr).toBe(0);
+    expect(compare.stdout).toBe('');
+  });
+
+  it('keeps documented keeper keys aligned with every env key read by keeper source', () => {
+    const source = readFileSync(join(root, 'keeper', 'src', 'chain.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'index.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'lifeboat.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'radar.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'refprices.js'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'radar-runner.mjs'), 'utf8')
+      + readFileSync(join(root, 'keeper', 'src', 'agentIndex.js'), 'utf8');
+    const used = new Set();
+    for (const match of source.matchAll(/\benv(?:\?\.|\.)([A-Z][A-Z0-9_]*)/g)) {
+      used.add(match[1]);
+    }
+    for (const match of source.matchAll(/\bnum\('([A-Z][A-Z0-9_]*)'/g)) {
+      used.add(match[1]);
+    }
+    for (const key of ['LIFEBOAT_REF_PRICE', 'POOL_2', 'BLND', 'COOLDOWN_S', 'MIN_COMPOUND',
+      'REBALANCE_BPS', 'SLIPPAGE_BPS', 'SOROSWAP_ROUTER']) {
+      expect(KEEPER_ENV_KEYS).toContain(key);
+    }
+    expect([...used].filter((key) => !KEEPER_ENV_KEYS.includes(key))).toEqual([]);
+    expect(KEEPER_ENV_KEYS.filter((key) => !used.has(key))).toEqual([]);
+  });
+
+  it('documents a restart that rebuilds the radar image after keeper/Dockerfile changes', () => {
+    const service = readFileSync(join(root, 'deploy', 'vibingfarmer.service'), 'utf8');
+    expect(service).toMatch(/Type=oneshot/);
+    expect(service).toMatch(/RemainAfterExit=true/);
+    expect(service).toMatch(/ExecStart=.*docker compose up -d --build/);
+    expect(service).toMatch(/ExecStop=.*docker compose down/);
+    expect(README).toMatch(/keeper\/Dockerfile/);
+    expect(README).toMatch(/systemctl restart vibingfarmer\.service/);
+    expect(README).toMatch(/docker compose up -d --build/);
+    expect(README).toMatch(/docker compose restart/);
+    expect(README).toMatch(/rebuil|build ulang|membangun ulang/i);
   });
 });
