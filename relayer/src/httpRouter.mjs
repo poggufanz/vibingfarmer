@@ -300,8 +300,38 @@ export function createRelayerRouter({
   unwindEvidenceRetryMs = 300_000,
   nowMs = () => Date.now(),
   logger = createSafeLogger({ sink: () => {} }),
+  trackBackgroundWork = null,
+  isShuttingDown = null,
 }) {
   const baseExecutionAvailable = publicRuntime?.baseCrossChainAvailable === true;
+  const shutdownRequested = () => (typeof isShuttingDown === 'function' ? isShuttingDown() === true : false);
+  const trackBackground = (work) => {
+    if (typeof trackBackgroundWork === 'function') {
+      try { trackBackgroundWork(work); } catch {}
+    }
+    return work;
+  };
+  function scheduleDetachedTask(task) {
+    if (shutdownRequested()) return null;
+    const work = new Promise((resolve) => {
+      queueMicrotask(() => {
+        if (shutdownRequested()) {
+          resolve();
+          return;
+        }
+        let result;
+        try {
+          result = task();
+        } catch {
+          resolve();
+          return;
+        }
+        Promise.resolve(result).catch(() => {}).then(() => resolve());
+      });
+    });
+    trackBackground(work);
+    return work;
+  }
   const activeMandateActivations = new Map();
   const activeMandateRegistrations = new Map();
   const activeIntentDeliveries = new Map();
@@ -361,31 +391,35 @@ export function createRelayerRouter({
   }
 
   function scheduleActivationRetry() {
-    if (activationRetryTimer !== null || activationRetryRunning || !activationRetryRequested
-      || mandateActivationQueue.state === 'stopped') return;
-    activationRetryTimer = setTimeout(async () => {
+    if (shutdownRequested() || activationRetryTimer !== null || activationRetryRunning
+      || !activationRetryRequested || mandateActivationQueue.state === 'stopped') return;
+    activationRetryTimer = setTimeout(() => {
       activationRetryTimer = null;
+      if (shutdownRequested()) return;
       if (activationRetryRunning) {
         activationRetryRequested = true;
         return;
       }
       activationRetryRunning = true;
       activationRetryRequested = false;
-      try {
-        await resumeMandateActivations();
-        const remaining = await mandateActivations?.listRecoverable?.({
-          nowSeconds: nowSeconds(),
-          limit: 1,
-        });
-        if (Array.isArray(remaining) && remaining.length > 0) activationRetryRequested = true;
-        else activationRetryRequested = false;
-      } catch {
-        activationRetryRequested = true;
-        try { logger.error('MANDATE_ACTIVATION_RETRY_FAILED', { state: 'recovery' }); } catch {}
-      } finally {
-        activationRetryRunning = false;
-        scheduleActivationRetry();
-      }
+      const work = (async () => {
+        try {
+          await resumeMandateActivations();
+          const remaining = await mandateActivations?.listRecoverable?.({
+            nowSeconds: nowSeconds(),
+            limit: 1,
+          });
+          if (Array.isArray(remaining) && remaining.length > 0) activationRetryRequested = true;
+          else activationRetryRequested = false;
+        } catch {
+          activationRetryRequested = true;
+          try { logger.error('MANDATE_ACTIVATION_RETRY_FAILED', { state: 'recovery' }); } catch {}
+        } finally {
+          activationRetryRunning = false;
+          scheduleActivationRetry();
+        }
+      })();
+      trackBackground(work);
     }, ACTIVATION_RETRY_DELAY_MS);
     activationRetryTimer?.unref?.();
   }
@@ -637,7 +671,7 @@ export function createRelayerRouter({
   }
 
   function dispatchMandateActivation(identity) {
-    if (!baseExecutionAvailable) return Promise.resolve(false);
+    if (!baseExecutionAvailable || shutdownRequested()) return Promise.resolve(false);
     const key = activationIdentityKey(identity);
     const active = activeMandateActivations.get(key);
     if (active) return active;
@@ -1810,12 +1844,27 @@ export function createRelayerRouter({
 
   function scheduleBaseRecoveryWork(record, claim) {
     if (!baseRecoveryExecutor || typeof baseRecoveryExecutor.run !== 'function'
-        || !record?.workId || activeBaseRecoveryWork.has(record.workId)) return;
-    const running = Promise.resolve()
-      .then(() => baseRecoveryExecutor.run(record.workId, { claim }))
-      .catch(() => null)
-      .finally(() => activeBaseRecoveryWork.delete(record.workId));
-    activeBaseRecoveryWork.set(record.workId, running);
+        || !record?.workId || activeBaseRecoveryWork.has(record.workId)
+        || shutdownRequested()) return;
+    const { workId } = record;
+    const running = new Promise((resolve) => {
+      queueMicrotask(() => {
+        if (shutdownRequested()) {
+          resolve(null);
+          return;
+        }
+        let result;
+        try {
+          result = baseRecoveryExecutor.run(workId, { claim });
+        } catch {
+          resolve(null);
+          return;
+        }
+        Promise.resolve(result).catch(() => null).then(resolve);
+      });
+    }).finally(() => activeBaseRecoveryWork.delete(workId));
+    activeBaseRecoveryWork.set(workId, running);
+    trackBackground(running);
   }
 
   async function handleFarmRecover(req, res) {
@@ -2064,14 +2113,12 @@ export function createRelayerRouter({
     }
     if (!attached.duplicate && typeof relayForwardMint === 'function') {
       const record = attached.record;
-      queueMicrotask(() => {
-        void Promise.resolve(relayForwardMint({
-          execId: record.relayExecId,
-          sourceDomain: record.expectation.sourceDomain,
-          burnTxHash: record.burnTxHash,
-          expectation: record.expectation,
-        })).catch(() => {});
-      });
+      scheduleDetachedTask(() => relayForwardMint({
+        execId: record.relayExecId,
+        sourceDomain: record.expectation.sourceDomain,
+        burnTxHash: record.burnTxHash,
+        expectation: record.expectation,
+      }));
     }
     return sendJson(res, 202, {
       jobId: intent.jobId,
@@ -2362,14 +2409,12 @@ export function createRelayerRouter({
       });
       stopHeartbeat();
       if (!attached.duplicate) {
-        queueMicrotask(() => {
-          void Promise.resolve(relayReverseMint({
-            execId: `unwind:${jobId}`,
-            sourceDomain: 6,
-            burnTxHash: unwindTxHash,
-            expectation,
-          })).catch(() => {});
-        });
+        scheduleDetachedTask(() => relayReverseMint({
+          execId: `unwind:${jobId}`,
+          sourceDomain: 6,
+          burnTxHash: unwindTxHash,
+          expectation,
+        }));
       }
       return sendJson(res, 202, attached.record);
     } catch (error) {

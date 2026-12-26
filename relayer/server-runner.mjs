@@ -19,6 +19,13 @@ export async function runRelayer({
 } = {}) {
   let server = null;
   let serverClosed = false;
+  let signalShutdown = null;
+  const signalHandlers = [];
+  const cleanupSignalHandlers = () => {
+    for (const [signal, handler] of signalHandlers) {
+      try { processLike.removeListener?.(signal, handler); } catch {}
+    }
+  };
   const closeServer = () => {
     if (!server || serverClosed) return;
     serverClosed = true;
@@ -48,14 +55,6 @@ export async function runRelayer({
       await preflightFn({ config, env, logger });
       server = createServerFn(config);
     }
-    const listener = await server.listen(port);
-    let signalShutdown = null;
-    const signalHandlers = [];
-    const cleanupSignalHandlers = () => {
-      for (const [signal, handler] of signalHandlers) {
-        try { processLike.removeListener?.(signal, handler); } catch {}
-      }
-    };
     const requestShutdown = () => {
       if (signalShutdown) return signalShutdown;
       signalShutdown = (async () => {
@@ -80,6 +79,8 @@ export async function runRelayer({
       })();
       return signalShutdown;
     };
+    // Install signal handlers before listener startup can have launched recovery work. A signal
+    // arriving while startup is still pending still drives the same production shutdown path.
     if (typeof processLike.on === 'function') {
       for (const signal of ['SIGTERM', 'SIGINT']) {
         const handler = () => { void requestShutdown(); };
@@ -87,9 +88,19 @@ export async function runRelayer({
         processLike.on(signal, handler);
       }
     }
+    const listener = await server.listen(port);
+    if (signalShutdown) {
+      await signalShutdown;
+      return { ok: false, code: 'RELAYER_SHUTDOWN_REQUESTED' };
+    }
     try { logger.info('RELAYER_LISTENING', { port }); } catch {}
     return { ok: true, config, server, listener, shutdown: requestShutdown };
   } catch (error) {
+    cleanupSignalHandlers();
+    if (signalShutdown) {
+      try { await signalShutdown; } catch {}
+      return { ok: false, code: 'RELAYER_SHUTDOWN_REQUESTED' };
+    }
     closeServer();
     const code = error?.code === 'RUNTIME_PREFLIGHT_FAILED'
       ? error.reasonCode || 'RUNTIME_PREFLIGHT_FAILED'

@@ -6,7 +6,7 @@ import path from 'node:path';
 const relayerDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const runnerUrl = pathToFileURL(path.join(relayerDir, 'server-runner.mjs')).href;
 
-function childSource() {
+function childSource({ startupStall = false } = {}) {
   return `
     import { runRelayer } from ${JSON.stringify(runnerUrl)};
     let shutdownCalls = 0;
@@ -19,7 +19,7 @@ function childSource() {
     };
     const server = {
       async listen() {
-        return listener;
+        ${startupStall ? "console.log('STARTUP_WORK_STARTED'); await new Promise(() => {});" : 'return listener;'}
       },
       async shutdown({ timeoutMs }) {
         shutdownCalls += 1;
@@ -46,9 +46,9 @@ function childSource() {
   `;
 }
 
-function spawnAndSignal(signal, { repeat = false } = {}) {
+function spawnAndSignal(signal, { repeat = false, startupStall = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '--eval', childSource()], {
+    const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '--eval', childSource({ startupStall })], {
       cwd: relayerDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { PATH: process.env.PATH, NODE_ENV: 'development' },
@@ -62,7 +62,8 @@ function spawnAndSignal(signal, { repeat = false } = {}) {
     }, 5_000);
     child.stdout.on('data', (chunk) => {
       stdout += chunk.toString();
-      if (!signaled && stdout.includes('READY')) {
+      const readyMarker = startupStall ? 'STARTUP_WORK_STARTED' : 'READY';
+      if (!signaled && stdout.includes(readyMarker)) {
         signaled = true;
         child.kill(signal);
         if (repeat) child.kill(signal);
@@ -90,6 +91,22 @@ describe('production runner process signals', () => {
       expect(result.code).toBe(0);
       expect(result.stderr).toBe('');
       expect(result.stdout).toContain('READY');
+      expect(result.stdout).toContain('SHUTDOWN_START:4321:1');
+      expect(result.stdout).toContain('SHUTDOWN_DONE:1');
+      expect(result.stdout).not.toContain('FALLBACK_SERVER_CLOSE');
+      expect(result.stdout).not.toContain('LOG:RELAYER_SHUTDOWN_FAILED');
+    },
+    10_000,
+  );
+
+  it.each(['SIGTERM', 'SIGINT'])(
+    'handles %s during startup by invoking production shutdown and exiting cleanly',
+    async (signal) => {
+      const result = await spawnAndSignal(signal, { startupStall: true });
+
+      expect(result.exitSignal).toBeNull();
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('STARTUP_WORK_STARTED');
       expect(result.stdout).toContain('SHUTDOWN_START:4321:1');
       expect(result.stdout).toContain('SHUTDOWN_DONE:1');
       expect(result.stdout).not.toContain('FALLBACK_SERVER_CLOSE');

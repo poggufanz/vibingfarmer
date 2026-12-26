@@ -2602,6 +2602,106 @@ describe('Task 14 bounded Base recovery startup composition', () => {
     expect(wallet.writeContract).toHaveBeenCalledTimes(1);
   });
 
+  it('holds direct submitMintBase when shutdown starts before the submit fence', async () => {
+    const fixture = validMintCctpFixture();
+    const messageDigest = createHash('sha256')
+      .update(Buffer.from(fixture.messageHex.slice(2), 'hex'))
+      .digest('hex');
+    const attestationDigest = createHash('sha256')
+      .update(Buffer.from(fixture.attestationHex.slice(2), 'hex'))
+      .digest('hex');
+    const claimed = {
+      ...fixture,
+      state: 'attested',
+      leaseToken: 'cc'.repeat(32),
+      burnTxHash: '66'.repeat(32),
+      expectationDigest: '77'.repeat(32),
+      messageDigest,
+      attestationDigest,
+    };
+    const send = vi.fn(async () => `0x${'aa'.repeat(32)}`);
+    const markMintSubmitting = vi.fn(() => ({ ...claimed, state: 'mint_submitting' }));
+    const cctpRelays = {
+      get: vi.fn(() => claimed),
+      claim: vi.fn(() => claimed),
+      markMintSubmitting,
+      release: vi.fn(),
+    };
+    const operations = serverModule.createConcreteBaseRecoveryOperations({
+      config: { base: { baseCrossChainAvailable: true, walletClient: { writeContract: send } } },
+      cctpRelays,
+      farmIntents: { getByJob: () => ({ relayExecId: 'exec-1' }) },
+      isShuttingDown: () => true,
+    });
+    const result = await operations.submitMint(recoveryCctpContext());
+    expect(result).toEqual({ state: 'held', reasonCode: 'cctp-mint-shutdown' });
+    expect(markMintSubmitting).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('holds direct submitMintBase when shutdown starts during pre-send authority renewal', async () => {
+    const fixture = validMintCctpFixture();
+    const messageDigest = createHash('sha256')
+      .update(Buffer.from(fixture.messageHex.slice(2), 'hex'))
+      .digest('hex');
+    const attestationDigest = createHash('sha256')
+      .update(Buffer.from(fixture.attestationHex.slice(2), 'hex'))
+      .digest('hex');
+    const immutableBundle = {
+      ...recoveryCctpBundle(),
+      phases: {
+        cctp_burn: {
+          evidence: {
+            burnTxHash: '66'.repeat(32),
+            expectationDigest: '77'.repeat(32),
+          },
+        },
+        cctp_attestation: {
+          evidence: {
+            burnTxHash: '66'.repeat(32),
+            expectationDigest: '77'.repeat(32),
+            messageDigest: `0x${messageDigest}`,
+            attestationDigest: `0x${attestationDigest}`,
+            nonce: fixture.nonceHex,
+          },
+        },
+      },
+    };
+    const claimed = {
+      ...fixture,
+      state: 'attested',
+      leaseToken: 'cc'.repeat(32),
+      burnTxHash: '66'.repeat(32),
+      expectationDigest: '77'.repeat(32),
+      messageDigest,
+      attestationDigest,
+    };
+    let shuttingDown = false;
+    const send = vi.fn(async () => `0x${'aa'.repeat(32)}`);
+    const markMintSubmitting = vi.fn(() => ({ ...claimed, state: 'mint_submitting' }));
+    const cctpRelays = {
+      get: vi.fn(() => claimed),
+      claim: vi.fn(() => claimed),
+      markMintSubmitting,
+      release: vi.fn(),
+    };
+    const operations = serverModule.createConcreteBaseRecoveryOperations({
+      config: { base: { baseCrossChainAvailable: true, walletClient: { writeContract: send } } },
+      cctpRelays,
+      farmIntents: { getByJob: () => ({ relayExecId: 'exec-1' }) },
+      isShuttingDown: () => shuttingDown,
+    });
+    const result = await operations.submitMint(
+      recoveryCctpContext({
+        bundle: immutableBundle,
+        renewAuthority: vi.fn(async () => { shuttingDown = true; }),
+      }),
+    );
+    expect(result).toEqual({ state: 'held', reasonCode: 'cctp-mint-shutdown' });
+    expect(markMintSubmitting).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('projects a pre-send dual-lease loss as D1 unknown without sending', async () => {
     const fixture = validMintCctpFixture();
     const messageDigest = createHash('sha256')

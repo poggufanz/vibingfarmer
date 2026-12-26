@@ -254,9 +254,13 @@ export async function startVerifiedRelayer({
   startAssociationWorker = null,
   startWorker = null,
   openListener,
+  isShuttingDown = () => false,
 }) {
+  const shutdownRequested = () => (typeof isShuttingDown === 'function' ? isShuttingDown() === true : false);
   await verifyReadiness();
+  if (shutdownRequested()) throw new Error('relayer shutdown requested during startup');
   await resumeMandateActivations();
+  if (shutdownRequested()) throw new Error('relayer shutdown requested during startup');
   // Startup recovery continues in the background: a slow Iris attestation row must not delay
   // listener startup or GET /config. The watcher's single-flight sweep still guarantees only one
   // pass runs at a time, and the server's close path aborts it cleanly.
@@ -278,6 +282,7 @@ export async function startVerifiedRelayer({
   await resumeUnwindJobs();
   await resumeBaseRecovery();
   await resumeFarmJobs();
+  if (shutdownRequested()) throw new Error('relayer shutdown requested during startup');
   const workers = [];
   const stopWorkers = () => {
     const stopping = [];
@@ -295,7 +300,12 @@ export async function startVerifiedRelayer({
     if (startBaseEvidenceWorker) workers.push(startBaseEvidenceWorker());
     if (startAssociationWorker) workers.push(startAssociationWorker());
     else if (startWorker) workers.push(startWorker());
+    if (shutdownRequested()) throw new Error('relayer shutdown requested during startup');
     const server = await openListener();
+    if (shutdownRequested()) {
+      try { server?.close?.(); } catch {}
+      throw new Error('relayer shutdown requested during startup');
+    }
     return {
       worker: workers[workers.length - 1] ?? null,
       workers,
@@ -749,8 +759,10 @@ export function createConcreteBaseRecoveryOperations({
   mandatesV3,
   buildMandateActivator,
   override = {},
+  isShuttingDown = () => false,
 }) {
   const now = () => Date.now();
+  const shutdownRequested = () => (typeof isShuttingDown === 'function' ? isShuttingDown() === true : false);
   const baseExecutionAvailable = config?.base?.baseCrossChainAvailable === true;
   const baseExecutionUnavailable = async () => recoveryOperationResult('held', 'base-execution-unavailable');
 
@@ -885,6 +897,7 @@ export function createConcreteBaseRecoveryOperations({
   }
 
   async function submitMintOperation(context) {
+    if (shutdownRequested()) return recoveryOperationResult('held', 'cctp-mint-shutdown');
     if (typeof watcher?.submitMint === 'function') return watcher.submitMint(context);
     const found = recoveryRelayForWork({
       work: { ...context.work, bundle: context.bundle },
@@ -958,6 +971,10 @@ export function createConcreteBaseRecoveryOperations({
         }
         return recoveryOperationResult('blocked', 'cctp-mint-evidence-mismatch');
       }
+      if (shutdownRequested()) {
+        releaseCctpLease(cctpRelays, execId, claimed, now());
+        return recoveryOperationResult('held', 'cctp-mint-shutdown');
+      }
       const fenced = cctpRelays.markMintSubmitting({
         execId,
         leaseToken: claimed.leaseToken,
@@ -991,6 +1008,9 @@ export function createConcreteBaseRecoveryOperations({
           }
         }
         return recoveryOperationResult('uncertain', 'cctp-mint-pre-send-fence-lost');
+      }
+      if (shutdownRequested()) {
+        return recoveryOperationResult('held', 'cctp-mint-shutdown');
       }
       let mintTxHash;
       try {
@@ -1555,6 +1575,19 @@ export function createRelayerServer(
   const sqlite = config.dbPath ? openSqlite(config.dbPath, { sessionKeyCipher }) : null;
   if (sqlite) config = { ...config, store: sqlite.cctpRelays };
   try {
+  let shutdownPromise = null;
+  let shuttingDown = false;
+  let activeListener = null;
+  let stopRuntimeFn = null;
+  let abortStartupFn = null;
+  const activeWork = new Set();
+  function trackWork(promise) {
+    const work = Promise.resolve(promise);
+    activeWork.add(work);
+    const remove = () => activeWork.delete(work);
+    work.then(remove, remove);
+    return work;
+  }
   let unwindPublicClient = null;
   let unwindBundlerClient = null;
   let unwindEvidenceFacts = null;
@@ -1638,6 +1671,7 @@ export function createRelayerServer(
         mandatesV3,
         buildMandateActivator,
         override: baseRecoveryOperations,
+        isShuttingDown: () => shuttingDown,
       })
     : baseRecoveryOperations;
   const baseRecoveryExecutor =
@@ -1767,30 +1801,36 @@ export function createRelayerServer(
         : null,
     publicRuntime: runtimeConfig.publicRuntime,
     logger,
+    trackBackgroundWork: (work) => trackWork(work),
+    isShuttingDown: () => shuttingDown,
   });
+  const routedHandler = (req, res) => {
+    if (shuttingDown) {
+      res.statusCode = 503;
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader('Connection', 'close');
+      res.end(JSON.stringify({ error: 'relayer is shutting down' }));
+      return Promise.resolve();
+    }
+    const work = Promise.resolve().then(() => router(req, res));
+    trackWork(work);
+    return work;
+  };
   const handler = withIngressLimit(
-    withProxyKeyAuth(router, {
+    withProxyKeyAuth(routedHandler, {
       current: runtimeConfig.proxyKey,
       previous: runtimeConfig.proxyKeyPrevious,
     }),
     ingressLimitFromEnv()
   );
 
-  let shutdownPromise = null;
-  let shuttingDown = false;
-  let activeListener = null;
-  let stopRuntimeFn = null;
-  const activeWork = new Set();
-  function trackWork(promise) {
-    const work = Promise.resolve(promise);
-    activeWork.add(work);
-    const remove = () => activeWork.delete(work);
-    work.then(remove, remove);
-    return work;
-  }
-
   async function listen(port) {
+    if (shuttingDown) throw new Error('relayer is shutting down');
     const sweepController = new AbortController();
+    abortStartupFn = () => {
+      if (!sweepController.signal.aborted) sweepController.abort();
+      try { watcher.beginShutdown?.(); } catch {}
+    };
     const reconcileCctpRelays = ({ limit = recoveryLimit } = {}) => {
       if (shuttingDown) return Promise.resolve({ ...EMPTY_SWEEP });
       const work = sqlite && baseCrossChainAvailable
@@ -1890,6 +1930,7 @@ export function createRelayerServer(
                 reporter: agentIndexReporter,
               })
             : null,
+        isShuttingDown: () => shuttingDown,
         openListener: () => {
           const server = createHttpServer(handler);
           if (typeof server.once !== 'function') {
@@ -1921,8 +1962,27 @@ export function createRelayerServer(
       });
     } catch (error) {
       sweepController.abort();
+      try { watcher.beginShutdown?.(); } catch {}
+      abortStartupFn = null;
       throw error;
     }
+    if (shuttingDown) {
+      try { await started.stopWorkers(); } catch {}
+      try {
+        await new Promise((resolve) => {
+          let done = false;
+          const finish = () => { if (!done) { done = true; resolve(); } };
+          try {
+            const result = started.server.close?.(finish);
+            if (result && typeof result.then === 'function') result.then(finish, finish);
+            else if (typeof started.server.close !== 'function') finish();
+          } catch { finish(); }
+        });
+      } catch {}
+      abortStartupFn = null;
+      throw new Error('relayer shutdown requested during startup');
+    }
+    abortStartupFn = null;
     activeListener = started.server;
     let runtimeStopped = false;
     let stopQueuePromise = Promise.resolve();
@@ -1990,7 +2050,15 @@ export function createRelayerServer(
     const deadlineAt = Date.now() + timeoutMs;
     shutdownPromise = (async () => {
       try {
-        const stopQueue = stopRuntimeFn ? stopRuntimeFn() : Promise.resolve();
+        let stopQueue;
+        if (stopRuntimeFn) {
+          stopQueue = stopRuntimeFn();
+        } else {
+          try { abortStartupFn?.(); } catch {}
+          stopQueue = Promise.resolve()
+            .then(() => router.stopMandateActivationQueue?.({ cancelPending: true }))
+            .catch(() => {});
+        }
         let serverClosed = Promise.resolve();
         if (activeListener && typeof activeListener.close === 'function') {
           serverClosed = new Promise((resolve) => {
