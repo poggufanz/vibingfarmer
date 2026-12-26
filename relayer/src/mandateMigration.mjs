@@ -735,7 +735,6 @@ export function createLegacyMandateMigrationManifest(path, options = {}) {
 
 export function migrateLegacyMandates(path, options = {}) {
   requireOffline(options.env);
-  validateMigrationConfig(options);
   const disposition = migrationDisposition(path);
   if (disposition.action === 'completed') {
     if (options.rotate) {
@@ -785,6 +784,7 @@ export function migrateLegacyMandates(path, options = {}) {
     }
   }
 
+  validateMigrationConfig(options);
   const cipher = requireCipher(options.sessionKeyCipher);
   const plan = inspect(path, options);
   if (options.quarantineInvalid && !options.manifest) {
