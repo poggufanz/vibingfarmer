@@ -105,6 +105,35 @@ export function clearTokenUsageHistory() {
 }
 
 /**
+ * Combine an optional caller AbortSignal with the AI wall-clock timeout. The timeout always
+ * applies; a caller signal (including an already-aborted one) still cancels immediately.
+ * Every caller MUST invoke cleanup() in finally so no timer or listener survives the request.
+ * @param {AbortSignal|null|undefined} externalSignal
+ * @returns {{ signal: AbortSignal, cleanup: () => void }}
+ */
+function createAiRequestSignal(externalSignal) {
+  const controller = new AbortController()
+  const onExternalAbort = () => controller.abort()
+  let listening = false
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort()
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+      listening = true
+    }
+  }
+  const timer = setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS)
+  return {
+    signal: controller.signal,
+    cleanup() {
+      clearTimeout(timer)
+      if (listening) externalSignal.removeEventListener('abort', onExternalAbort)
+    },
+  }
+}
+
+/**
  * Call an OpenAI-compatible chat completions endpoint.
  * @param {string} baseUrl
  * @param {string} model
@@ -372,14 +401,7 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
 
   // Always hard-timeout the AI call. Caller may also pass a signal (user "Use default");
   // link both so neither path can hang the thinking UI forever.
-  const controller = new AbortController()
-  const onExternalAbort = () => controller.abort()
-  if (signal) {
-    if (signal.aborted) controller.abort()
-    else signal.addEventListener('abort', onExternalAbort, { once: true })
-  }
-  const timeout = setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS)
-  const sig = controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
 
   try {
     const content = await callChatCompletions(
@@ -534,8 +556,7 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
       dagWallMs: Math.round(dag.wallMs),
     }
   } finally {
-    clearTimeout(timeout)
-    if (signal) signal.removeEventListener('abort', onExternalAbort)
+    cleanupSignal()
   }
 }
 
@@ -866,9 +887,7 @@ export async function councilSpecialistVerdict({
   signal,
 }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -886,7 +905,7 @@ export async function councilSpecialistVerdict({
     console.warn(`[council] ${role} specialist failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -990,9 +1009,7 @@ export async function proposerVerdict({
   signal,
 }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1011,7 +1028,7 @@ export async function proposerVerdict({
     console.warn(`[council] proposer failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -1029,9 +1046,7 @@ export async function riskComplianceVerdict({
   signal,
 }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1050,7 +1065,7 @@ export async function riskComplianceVerdict({
     console.warn(`[council] risk-compliance failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -1061,9 +1076,7 @@ export async function riskComplianceVerdict({
  */
 export async function validatorVerdict({ systemPrompt, userPrompt, devApiKey = null, signal }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1082,7 +1095,7 @@ export async function validatorVerdict({ systemPrompt, userPrompt, devApiKey = n
     console.warn(`[council] validator failed (${provider.name}):`, err.message)
     return null
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
@@ -1096,9 +1109,7 @@ export async function validatorVerdict({ systemPrompt, userPrompt, devApiKey = n
  */
 export async function askStrategistJson({ system, user, devApiKey = null, signal }) {
   const provider = resolveProviderFromSettings({ devApiKey })
-  const controller = signal ? null : new AbortController()
-  const timeout = controller ? setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS) : null
-  const sig = signal || controller.signal
+  const { signal: sig, cleanup: cleanupSignal } = createAiRequestSignal(signal)
   try {
     const content = await callChatCompletions(
       provider.url,
@@ -1115,7 +1126,7 @@ export async function askStrategistJson({ system, user, devApiKey = null, signal
     if (typeof parsed?.text === 'string') parsed.text = normalizeDisplayProse(parsed.text)
     return parsed
   } finally {
-    if (timeout) clearTimeout(timeout)
+    cleanupSignal()
   }
 }
 
