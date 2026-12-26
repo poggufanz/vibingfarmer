@@ -348,7 +348,11 @@ export function applyPartialWithdrawal(
   const signature = agentEntriesSignature(ledger, agentLower)
   const id = isNonEmptyString(withdrawalId) ? withdrawalId : null
   const duplicate = applied.some((record) => {
-    if (id && record.id === id) return true
+    const recordId = isNonEmptyString(record.id) ? record.id : null
+    // When both records carry a hash, only the hash identity decides duplication -- identical
+    // share evidence can still be two distinct redeems/transactions. Share + ledger signature
+    // fallback is used only when at least one side lacks a hash.
+    if (id && recordId) return recordId === id
     return (
       record.agent === agentLower &&
       record.before === before.toString() &&

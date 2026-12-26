@@ -356,4 +356,122 @@ describe('partialWithdraw outcome -> deposit ledger', () => {
     })
     expect(second[0].assetsIn).toBe('600000000')
   })
+
+  test('two different redeem hashes with identical share evidence both reduce principal proportionally', async () => {
+    const deps1 = baseDeps()
+    deps1.submitViaRelay = async ({ xdr }) => {
+      deps1.submitted.push(xdr)
+      return {
+        hash: xdr === 'XDR:redeem' ? 'HREDEEM1' : 'HTRANSFER1',
+        status: 'SUCCESS',
+      }
+    }
+    const first = await withdraw(deps1)
+    expect(applyOutcome(null, first)[0].assetsIn).toBe('800000000')
+
+    // Same pre-withdraw shares and redeemed shares, but a distinct redeem hash is a distinct
+    // withdrawal: apply the same 80% proportion again (800m * 80/100 = 640m).
+    const deps2 = baseDeps()
+    deps2.submitViaRelay = async ({ xdr }) => {
+      deps2.submitted.push(xdr)
+      return {
+        hash: xdr === 'XDR:redeem' ? 'HREDEEM2' : 'HTRANSFER2',
+        status: 'SUCCESS',
+      }
+    }
+    const second = await withdraw(deps2)
+    expect(second.sharesBefore).toBe(100_000_000n)
+    expect(second.redeemedShares).toBe(20_000_000n)
+    expect(second.redeemHash).toBe('HREDEEM2')
+    const ledger = applyOutcome(null, second)
+    expect(ledger[0].assetsIn).toBe('640000000')
+    expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('640000000')
+  })
+
+  test('two different redeem hashes with different share evidence each reduce principal proportionally', async () => {
+    const deps1 = baseDeps()
+    deps1.submitViaRelay = async ({ xdr }) => {
+      deps1.submitted.push(xdr)
+      return {
+        hash: xdr === 'XDR:redeem' ? 'HREDEEM1' : 'HTRANSFER1',
+        status: 'SUCCESS',
+      }
+    }
+    const first = await withdraw(deps1)
+    expect(applyOutcome(null, first)[0].assetsIn).toBe('800000000')
+
+    const deps2 = baseDeps()
+    deps2.readVaultShares = async () => 80_000_000n
+    deps2.submitViaRelay = async ({ xdr }) => {
+      deps2.submitted.push(xdr)
+      return {
+        hash: xdr === 'XDR:redeem' ? 'HREDEEM2' : 'HTRANSFER2',
+        status: 'SUCCESS',
+      }
+    }
+    const second = await withdraw(deps2)
+    expect(second.sharesBefore).toBe(80_000_000n)
+    expect(second.redeemedShares).toBe(20_000_000n)
+    const ledger = applyOutcome(null, second)
+    // 800m * (80m - 20m) / 80m = 600m.
+    expect(ledger[0].assetsIn).toBe('600000000')
+  })
+
+  test('fallback without hashes stays idempotent on replay and proportional on distinct evidence', () => {
+    const first = applyPartialWithdrawal(OWNER, {
+      agent: AGENT,
+      sharesBefore: 100_000_000n,
+      sharesRedeemed: 20_000_000n,
+    })
+    expect(first[0].assetsIn).toBe('800000000')
+
+    const replay = applyPartialWithdrawal(OWNER, {
+      agent: AGENT,
+      sharesBefore: 100_000_000n,
+      sharesRedeemed: 20_000_000n,
+    })
+    expect(replay[0].assetsIn).toBe('800000000')
+
+    const next = applyPartialWithdrawal(OWNER, {
+      agent: AGENT,
+      sharesBefore: 80_000_000n,
+      sharesRedeemed: 20_000_000n,
+    })
+    expect(next[0].assetsIn).toBe('600000000')
+  })
+
+  test('fallback applies when either record lacks a hash', async () => {
+    const result = await withdraw()
+    applyOutcome(null, result)
+    // Record has HREDEEM, replay has no hash: one side lacks a hash, so share/signature matches.
+    const replayWithoutHash = applyPartialWithdrawal(OWNER, {
+      agent: AGENT,
+      sharesBefore: 100_000_000n,
+      sharesRedeemed: 20_000_000n,
+    })
+    expect(replayWithoutHash[0].assetsIn).toBe('800000000')
+
+    // A record without a hash followed by identical evidence carrying a hash still dedupes via
+    // the share/signature fallback because the earlier side lacks a hash.
+    const freshOwner = 'GNOHASH'
+    recordDepositLedger(freshOwner, {
+      agent: AGENT,
+      shares: '1000000000',
+      assetsIn: '1000000000',
+      ppsAtDeposit: String(PPS_SCALE),
+      txHash: 'HDEPOSIT',
+    })
+    applyPartialWithdrawal(freshOwner, {
+      agent: AGENT,
+      sharesBefore: 100_000_000n,
+      sharesRedeemed: 20_000_000n,
+    })
+    const replayWithHash = applyPartialWithdrawal(freshOwner, {
+      agent: AGENT,
+      sharesBefore: 100_000_000n,
+      sharesRedeemed: 20_000_000n,
+      withdrawalId: 'H-LATER',
+    })
+    expect(replayWithHash[0].assetsIn).toBe('800000000')
+  })
 })
