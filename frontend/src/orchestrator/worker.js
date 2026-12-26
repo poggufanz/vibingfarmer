@@ -240,9 +240,14 @@ export class WorkerAgent {
     if (baseline == null) return { minted: true, shares: null }
     const attempts = this.verifyAttempts
     for (let i = 0; i < attempts; i++) {
+      const pollStartedAt = Date.now()
       const cur = await readVaultShares(this.agentAddress)
       if (cur != null && cur > baseline) return { minted: true, shares: cur - baseline }
-      if (i < attempts - 1) await new Promise((r) => setTimeout(r, this.verifyIntervalMs))
+      if (i < attempts - 1) {
+        // Keep the configured start-to-start interval without adding a full sleep after a slow RPC.
+        const remaining = this.verifyIntervalMs - (Date.now() - pollStartedAt)
+        if (remaining > 0) await new Promise((r) => setTimeout(r, remaining))
+      }
     }
     return { minted: false, shares: null }
   }

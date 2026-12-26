@@ -234,9 +234,12 @@ export async function dispenseToken({
   const sent = await rpcServer.sendTransaction(prepared)
   if (sent.status === 'ERROR') throw new FaucetError('RPC rejected the faucet transfer')
   for (let i = 0; i < pollTries; i++) {
+    const pollStartedAt = Date.now()
     const r = await rpcServer.getTransaction(sent.hash)
     if (r.status && r.status !== 'NOT_FOUND') return { hash: sent.hash, status: r.status }
-    if (pollIntervalMs) await new Promise((res) => setTimeout(res, pollIntervalMs))
+    // Preserve the configured start-to-start interval without double-waiting after a slow RPC.
+    const remaining = pollIntervalMs - (Date.now() - pollStartedAt)
+    if (remaining > 0) await new Promise((res) => setTimeout(res, remaining))
   }
   return { hash: sent.hash, status: 'PENDING' }
 }
