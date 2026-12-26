@@ -11,6 +11,13 @@ import { loadSettings } from '../store/settingsStore.js'
 const TAVILY_DIRECT_URL = 'https://api.tavily.com/search'
 const SEARCH_PROXY_URL = '/api/search'
 const TAVILY_TIMEOUT_MS = 8000
+const MARKET_CACHE_TTL_MS = 10 * 60 * 1000
+const marketContextCache = new Map()
+
+// Useful for callers that need a fresh session context (and for isolated tests).
+export function clearMarketContextCache() {
+  marketContextCache.clear()
+}
 
 /**
  * Fetches current DeFi market context relevant to stablecoin yield farming.
@@ -29,7 +36,30 @@ export async function fetchMarketContext(riskLevel) {
 
   const query = queries[riskLevel] || queries.medium
   const userKey = loadSettings().tavilyApiKey || null
+  const mode = userKey ? 'direct' : 'proxy'
+  const cacheKey = `${riskLevel || 'medium'}:${mode}`
+  const now = Date.now()
+  const cached = marketContextCache.get(cacheKey)
+  if (cached) {
+    if (cached.value !== undefined && now - cached.timestamp < MARKET_CACHE_TTL_MS) {
+      return cached.value
+    }
+    if (cached.promise) return cached.promise
+    marketContextCache.delete(cacheKey)
+  }
 
+  const request = fetchMarketContextUncached(query, userKey)
+  marketContextCache.set(cacheKey, { promise: request, timestamp: now })
+  const result = await request
+  if (result === null) {
+    marketContextCache.delete(cacheKey)
+  } else {
+    marketContextCache.set(cacheKey, { value: result, timestamp: Date.now() })
+  }
+  return result
+}
+
+async function fetchMarketContextUncached(query, userKey) {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), TAVILY_TIMEOUT_MS)
 
