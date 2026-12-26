@@ -67,8 +67,13 @@ import { selectRecoveryAction } from '../../api/agent-index/recovery.js'
 const PERIOD_DURATION = 86400
 const SCOPE_TTL_SECONDS = 3600
 const BASE_UNIT = 10 ** SOROBAN_DECIMALS // 1 VFUSD = 10_000_000 (7-dp)
-// Gap between serial worker dispatches — keeps the relay off its per-IP rate limit.
+// Minimum spacing between worker starts — keeps the relay off its per-IP rate limit.
 const DISPATCH_INTERVAL_MS = 2000
+
+async function waitForDispatchSlot(startedAt) {
+  const remaining = DISPATCH_INTERVAL_MS - (Date.now() - startedAt)
+  if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
+}
 // Task 6 chunk C1 -- the only network the Stellar dispatch loops below ever run against. Mirrors
 // planModel.js's own STELLAR_NETWORK_ID and executionReceipts.js's SUPPORTED_NETWORKS literal
 // (the server accepts no other value) -- not invented here, just the same constant every other
@@ -1505,6 +1510,7 @@ export class OrchestratorAgent {
     const workerResults = []
     for (let i = 0; i < workers.length; i++) {
       const w = workers[i]
+      const workerStartedAt = Date.now()
       this.onEvent('worker-started', {
         allocationId: w.allocationId,
         agentId: w.agentId,
@@ -1726,7 +1732,7 @@ export class OrchestratorAgent {
           },
         })
       }
-      if (i < workers.length - 1) await new Promise((r) => setTimeout(r, DISPATCH_INTERVAL_MS))
+      if (i < workers.length - 1) await waitForDispatchSlot(workerStartedAt)
       this.assertCurrentAccount()
     }
 
@@ -1774,6 +1780,7 @@ export class OrchestratorAgent {
       const settled = []
       for (let index = 0; index < stellarWorkers.length; index++) {
         const worker = stellarWorkers[index]
+        const workerStartedAt = Date.now()
         this.onEvent('worker-started', {
           allocationId: worker.allocationId,
           agentId: worker.agentId,
@@ -1942,8 +1949,7 @@ export class OrchestratorAgent {
             },
           })
         }
-        if (index < stellarWorkers.length - 1)
-          await new Promise((resolve) => setTimeout(resolve, DISPATCH_INTERVAL_MS))
+        if (index < stellarWorkers.length - 1) await waitForDispatchSlot(workerStartedAt)
         this.assertCurrentAccount()
       }
       return settled.map((entry, index) => ({
