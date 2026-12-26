@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runtimePreflight } from '../src/runtimePreflight.mjs';
 import { runRelayer } from '../server-runner.mjs';
+import { handleReporterReadiness } from '../../frontend/api/agent-index/handler.js';
 
 const KEY = 'a'.repeat(64);
 
@@ -36,16 +37,21 @@ const goodDependencies = {
     evidenceStore: true,
     leaseStore: true,
   }),
-  reporterProbe: async () => ({
-    ready: true,
-    schemaVersion: 1,
-    stores: {
-      executionReceipts: true,
-      baseChildIntents: true,
-      baseRecoveryEvidence: true,
-      leases: true,
+  reporterProbe: async () => (await handleReporterReadiness({
+    store: {
+      probeReadiness: async () => ({
+        writable: true,
+        schemaVersion: 1,
+        stores: {
+          executionReceipts: true,
+          baseChildIntents: true,
+          baseRecoveryEvidence: true,
+        },
+      }),
     },
-  }),
+    secret: 'reporter-secret',
+    providedSecret: 'reporter-secret',
+  })).body,
 };
 
 describe('runtimePreflight', () => {
@@ -109,6 +115,75 @@ describe('runtimePreflight', () => {
     await expect(runtimePreflight({ config, dependencies: goodDependencies }))
       .rejects.toMatchObject({ code: 'RUNTIME_PREFLIGHT_FAILED' });
   });
+
+  it('accepts the real readiness response without inventing a remote lease store', async () => {
+    const response = await handleReporterReadiness({
+      store: {
+        probeReadiness: async () => ({
+          writable: true,
+          schemaVersion: 1,
+          stores: {
+            executionReceipts: true,
+            baseChildIntents: true,
+            baseRecoveryEvidence: true,
+          },
+        }),
+      },
+      secret: 'reporter-secret',
+      providedSecret: 'reporter-secret',
+    });
+    expect(response).toEqual({
+      status: 200,
+      body: {
+        ready: true,
+        schemaVersion: 1,
+        stores: { executionReceipts: true, baseChildIntents: true, baseRecoveryEvidence: true },
+      },
+    });
+    await expect(runtimePreflight({
+      config: goodConfig(),
+      dependencies: {
+        localProbe: goodDependencies.localProbe,
+        reporterProbe: async () => response.body,
+      },
+    })).resolves.toMatchObject({ ok: true });
+  });
+
+  it.each(['executionReceipts', 'baseChildIntents', 'baseRecoveryEvidence'])(
+    'fails closed when the reporter readiness response does not prove %s',
+    async (store) => {
+      const real = await handleReporterReadiness({
+        store: {
+          probeReadiness: async () => ({
+            writable: true,
+            schemaVersion: 1,
+            stores: {
+              executionReceipts: true,
+              baseChildIntents: true,
+              baseRecoveryEvidence: true,
+            },
+          }),
+        },
+        secret: 'reporter-secret',
+        providedSecret: 'reporter-secret',
+      });
+      for (const value of [false, undefined]) {
+        const stores = { ...real.body.stores };
+        if (value === undefined) delete stores[store];
+        else stores[store] = value;
+        await expect(runtimePreflight({
+          config: goodConfig(),
+          dependencies: {
+            localProbe: goodDependencies.localProbe,
+            reporterProbe: async () => ({ ...real.body, stores }),
+          },
+        })).rejects.toMatchObject({
+          code: 'RUNTIME_PREFLIGHT_FAILED',
+          reasonCode: 'AGENT_INDEX_STORE_MISSING',
+        });
+      }
+    },
+  );
 
   it('runs preflight before listener creation and maps a failed startup to nonzero status', async () => {
     const order = [];

@@ -93,13 +93,12 @@ function checkLocalProbe(local, { requireStores = false } = {}) {
   return local;
 }
 
-function checkReporterProbe(remote, { requireStores = false } = {}) {
+function checkReporterProbe(remote) {
   if (!remote || typeof remote !== 'object') fail('AGENT_INDEX_READINESS_MISSING');
   if (remote.ready !== true || remote.schemaVersion !== 1) fail('AGENT_INDEX_REPORTER_NOT_READY');
   const stores = remote.stores ?? {};
-  if (stores.executionReceipts === false || stores.baseChildIntents === false
-    || stores.baseRecoveryEvidence === false || stores.leases === false
-    || (requireStores && (stores.executionReceipts !== true || stores.leases !== true))) {
+  if (stores.executionReceipts !== true || stores.baseChildIntents !== true
+    || stores.baseRecoveryEvidence !== true) {
     fail('AGENT_INDEX_STORE_MISSING');
   }
   return remote;
@@ -143,7 +142,7 @@ export async function runtimePreflight({
           schemaVersion: config?.reporter?.schema,
           stores: { executionReceipts: true, baseChildIntents: true, baseRecoveryEvidence: true },
         };
-    checkReporterProbe(remote, { requireStores: Boolean(reporterProbe) });
+    checkReporterProbe(remote);
     return {
       ok: true,
       baseCrossChainAvailable: result.baseCrossChainAvailable,
