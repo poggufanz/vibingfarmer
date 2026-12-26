@@ -30,6 +30,7 @@ async function readLocal(storageLocal, key) {
 // src/wallet/activeAccount.js's listWalletAccounts/resolveActiveAccount and with approve.js's
 // pre-sign account re-check (same constraint, same duplication).
 const ACTIVE_ACCOUNT_KEY = 'vf_active_account_v1'
+const CLASSIC_SESSION_KEY = 'vf_classic_session'
 const NETWORK = 'stellar-testnet'
 
 // Same duplication constraint as ACTIVE_ACCOUNT_KEY above — keep in lockstep with
@@ -493,6 +494,14 @@ export function shouldReactToStorageChange(changes, area) {
   )
 }
 
+/** Lock the classic session when its auto-lock alarm fires. Wired in the MV3 service worker as
+ *  well as the popup so a closed popup cannot leave the session unlocked past its deadline. */
+export async function handleAlarm(alarm, env = {}) {
+  if (alarm?.name !== 'vf_classic_autolock') return
+  const storageSession = env.storageSession ?? globalThis.chrome?.storage?.session
+  await storageSession?.remove?.(CLASSIC_SESSION_KEY)
+}
+
 /** Internal messages (SIGN_REQUEST / CEREMONY_RESULT) may only come from our own extension
  *  pages — a content script's sender.url is the web page, so it fails the prefix check. */
 export function isInternalSender(sender, base = globalThis.chrome?.runtime?.getURL?.('') ?? '') {
@@ -512,5 +521,8 @@ if (globalThis.chrome?.runtime?.onMessage) {
   chrome.windows?.onRemoved?.addListener?.((windowId) => handleWindowRemoved(windowId))
   chrome.storage?.onChanged?.addListener?.((changes, area) => {
     if (shouldReactToStorageChange(changes, area)) handleActiveAccountChanged({})
+  })
+  chrome.alarms?.onAlarm?.addListener?.((alarm) => {
+    void handleAlarm(alarm, {})
   })
 }

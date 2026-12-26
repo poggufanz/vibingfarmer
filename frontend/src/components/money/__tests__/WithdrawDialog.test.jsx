@@ -377,6 +377,36 @@ describe('WithdrawDialog — Cancel alongside the destructive action, disabled w
     expect(plan.ok).toBe(true)
     expect(plan.targets.map((t) => t.address)).toEqual(['CAGENT1'])
   })
+
+  it('starts from the initial choices again after close and reopen', () => {
+    const discovery = discoveryWith([activeRow('CAGENT1')])
+    const props = {
+      agents: [positionAgent('CAGENT1', 10_0000000n)],
+      discovery,
+      account: gAccount,
+      onClose: () => {},
+    }
+    const { rerender } = render(<WithdrawDialog open {...props} />)
+
+    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByLabelText(/CAGE.*1/i))
+    fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), { target: { value: '5' } })
+    expect(screen.getByRole('textbox', { name: /amount/i }).value).toBe('5')
+
+    rerender(<WithdrawDialog open={false} {...props} />)
+    rerender(<WithdrawDialog open {...props} />)
+
+    expect(screen.getByRole('tab', { name: /full exit/i }).getAttribute('aria-selected')).toBe(
+      'true'
+    )
+    expect(screen.queryByRole('textbox', { name: /amount/i })).toBeNull()
+
+    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    const agentRadio = screen.getByLabelText(/CAGE.*1/i)
+    expect(agentRadio.checked).toBe(false)
+    fireEvent.click(agentRadio)
+    expect(screen.getByRole('textbox', { name: /amount/i }).value).toBe('')
+  })
 })
 
 // Fix loop 1 -- this copy existed in the component (both full and partial mode) but had ZERO test

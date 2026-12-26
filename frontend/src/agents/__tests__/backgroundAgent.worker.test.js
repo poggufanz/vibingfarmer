@@ -272,6 +272,51 @@ describe('backgroundAgent.worker', () => {
     expect(typeof scans[0].payload.checkedAt).toBe('number')
   })
 
+  it('keeps successful risk search results when one search fails and does not report the failed one as safe', async () => {
+    global.fetch = vi.fn(async (url, init) => {
+      if (String(url).includes('yields.llama.fi')) return { json: async () => ({ data: [] }) }
+      const body = JSON.parse(init.body)
+      if (body.query.includes('blend-usdc')) throw new Error('search unavailable')
+      return {
+        json: async () => ({
+          answer: 'reported exploit exposure needs review',
+          results: [{ title: 'T', url: 'https://x' }],
+        }),
+      }
+    })
+    const { fakeSelf, posted } = await loadWorker()
+    fakeSelf.onmessage({
+      data: {
+        type: 'INIT',
+        payload: {
+          userAddress: 'GOWNER',
+          activeVaults: [
+            { name: 'Autofarm', address: 'CVAULT1', protocol: 'blend-usdc' },
+            { name: 'Legacy', address: 'CVAULT2', protocol: 'aave-v3' },
+          ],
+          thresholds: {},
+        },
+      },
+    })
+    await flush()
+    await flush()
+    fakeSelf.onmessage({ data: { type: 'STOP' } })
+
+    const scans = posted.filter((m) => m.type === 'RISK_SCAN_RESULT')
+    expect(scans).toHaveLength(1)
+    expect(scans[0].payload).toMatchObject({
+      protocol: 'aave-v3',
+      searchAnswer: 'reported exploit exposure needs review',
+      source: 'tavily',
+    })
+    expect(
+      posted.some((m) => m.type === 'RISK_SCAN_RESULT' && m.payload.protocol === 'blend-usdc')
+    ).toBe(false)
+    expect(posted.some((m) => m.type === 'MONITOR_ERROR' && m.payload.monitor === 'risk')).toBe(
+      true
+    )
+  })
+
   it('STOP clears every interval that INIT started', async () => {
     global.fetch = vi.fn(async () => ({ json: async () => ({ data: [] }) }))
     const setSpy = vi.spyOn(global, 'setInterval')

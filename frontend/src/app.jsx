@@ -526,6 +526,19 @@ export function createEpochBoundRun({ captured, getCurrent, onEvent = () => {} }
   }
 }
 
+/** Project the settled dispatch summary onto the exec-map shape post-run reconciliation reads.
+ * The React execMap state can lag behind the fulfilled dispatch because event updates commit on a
+ * later render; the summary's per-allocation results are the run's own settled outcome. */
+export function execMapFromDispatchSummary(summary) {
+  const map = {}
+  for (const result of summary?.results || []) {
+    const id = result?.allocationId ?? result?.agentId
+    if (!id) continue
+    map[id] = { status: result.success === true ? 'confirmed' : 'failed' }
+  }
+  return map
+}
+
 /** Replace the owner-scoped money read capability. Aborting the previous controller stops its
  * downstream queues; the owner/revision commit guards remain a second line of defense. */
 export function replaceMoneyFetchAbortController(controllerRef, { parentSignal } = {}) {
@@ -4376,7 +4389,7 @@ const App = () => {
       // Reuses the proven position-reconciliation/council-reflect logic (setStage('done') included)
       // rather than duplicating it -- the OLD per-agent `strategy` shape it reads is the same one
       // onAcceptPlan already bridged from the canonical plan.
-      await handleExecDone(epochRun.assertCurrent)
+      await handleExecDone(epochRun.assertCurrent, execMapFromDispatchSummary(summary))
       epochRun.assertCurrent()
       return summary
     })
@@ -4703,7 +4716,7 @@ const App = () => {
   }
 
   /* ----- DONE (step 06) ----- */
-  const handleExecDone = async (assertCurrent = () => {}) => {
+  const handleExecDone = async (assertCurrent = () => {}, settledExecMap = {}) => {
     assertCurrent()
     setStage('done')
     // ACE loop: credit/debit the rules the council cited at review time, based on
@@ -4711,7 +4724,7 @@ const App = () => {
     const { citedRules, verdict } = councilCitedRef.current
     if (verdict === 'keep' && citedRules.length) {
       assertCurrent()
-      const outcome = councilOutcome(execMap, strategy?.agents || [])
+      const outcome = councilOutcome(settledExecMap, strategy?.agents || [])
       reflect({ verdict, citedRules, outcome }, { increment: playbookIncrement })
       addLog({
         event: 'OrchestratorPlanned',
@@ -4723,7 +4736,7 @@ const App = () => {
     // 7-dp base units (allocation USDC * 1e7); display divides by 1e7 (toDisplay).
     const seedPositions = {}
     ;(strategy?.agents || []).forEach((a) => {
-      if (execMap[a.id]?.status === 'confirmed') {
+      if (settledExecMap[a.id]?.status === 'confirmed') {
         const addr = a.vault.addr
         const prev = seedPositions[addr]
         const prevBal = BigInt(prev?.balance || '0')
