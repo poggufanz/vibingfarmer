@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { getAddress, keccak256 } from 'viem';
 import {
@@ -1006,4 +1007,25 @@ test('verifier exact-hash validates the independently approved Safe runtime hash
 
 test('staging writer refuses the canonical deployment path', async () => {
   await assert.rejects(writeStagingRecord('../deployments/base-sepolia.json', {}), /canonical deployment record is forbidden/);
+});
+
+test('DeployAdapters requires explicit mainnet ROUTER and validates chain/router/USDC before broadcast', () => {
+  const source = readFileSync(new URL('../script/DeployAdapters.s.sol', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /DEFAULT_ROUTER/, 'script must not default to a testnet router');
+  assert.match(source, /vm\.envAddress\("ROUTER"\)/, 'ROUTER must be required from the environment');
+  const broadcastIdx = source.indexOf('vm.startBroadcast()');
+  assert.ok(broadcastIdx > 0, 'script must start a broadcast after validation');
+  assert.match(
+    source,
+    /uint256\s+constant\s+BASE_MAINNET_CHAIN_ID\s*=\s*8453/,
+    'must pin the Base mainnet chain id 8453'
+  );
+  const beforeBroadcast = source.slice(0, broadcastIdx);
+  assert.match(
+    beforeBroadcast,
+    /block\.chainid\s*==\s*BASE_MAINNET_CHAIN_ID/,
+    'must require Base mainnet chain 8453'
+  );
+  assert.match(beforeBroadcast, /router_\.code\.length\s*>\s*0/, 'must require router runtime code');
+  assert.match(beforeBroadcast, /usdc\.code\.length\s*>\s*0/, 'must require USDC runtime code');
 });
