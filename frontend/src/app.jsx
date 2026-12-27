@@ -4880,7 +4880,6 @@ const App = () => {
           notifications={
             <NotificationCenter
               alerts={agentData.alerts}
-              settings={agentSettings}
               positions={agentData.positions}
               userAddress={realAddress}
               onEmergencyWithdraw={handleEmergencyWithdraw}

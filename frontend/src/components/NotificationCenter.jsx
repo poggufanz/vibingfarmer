@@ -7,9 +7,31 @@ import { AlertCard } from './AlertCard.jsx'
 import AgentActionPreview from './AgentActionPreview.jsx'
 import { loadSettings } from '../store/settingsStore.js'
 import { Icon } from '../components.jsx'
+import { formatTokenUnits } from '../secondary/secondaryRouteContracts.js'
+import { SOROBAN_DECIMALS } from '../stellar/config.js'
+
+const shortAddress = (address) =>
+  typeof address === 'string' && address.length > 8
+    ? `${address.slice(0, 4)}…${address.slice(-4)}`
+    : null
+
+function previewAmount(alert, position) {
+  const explicit = alert.amountUsdc ?? alert.balanceUsdc ?? alert.positionUsdc
+  if (explicit != null) return explicit
+  try {
+    if (position?.balance != null) {
+      return formatTokenUnits(position.balance, SOROBAN_DECIMALS)
+    }
+  } catch {
+    // fall through to unavailable
+  }
+  return 'Unavailable'
+}
 
 export default function NotificationCenter({
   alerts = [],
+  positions = {},
+  userAddress = null,
   onHarvest,
   onEmergencyWithdraw,
   onReview,
@@ -51,15 +73,17 @@ export default function NotificationCenter({
   // handler never throws.
   const requestHarvest = (a) =>
     setPreview({ kind: 'harvest', alert: a, vaultName: a.vaultName, rewardsUsdc: a.rewardsUsdc })
-  const requestWithdraw = (a) =>
+  const requestWithdraw = (a) => {
+    const position = a.vaultAddress ? positions?.[a.vaultAddress] : null
     setPreview({
       kind: 'withdraw',
       alert: a,
-      vaultName: a.vaultName || a.protocol || 'vault',
-      amountUsdc: a.amountUsdc ?? a.balanceUsdc ?? a.positionUsdc ?? '-',
+      vaultName: a.vaultName || position?.vaultName || a.protocol || 'vault',
+      amountUsdc: previewAmount(a, position),
       pctLabel: a.pctLabel || '100%',
-      toShort: a.toShort || 'your wallet',
+      toShort: a.toShort || shortAddress(userAddress),
     })
+  }
   const confirmPreview = () => {
     if (preview?.kind === 'harvest') onHarvest?.(preview.alert)
     if (preview?.kind === 'withdraw') onEmergencyWithdraw?.(preview.alert)
