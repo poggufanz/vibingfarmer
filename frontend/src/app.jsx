@@ -1542,6 +1542,10 @@ const App = () => {
   agentSettingsRef.current = agentSettings
   const agentDataRef = useR(agentData)
   agentDataRef.current = agentData
+  const strategyRef = useR(strategy)
+  strategyRef.current = strategy
+  const marketLiveRef = useR(marketLive)
+  marketLiveRef.current = marketLive
   const handleAgentEventRef = useR(null)
   // vf-autofarm KeeperPanel state — populated by the SAME 15s poll that already fetches
   // keeper events below (keeperLedgerRef), never a second interval.
@@ -1701,57 +1705,64 @@ const App = () => {
     const captured = activeAccount
     const isCurrent = () => activeAccountRef.current === captured
     const sync = async () => {
+      const hidden =
+        typeof document !== 'undefined' &&
+        (document.visibilityState === 'hidden' || document.hidden === true)
       const startedAt = Date.now()
-      // vf-base-dashboard Task 10 — piggybacks this SAME 15s poll (never a second interval).
-      // loadDeviceBasePositions never throws (see its own guard/catch); [] for Stellar-only users.
-      loadDeviceBasePositions({ stellarOwner: realAddress }).then((bp) => {
-        if (alive && isCurrent()) setBasePositions(bp)
-      })
-      // Prefer the scope-derived agent list (per-run grant agents — kept fresh via
-      // positionsAgentsRef); fall back to saved/discovered agents (fresh-browser case),
-      // then to reconcilePositions' default (demo agent) when nothing is known.
-      const scopeAgents = positionsAgentsRef.current
-      let pollAgents = scopeAgents?.length
-        ? scopeAgents
-        : (() => {
-            const stored = loadDeployedAgents(realAddress)
-            return stored.length ? stored : deployedAgentsRef.current || []
-          })()
-      // Discover from on-chain events when no cached agent addresses.
-      // Strategy: Registry first (fast, single call), then vault deposit event scan
-      // (fallback for agents deployed with registryAuthorize=false, the default).
-      if (!pollAgents.length) {
-        let discovered = await queryAgentsByOwner(realAddress).catch(() => [])
-        if (!discovered.length) {
-          discovered = await discoverAgentsFromHorizon(realAddress).catch(() => [])
+      // Balance reads are the only part of sync allowed to pause while the tab is hidden;
+      // keeper events, PPS, Lifeboat state and the council risk monitor below keep running.
+      if (!hidden) {
+        // vf-base-dashboard Task 10 — piggybacks this SAME 15s poll (never a second interval).
+        // loadDeviceBasePositions never throws (see its own guard/catch); [] for Stellar-only users.
+        loadDeviceBasePositions({ stellarOwner: realAddress }).then((bp) => {
+          if (alive && isCurrent()) setBasePositions(bp)
+        })
+        // Prefer the scope-derived agent list (per-run grant agents — kept fresh via
+        // positionsAgentsRef); fall back to saved/discovered agents (fresh-browser case),
+        // then to reconcilePositions' default (demo agent) when nothing is known.
+        const scopeAgents = positionsAgentsRef.current
+        let pollAgents = scopeAgents?.length
+          ? scopeAgents
+          : (() => {
+              const stored = loadDeployedAgents(realAddress)
+              return stored.length ? stored : deployedAgentsRef.current || []
+            })()
+        // Discover from on-chain events when no cached agent addresses.
+        // Strategy: Registry first (fast, single call), then vault deposit event scan
+        // (fallback for agents deployed with registryAuthorize=false, the default).
+        if (!pollAgents.length) {
+          let discovered = await queryAgentsByOwner(realAddress).catch(() => [])
+          if (!discovered.length) {
+            discovered = await discoverAgentsFromHorizon(realAddress).catch(() => [])
+          }
+          if (!discovered.length) {
+            discovered = await discoverAgentsFromVault(realAddress).catch(() => [])
+          }
+          if (!alive || !isCurrent()) return
+          if (discovered.length) {
+            saveDeployedAgents(realAddress, discovered)
+            deployedAgentsRef.current = discovered
+            pollAgents = discovered
+          }
         }
-        if (!discovered.length) {
-          discovered = await discoverAgentsFromVault(realAddress).catch(() => [])
+        const chain = await reconcilePositionsFromChain(
+          realAddress,
+          pollAgents.length ? { agents: pollAgents } : undefined
+        ).catch(() => null)
+        if (alive && isCurrent() && chain) {
+          // A tick's reads can straddle a withdraw: dispatched before the sweep, resolved after
+          // the withdraw's own reconcile corrected the vault — and applyChainPositions REPLACES,
+          // so the stale snapshot would repaint the swept balance for a tick. While a vault's
+          // withdraw is newer than this tick's start, that reconcile owns the key; skip it here.
+          for (const k of Object.keys(chain)) {
+            if ((lastWithdrawAtRef.current[k.toLowerCase()] || 0) >= startedAt) delete chain[k]
+          }
+          setAgentData((d) => ({
+            ...d,
+            positions: applyChainPositions(d.positions, chain),
+            lastUpdated: Date.now(),
+          }))
         }
-        if (!alive || !isCurrent()) return
-        if (discovered.length) {
-          saveDeployedAgents(realAddress, discovered)
-          deployedAgentsRef.current = discovered
-          pollAgents = discovered
-        }
-      }
-      const chain = await reconcilePositionsFromChain(
-        realAddress,
-        pollAgents.length ? { agents: pollAgents } : undefined
-      ).catch(() => null)
-      if (alive && isCurrent() && chain) {
-        // A tick's reads can straddle a withdraw: dispatched before the sweep, resolved after
-        // the withdraw's own reconcile corrected the vault — and applyChainPositions REPLACES,
-        // so the stale snapshot would repaint the swept balance for a tick. While a vault's
-        // withdraw is newer than this tick's start, that reconcile owns the key; skip it here.
-        for (const k of Object.keys(chain)) {
-          if ((lastWithdrawAtRef.current[k.toLowerCase()] || 0) >= startedAt) delete chain[k]
-        }
-        setAgentData((d) => ({
-          ...d,
-          positions: applyChainPositions(d.positions, chain),
-          lastUpdated: Date.now(),
-        }))
       }
       // vf-autofarm keeper event feed (Compound/Rebalance) — piggybacks this SAME 15s poll
       // rather than opening a second interval. keeperLedgerRef advances past every ledger
@@ -1879,7 +1890,7 @@ const App = () => {
         try {
           const apyByVault = {}
           for (const addr of Object.keys(currentPositions)) {
-            const meta = VAULT_CATALOG.find((v) => v.addr.toLowerCase() === addr.toLowerCase())
+            const meta = VAULT_CATALOG.find((v) => v.address.toLowerCase() === addr.toLowerCase())
             if (meta?.apy) apyByVault[addr] = meta.apy
           }
           await runCouncilMonitorCheck(currentSettings, apyByVault)
@@ -1888,13 +1899,16 @@ const App = () => {
         }
       }
     }
-    sync() // once on connect
     // ponytail: 15s poll. A Soroban event subscription would make it instant if needed.
+    // Always runs (even hidden) for Lifeboat/risk monitoring; overlap guard is shared with the
+    // immediate first cycle.
     const stopPolling = startVisibilityPolling({
       run: () => {
         if (alive) return sync()
       },
       intervalMs: 15_000,
+      immediate: true,
+      pauseWhenHidden: false,
     })
     return () => {
       alive = false
@@ -2486,11 +2500,14 @@ const App = () => {
   }
 
   const runCouncilMonitorCheck = async (settings, apyByVault = {}) => {
-    if (!strategy?.agents?.length && Object.keys(agentData.positions).length === 0) return
+    const currentStrategy = strategyRef.current
+    const currentPositions = agentDataRef.current.positions
+    if (!currentStrategy?.agents?.length && Object.keys(currentPositions).length === 0) return
     const snapshot = loadLatestSnapshot()
     const currentData = {
       apyByVault,
-      turbulence: strategy?.mdpState?.turbulence || marketLive?.turbulence || 'calm',
+      turbulence:
+        currentStrategy?.mdpState?.turbulence || marketLiveRef.current?.turbulence || 'calm',
       gasGwei: latestGasRef.current?.gwei ?? null,
       estimatedVaR: snapshot?.result?.VaR ?? snapshot?.marketData?.VaR ?? null,
       estimatedCVaR: snapshot?.result?.CVaR ?? snapshot?.marketData?.CVaR ?? null,
@@ -2498,11 +2515,12 @@ const App = () => {
     }
     const diff = diffMarket(currentData, snapshot, settings)
     // Full debate requires strategy object — cap to fast re-eval on page refresh (strategy null)
-    const safeLevel = !strategy?.agents?.length && diff.level === 'full' ? 'fast' : diff.level
+    const safeLevel =
+      !currentStrategy?.agents?.length && diff.level === 'full' ? 'fast' : diff.level
     if (safeLevel === 'skip') return
 
     if (safeLevel === 'fast') {
-      const result = await fastReeval(strategy, snapshot?.result || null, currentData, {
+      const result = await fastReeval(currentStrategy, snapshot?.result || null, currentData, {
         devApiKey: devApiKey || null,
       })
       if (result.passed) {
@@ -2528,14 +2546,14 @@ const App = () => {
         const state = buildStrategyState({
           amountUsdc: Number(amount) || 0,
           riskLevel: risk,
-          numVaults: strategy?.agents?.length || Object.keys(agentData.positions).length || 1,
+          numVaults: currentStrategy?.agents?.length || Object.keys(currentPositions).length || 1,
           vaultData: VAULT_CATALOG,
-          marketContext: marketLive,
-          positions: agentData.positions,
+          marketContext: marketLiveRef.current,
+          positions: currentPositions,
           gas: latestGasRef.current,
-          maxDrawdownPct: agentSettings.maxDrawdownPct,
+          maxDrawdownPct: settings.maxDrawdownPct,
         })
-        const sim = runSimulation(allocationsFromStrategy(strategy), state, {
+        const sim = runSimulation(allocationsFromStrategy(currentStrategy), state, {
           runs: 200,
           horizonDays: 30,
           seed: 1,
@@ -2545,7 +2563,7 @@ const App = () => {
             gasGwei: currentData.gasGwei,
           },
         })
-        const input = buildDebateInput(strategy, sim, state)
+        const input = buildDebateInput(currentStrategy, sim, state)
         const result = await councilDebate(input, {
           proposer: proposerVerdict,
           riskCompliance: riskComplianceVerdict,
@@ -2890,12 +2908,12 @@ const App = () => {
         now: Date.now(),
       })
     )
-    refreshMoney(realAddress)
     const stopPolling = startVisibilityPolling({
       run: () => {
         if (alive) return refreshMoney(realAddress)
       },
       intervalMs: 30_000,
+      immediate: true,
     })
     return () => {
       alive = false
@@ -2933,12 +2951,12 @@ const App = () => {
       setMoneyGrantError(null)
       return undefined
     }
-    refreshMoneyGrant(realAddress)
     const stopPolling = startVisibilityPolling({
       run: () => {
         if (alive) return refreshMoneyGrant(realAddress)
       },
       intervalMs: 60_000,
+      immediate: true,
     })
     return () => {
       alive = false
@@ -2970,12 +2988,12 @@ const App = () => {
       setMoneyLiveYield(null)
       return undefined
     }
-    refreshMoneyLiveYield()
     const stopPolling = startVisibilityPolling({
       run: () => {
         if (alive) return refreshMoneyLiveYield()
       },
       intervalMs: 15 * 60 * 1000,
+      immediate: true,
     })
     return () => {
       alive = false

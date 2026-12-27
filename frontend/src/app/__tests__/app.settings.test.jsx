@@ -22,6 +22,7 @@ const harness = vi.hoisted(() => ({
   mandateResponses: new Map(),
   getMandateStatus: vi.fn(async () => null),
   checkRelayerHealth: vi.fn(async () => false),
+  fastReeval: vi.fn(async () => ({ passed: true, confidence: 0.9 })),
 }))
 
 const ACCOUNT_A = `G${'A'.repeat(55)}`
@@ -203,6 +204,15 @@ vi.mock('../../strategy/councilReview.js', () => ({
   buildDebateInput: vi.fn(() => ({})),
   councilDebate: vi.fn(async () => ({ verdict: 'keep', citedRules: [] })),
 }))
+vi.mock('../../strategy/councilMonitor.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    loadLatestSnapshot: vi.fn(() => null),
+    saveSnapshot: vi.fn(),
+    fastReeval: (...args) => harness.fastReeval(...args),
+  }
+})
 vi.mock('../../cctp/resumeTransfers.js', () => ({
   resumePendingCctpTransfers: vi.fn(async () => {}),
 }))
@@ -229,6 +239,9 @@ vi.mock('../../screens/Withdraw.jsx', () => ({ default: () => null }))
 
 import App from '../../app.jsx'
 import { SOROBAN_ACTIVE_VAULT_ADDRESS } from '../../stellar/config.js'
+import { readLifeboatState, readSupplyAprBps } from '../../stellar/vaultReads.js'
+import { discoverOwnerScopes } from '../../stellar/ownerDiscovery.js'
+import { loadDeviceBasePositions } from '../../base/dashboardPositions.js'
 
 beforeEach(() => {
   localStorage.clear()
@@ -247,6 +260,11 @@ beforeEach(() => {
   grantHarness.loadActiveGrant.mockReset().mockResolvedValue({ state: 'none' })
   grantHarness.revokeGrant.mockReset().mockResolvedValue({ hash: 'HREVOKE', status: 'SUCCESS' })
   grantHarness.clearResume.mockReset()
+  harness.fastReeval.mockReset().mockResolvedValue({ passed: true, confidence: 0.9 })
+  readLifeboatState.mockReset().mockResolvedValue(null)
+  readSupplyAprBps.mockReset().mockResolvedValue(null)
+  discoverOwnerScopes.mockReset()
+  loadDeviceBasePositions.mockReset().mockResolvedValue([])
   harness.account = {
     version: 1,
     kind: 'G',
@@ -455,6 +473,93 @@ describe('App presentation clock route scope (Stitch 15)', () => {
     })
     expect(renders).toBe(0)
     view.unmount()
+  })
+})
+
+describe('App hidden-tab polling split (Stitch 14 correction)', () => {
+  function setDocumentVisibility(state) {
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => state,
+    })
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => state === 'hidden',
+    })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }
+
+  async function flushAsync(turns = 8) {
+    for (let i = 0; i < turns; i += 1) {
+      await act(async () => {
+        await Promise.resolve()
+      })
+    }
+  }
+
+  it('keeps risk monitoring and lifeboat reads running every hidden cycle while money, grant and yield reads pause', async () => {
+    vi.useFakeTimers()
+    try {
+      localStorage.setItem(
+        `yv_positions_${ACCOUNT_A.toLowerCase()}`,
+        JSON.stringify({
+          [SOROBAN_ACTIVE_VAULT_ADDRESS]: { vaultName: 'Test Vault', balance: '10000000' },
+        })
+      )
+      const view = renderApp('/home')
+      await flushAsync()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      await flushAsync()
+
+      // One visible 15s cycle lets restored positions reach the monitor before hiding.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(readLifeboatState).toHaveBeenCalled()
+      expect(harness.fastReeval).toHaveBeenCalled()
+
+      readLifeboatState.mockClear()
+      harness.fastReeval.mockClear()
+      discoverOwnerScopes.mockClear()
+      grantHarness.loadActiveGrant.mockClear()
+      readSupplyAprBps.mockClear()
+      loadDeviceBasePositions.mockClear()
+
+      await act(async () => {
+        setDocumentVisibility('hidden')
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      await flushAsync()
+
+      expect(readLifeboatState).toHaveBeenCalledTimes(2)
+      expect(harness.fastReeval).toHaveBeenCalledTimes(2)
+      expect(discoverOwnerScopes).not.toHaveBeenCalled()
+      expect(grantHarness.loadActiveGrant).not.toHaveBeenCalled()
+      expect(readSupplyAprBps).not.toHaveBeenCalled()
+      expect(loadDeviceBasePositions).not.toHaveBeenCalled()
+
+      await act(async () => {
+        setDocumentVisibility('visible')
+      })
+      await flushAsync()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      await flushAsync()
+
+      expect(discoverOwnerScopes).toHaveBeenCalledTimes(1)
+      expect(grantHarness.loadActiveGrant).toHaveBeenCalledTimes(1)
+      expect(readSupplyAprBps).toHaveBeenCalledTimes(1)
+      view.unmount()
+    } finally {
+      setDocumentVisibility('visible')
+      vi.useRealTimers()
+    }
   })
 })
 

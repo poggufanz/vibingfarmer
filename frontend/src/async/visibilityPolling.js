@@ -15,6 +15,8 @@
  *   schedule?: (callback: () => void, intervalMs: number) => unknown,
  *   cancel?: (handle: unknown) => void,
  *   onError?: (error: unknown) => void,
+ *   immediate?: boolean,
+ *   pauseWhenHidden?: boolean,
  * }} options
  * @returns {() => void} stop function
  */
@@ -25,6 +27,8 @@ export function startVisibilityPolling({
   schedule = globalThis.setInterval,
   cancel = globalThis.clearInterval,
   onError,
+  immediate = false,
+  pauseWhenHidden = true,
 } = {}) {
   if (typeof run !== 'function') throw new TypeError('run must be a function')
   if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
@@ -44,6 +48,8 @@ export function startVisibilityPolling({
   let inFlight = false
   let resumeQueued = false
 
+  const shouldPause = () => pauseWhenHidden && isHidden()
+
   const reportError = (error) => {
     if (typeof onError !== 'function') return
     try {
@@ -58,12 +64,12 @@ export function startVisibilityPolling({
     if (stopped) return
     if (resumeQueued) {
       resumeQueued = false
-      if (!isHidden()) invoke()
+      if (!shouldPause()) invoke()
     }
   }
 
   function invoke() {
-    if (stopped || isHidden() || inFlight) return
+    if (stopped || shouldPause() || inFlight) return
     inFlight = true
     let result
     try {
@@ -87,9 +93,9 @@ export function startVisibilityPolling({
   }
 
   const startTimer = () => {
-    if (stopped || timer != null || isHidden()) return
+    if (stopped || timer != null || shouldPause()) return
     timer = schedule(() => {
-      if (!isHidden()) invoke()
+      if (!shouldPause()) invoke()
     }, intervalMs)
   }
 
@@ -111,13 +117,15 @@ export function startVisibilityPolling({
     else invoke()
   }
 
-  doc?.addEventListener?.('visibilitychange', onVisibilityChange)
+  const listensForVisibility = pauseWhenHidden
+  if (listensForVisibility) doc?.addEventListener?.('visibilitychange', onVisibilityChange)
   startTimer()
+  if (immediate && !shouldPause()) invoke()
 
   return () => {
     stopped = true
     stopTimer()
     resumeQueued = false
-    doc?.removeEventListener?.('visibilitychange', onVisibilityChange)
+    if (listensForVisibility) doc?.removeEventListener?.('visibilitychange', onVisibilityChange)
   }
 }

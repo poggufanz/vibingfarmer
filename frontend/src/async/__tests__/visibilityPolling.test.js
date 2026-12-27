@@ -178,6 +178,83 @@ describe('startVisibilityPolling', () => {
     stop()
   })
 
+  it('runs the immediate initial read through the same overlap guard', async () => {
+    const doc = makeDocument()
+    const scheduler = makeScheduler()
+    const gate = deferred()
+    const run = vi.fn(() => gate.promise)
+    const stop = startVisibilityPolling({
+      run,
+      intervalMs: 30_000,
+      document: doc,
+      schedule: scheduler.schedule,
+      cancel: scheduler.cancel,
+      immediate: true,
+    })
+
+    expect(run).toHaveBeenCalledTimes(1)
+    scheduler.tickAll()
+    expect(run).toHaveBeenCalledTimes(1)
+    gate.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    scheduler.tickAll()
+    expect(run).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
+  it('skips the immediate read when paused hidden and runs it once on visible', async () => {
+    const doc = makeDocument()
+    doc.setVisibility('hidden')
+    const scheduler = makeScheduler()
+    const run = vi.fn(async () => {})
+    const stop = startVisibilityPolling({
+      run,
+      intervalMs: 30_000,
+      document: doc,
+      schedule: scheduler.schedule,
+      cancel: scheduler.cancel,
+      immediate: true,
+    })
+
+    expect(run).not.toHaveBeenCalled()
+    expect(scheduler.count()).toBe(0)
+    doc.setVisibility('visible')
+    await Promise.resolve()
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(scheduler.count()).toBe(1)
+    stop()
+  })
+
+  it('keeps always-on polling running while hidden when pauseWhenHidden is false', async () => {
+    const doc = makeDocument()
+    doc.setVisibility('hidden')
+    const scheduler = makeScheduler()
+    const gate = deferred()
+    const run = vi.fn(() => gate.promise)
+    const stop = startVisibilityPolling({
+      run,
+      intervalMs: 15_000,
+      document: doc,
+      schedule: scheduler.schedule,
+      cancel: scheduler.cancel,
+      immediate: true,
+      pauseWhenHidden: false,
+    })
+
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(scheduler.intervals()).toEqual([15_000])
+    scheduler.tickAll()
+    expect(run).toHaveBeenCalledTimes(1)
+    gate.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    doc.setVisibility('visible')
+    scheduler.tickAll()
+    expect(run).toHaveBeenCalledTimes(2)
+    stop()
+  })
+
   it('stops the interval and removes the visibility listener', () => {
     const doc = makeDocument()
     const scheduler = makeScheduler()

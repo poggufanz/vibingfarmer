@@ -17,6 +17,14 @@ describe('app.jsx visibility polling wiring (Stitch 14)', () => {
     expect(app).toMatch(/startVisibilityPolling\(\{[\s\S]*?intervalMs: 15_000/)
     expect(app).not.toMatch(/setInterval\(\(\) => \{[\s\S]{0,120}refreshMoney\(realAddress\)/)
     expect(app).not.toMatch(/setInterval\(sync, 15000\)/)
+    expect(app.match(/immediate: true/g)).toHaveLength(4)
+    expect(app).toMatch(
+      /intervalMs: 15_000,[\s\S]{0,80}immediate: true,[\s\S]{0,60}pauseWhenHidden: false/
+    )
+    expect(app).not.toMatch(/^\s*refreshMoney\(realAddress\)\s*$/m)
+    expect(app).not.toMatch(/^\s*refreshMoneyGrant\(realAddress\)\s*$/m)
+    expect(app).not.toMatch(/^\s*refreshMoneyLiveYield\(\)\s*$/m)
+    expect(app).not.toMatch(/^\s*sync\(\) \/\/ once on connect/m)
   })
 
   it('leaves transaction, Withdraw, risk monitor, and strategy monitorLoop timers untouched', () => {
