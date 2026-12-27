@@ -345,7 +345,10 @@ describe('fresh reasons - per-agent scope validation (ALL-OR-NOTHING)', () => {
     const badScope = await preflightPermission(
       baseDeps({
         inspectAgents: vi.fn(async () => [
-          { ...cachedRow({ scope: validScope({ cap_per_period: 'bad' }) }), signer: signerBytesForPub() },
+          {
+            ...cachedRow({ scope: validScope({ cap_per_period: 'bad' }) }),
+            signer: signerBytesForPub(),
+          },
         ]),
       })
     )

@@ -406,9 +406,7 @@ export async function proveReusablePermission({
     requestedUnits.push(units)
   }
   const requestedTotalUnits = requestedUnits.reduce((sum, units) => sum + units, 0n)
-  const remainingUnits = parseUnits(
-    await readRemainingBudget({ router, permissionId, server })
-  )
+  const remainingUnits = parseUnits(await readRemainingBudget({ router, permissionId, server }))
   if (remainingUnits === null || remainingUnits < requestedTotalUnits)
     return freshDecision(base, 'headroom-insufficient')
 
@@ -560,12 +558,7 @@ export async function proveReusablePermission({
     const cap = bound[i].capPerPeriodUnits
     const onChainCap = parseUnits(cap)
     const reviewedCap = parseUnits(agentInits[i]?.cap?.units)
-    if (
-      cap == null ||
-      onChainCap === null ||
-      reviewedCap === null ||
-      onChainCap !== reviewedCap
-    )
+    if (cap == null || onChainCap === null || reviewedCap === null || onChainCap !== reviewedCap)
       return freshDecision(base, 'agent-cap-drift')
   }
 

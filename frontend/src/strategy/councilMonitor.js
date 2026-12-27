@@ -14,7 +14,11 @@ export function saveSnapshot(result, marketData) {
       gasGwei: marketData.gasGwei ?? null,
       VaR: result?.VaR ?? result?.estimatedVaR ?? marketData.VaR ?? marketData.estimatedVaR ?? null,
       CVaR:
-        result?.CVaR ?? result?.estimatedCVaR ?? marketData.CVaR ?? marketData.estimatedCVaR ?? null,
+        result?.CVaR ??
+        result?.estimatedCVaR ??
+        marketData.CVaR ??
+        marketData.estimatedCVaR ??
+        null,
       blendedApy: marketData.blendedApy ?? null,
     },
   }

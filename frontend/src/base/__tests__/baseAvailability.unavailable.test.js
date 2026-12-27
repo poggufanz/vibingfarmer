@@ -125,18 +125,21 @@ describe('legacy Base deployment global execution fence', () => {
         },
       ],
     ],
-  ])('postFarm still enforces the availability fence for malformed persisted wire: %s', async (_label, allocations) => {
-    const fetchImpl = vi.fn()
-    await expect(
-      postFarm({
-        requestId: '55'.repeat(16),
-        sourceDomain: 27,
-        mandateId: '22'.repeat(16),
-        runId: 'run-1',
-        allocations,
-        deps: { fetchImpl },
-      })
-    ).rejects.toMatchObject({ code: 'BASE_CROSS_CHAIN_UNAVAILABLE' })
-    expect(fetchImpl).not.toHaveBeenCalled()
-  })
+  ])(
+    'postFarm still enforces the availability fence for malformed persisted wire: %s',
+    async (_label, allocations) => {
+      const fetchImpl = vi.fn()
+      await expect(
+        postFarm({
+          requestId: '55'.repeat(16),
+          sourceDomain: 27,
+          mandateId: '22'.repeat(16),
+          runId: 'run-1',
+          allocations,
+          deps: { fetchImpl },
+        })
+      ).rejects.toMatchObject({ code: 'BASE_CROSS_CHAIN_UNAVAILABLE' })
+      expect(fetchImpl).not.toHaveBeenCalled()
+    }
+  )
 })

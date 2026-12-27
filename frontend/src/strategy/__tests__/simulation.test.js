@@ -284,9 +284,7 @@ describe('runSimulation', () => {
     })
     expect(sponsoredGwei.expectedValue).toBe(zeroGas.expectedValue)
     expect(omittedGas.expectedValue).toBe(zeroGas.expectedValue)
-    expect(sponsoredGwei.scenarios.map((s) => s.mean)).toEqual(
-      zeroGas.scenarios.map((s) => s.mean)
-    )
+    expect(sponsoredGwei.scenarios.map((s) => s.mean)).toEqual(zeroGas.scenarios.map((s) => s.mean))
     expect(omittedGas.scenarios.map((s) => s.mean)).toEqual(zeroGas.scenarios.map((s) => s.mean))
   })
 })
