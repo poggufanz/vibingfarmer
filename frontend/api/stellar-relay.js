@@ -607,7 +607,7 @@ async function pollResult(rpcServer, hash, tries, intervalMs) {
     if (r.status && r.status !== 'NOT_FOUND') return r
     // Preserve the configured start-to-start interval without double-waiting after a slow RPC.
     const remaining = intervalMs - (Date.now() - pollStartedAt)
-    if (remaining > 0) await new Promise((res) => setTimeout(res, remaining))
+    if (i < tries - 1 && remaining > 0) await new Promise((res) => setTimeout(res, remaining))
   }
   return { status: 'PENDING' } // submitted but not yet observed — client may keep polling
 }

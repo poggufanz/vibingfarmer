@@ -711,6 +711,33 @@ describe('feeBumpAndSubmit', () => {
     expect(out.hash).toBe(OUTER_HASH)
   })
 
+  it('does not sleep after the final NOT_FOUND poll attempt', async () => {
+    vi.useFakeTimers()
+    let pending
+    try {
+      const { sdk } = makeSdk({ innerHashHex: '45' })
+      const rpc = makeRpc({ getStatuses: [] })
+      pending = feeBumpAndSubmit({
+        xdr: 'X',
+        secret: SECRET,
+        passphrase: PASS,
+        vaultAddr: VAULT,
+        sdk,
+        rpcServer: rpc,
+        pollTries: 2,
+        pollIntervalMs: 2000,
+      })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(rpc.getTransaction).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(0)
+      await expect(pending).resolves.toMatchObject({ status: 'PENDING', hash: OUTER_HASH })
+    } finally {
+      if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(2000)
+      await pending?.catch(() => {})
+      vi.useRealTimers()
+    }
+  })
+
   it('rejects a non-allowlisted inner tx before ever touching the RPC (guard runs first)', async () => {
     const { sdk } = makeSdk()
     sdk.TransactionBuilder.fromXDR = vi.fn(() => ({
