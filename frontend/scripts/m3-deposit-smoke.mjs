@@ -277,7 +277,7 @@ async function main() {
     console.log(`\nrecording sim failed${label} (no auth attached yet) — vault path, not the passkey gate.`)
     console.log('  error:', recSim.error)
     console.log('  (Fund + approve the smart account, or use the pre-seeded demo agent, then re-run.)')
-    process.exitCode = auth ? 1 : 0 // a non-auth trap here is the expected funding gate
+    process.exitCode = 1 // auth entries were never reached; passkey gate not proven
     return
   }
   const recEntries = recSim.result?.auth ?? []
@@ -321,15 +321,20 @@ async function main() {
   prepared.sign(deployer)
   const relayed = await submitViaRelay({ xdr: prepared.toEnvelope().toXDR('base64') })
   if (!relayed) {
-    console.log('relay unconfigured (need STELLAR_RELAYER_SECRET + Pages dev server) — gate already passed via simulation')
+    console.error('FAIL: relay unconfigured in --submit mode — deposit was not submitted (need STELLAR_RELAYER_SECRET + Pages dev server)')
+    process.exitCode = 1
     return
   }
   console.log('submitted via relay:', relayed.hash, relayed.status)
   console.log(`  https://stellar.expert/explorer/testnet/tx/${relayed.hash}`)
   const sharesAfter = await readVaultShares(contractId, { server })
   console.log('vault shares (after):', sharesAfter?.toString() ?? 'null')
-  if (sharesBefore != null && sharesAfter != null && sharesAfter > sharesBefore)
-    console.log('SHARES MINTED — the hero moment landed on-chain.')
+  if (!(sharesBefore != null && sharesAfter != null && sharesAfter > sharesBefore)) {
+    console.error('FAIL: shares did not increase after relayed deposit — hero gate not passed.')
+    process.exitCode = 1
+    return
+  }
+  console.log('SHARES MINTED — the hero moment landed on-chain.')
 }
 
 main().catch((e) => {
