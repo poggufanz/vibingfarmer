@@ -6,8 +6,8 @@ import {
   parseAbiParameters,
   toFunctionSelector,
 } from 'viem';
-import { writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { realpath, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
 
 const HARDENED_SELECTOR = '0x4c9d247b';
 const ABSENT_SELECTORS = ['0x0d390c9e', '0x9abaf267'];
@@ -370,10 +370,36 @@ export function serializeCanonicalRecord(record) {
   return `${JSON.stringify(record, null, 2)}\n`;
 }
 
+const CANONICAL_RECORD_NAME = 'base-sepolia.json';
+
+function pathParts(value) {
+  return String(value)
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter(Boolean)
+    .map((part) => part.toLowerCase());
+}
+
+function isCanonicalDeploymentRecordPath(absolutePath, realParent) {
+  const parts = pathParts(absolutePath);
+  if (parts.at(-1) !== CANONICAL_RECORD_NAME) return false;
+  if (parts.slice(0, -1).includes('deployments')) return true;
+  if (!realParent) return false;
+  return pathParts(realParent).includes('deployments');
+}
+
 export async function writeStagingRecord(outputPath, record, writer = writeFile) {
   if (!outputPath) throw new Error('explicit staging output path required');
   const absolute = resolve(outputPath);
-  if (absolute.endsWith('/deployments/base-sepolia.json')) throw new Error('canonical deployment record is forbidden');
+  let realParent = null;
+  try {
+    realParent = await realpath(dirname(absolute));
+  } catch {
+    // Parent may not exist yet; the canonical-path check still uses the normalized path.
+  }
+  if (isCanonicalDeploymentRecordPath(absolute, realParent)) {
+    throw new Error('canonical deployment record is forbidden');
+  }
   await writer(absolute, serializeCanonicalRecord(record), { flag: 'wx' });
   return absolute;
 }

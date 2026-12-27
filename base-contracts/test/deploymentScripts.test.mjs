@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { getAddress, keccak256 } from 'viem';
 import {
@@ -1011,6 +1019,30 @@ test('verifier exact-hash validates the independently approved Safe runtime hash
 
 test('staging writer refuses the canonical deployment path', async () => {
   await assert.rejects(writeStagingRecord('../deployments/base-sepolia.json', {}), /canonical deployment record is forbidden/);
+  await assert.rejects(writeStagingRecord('..\\deployments\\base-sepolia.json', {}), /canonical deployment record is forbidden/);
+
+  const root = mkdtempSync(join(tmpdir(), 'vf-staging-path-'));
+  try {
+    mkdirSync(join(root, 'deployments'));
+    symlinkSync(join(root, 'deployments'), join(root, 'stage'));
+    await assert.rejects(
+      writeStagingRecord(join(root, 'stage', 'base-sepolia.json'), {}, async () => {
+        throw new Error('writer must not run');
+      }),
+      /canonical deployment record is forbidden/
+    );
+    let written = null;
+    const accepted = await writeStagingRecord(
+      join(root, 'staging', 'record.json'),
+      { ok: true },
+      async (path, data) => { written = { path, data }; }
+    );
+    assert.equal(accepted, join(root, 'staging', 'record.json'));
+    assert.equal(written.path, accepted);
+    assert.match(written.data, /"ok": true/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('pool deploy and set-pool scripts fail closed on a non-success receipt', async () => {
