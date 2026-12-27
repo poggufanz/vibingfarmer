@@ -813,7 +813,7 @@ export function planPresetWithdraw({
       route: 'partialWithdrawMulti',
       pctBps,
       reason: 'relay-unavailable',
-      message: 'The gasless relay is unavailable — partial withdraw requires the relay.',
+      message: 'The fee-bump relay is unavailable — partial withdraw requires the relay.',
       legs: [],
       totalUnits: 0n,
       skipped: 0,
