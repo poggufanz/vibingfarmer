@@ -203,6 +203,8 @@ describe('VaultDetailPage', () => {
 
     expect(await screen.findByText('123.45 USDC')).toBeTruthy()
     expect(vaultReads.readTotalAssets).toHaveBeenCalledWith(VAULT_ADDRESS)
+    expect(screen.getAllByText(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/^\d{13}$/)).toBeNull()
     expect(fetchDeFiLlamaVaults).not.toHaveBeenCalled()
     expect(fetchApyHistory).not.toHaveBeenCalled()
     expect(screen.getByRole('heading', { level: 1, name: 'Autofarm Vault' })).toBeTruthy()
