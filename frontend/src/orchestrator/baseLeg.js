@@ -60,7 +60,8 @@ function publicEvidence(value, seen = new WeakSet()) {
   }
   const projection = {}
   for (const [key, entry] of Object.entries(value)) {
-    if (PUBLIC_SENSITIVE.test(key)) continue
+    const publicSessionKeyAddress = key === 'sessionKeyAddress'
+    if (PUBLIC_SENSITIVE.test(key) && !publicSessionKeyAddress) continue
     const safe = publicEvidence(entry, seen)
     if (safe !== null) projection[key] = safe
   }

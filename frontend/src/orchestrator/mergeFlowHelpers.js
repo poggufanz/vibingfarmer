@@ -46,6 +46,7 @@ export function baseMandateRequiresReview(previous, next) {
 // hari") — matches the window Task 6's run-time ceremony used to request before the rework moved
 // ceremony out of the run path.
 const MANDATE_WINDOW_SECONDS = 7 * 24 * 3600
+const MANDATE_WINDOW_DAYS = MANDATE_WINDOW_SECONDS / (24 * 3600)
 // ponytail: a setup-time mandate doesn't know any future run's allocation yet, so every catalog
 // pool gets the same flat ceiling (used only to derive the CallPolicy's single aggregate per-call
 // cap — see policyEngine.js's module note; the pool allowlist itself is enforced on-chain by
@@ -348,7 +349,7 @@ export function mapBaseLegEvent(evName, data = {}) {
         memory: {
           status: 'confirmed',
           title: 'Mandate signed',
-          meta: `Session key ${short(data.sessionKeyAddress)} (1h TTL)`,
+          meta: `Session key ${short(data.sessionKeyAddress)} (${MANDATE_WINDOW_DAYS}d TTL)`,
         },
         log: 'ApproveExecuted',
       }

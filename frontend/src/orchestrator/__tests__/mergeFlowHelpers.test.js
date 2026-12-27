@@ -636,6 +636,9 @@ describe('mapBaseLegEvent', () => {
     })
     expect(mandate.step).toBe('approve')
     expect(mandate.stepStatus).toBe('confirmed')
+    expect(mandate.memory.meta).toContain('0xabcd…cdef')
+    expect(mandate.memory.meta).toContain('7d TTL')
+    expect(mandate.memory.meta).not.toContain('1h')
 
     expect(mapBaseLegEvent('farm-burn-started', {}).stepStatus).toBe('running')
     const burn = mapBaseLegEvent('farm-burn-confirmed', {

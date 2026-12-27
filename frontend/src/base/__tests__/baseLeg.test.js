@@ -196,6 +196,19 @@ describe('executeBaseLeg — grant-covered burn (Task 7 rework: no ceremony, no 
     expect(events[0].data.allocationId).toBe('unrun:bridge:base')
   })
 
+  it('keeps the public session key address in baseleg-mandate evidence without leaking key material', async () => {
+    const deps = okDeps()
+    const events = []
+    await run({ deps, onEvent: (name, data) => events.push({ name, data }) })
+    const mandateEvent = events.find((event) => event.name === 'baseleg-mandate')
+    expect(mandateEvent.data).toMatchObject({
+      sessionKeyAddress: SESSION,
+      validUntilSeconds: 9_999_999_999,
+      reused: true,
+    })
+    expect(JSON.stringify(events)).not.toMatch(/sessionPrivateKey|sessionKeyMaterial|rawPublicKey/)
+  })
+
   it('threads bridgeAgentAddress through to runFarmFlow (postFarm wire field, recovery handle)', async () => {
     const deps = okDeps()
     await run({ deps })
