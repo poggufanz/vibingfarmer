@@ -1,3 +1,13 @@
+# Relayer smoke log
+
+> **Current `smoke/smoke-farm.mjs` example (A23-05).** The entries below are historical live
+> runs. The script now checks the approved route before doing anything else: if
+> `config.base.baseCrossChainAvailable !== true`, it stops with
+> `Base cross-chain route is not active (Hardened Base deployment is not active.); aborting before the Stellar burn.`
+> and sends no Stellar transaction. On an active route it passes `baseCrossChainAvailable` to
+> `createOrchestrator`, builds + validates the canonical CCTP `expectation` before burning, and
+> passes that `expectation` to `farm()`. Run with `node --env-file=.dev.vars smoke/smoke-farm.mjs`.
+
 ## Farm smoke — 2026-07-05T17:36:17.437Z
 - Stellar burn: fd2c29c37c7019cfac7a0bd44f826482d8eadbdfd4e27d07c846254bf55605f8
 - Base mint: 0xcf45174d26777f5a5fed1e3ad1917ff996ab68fa933be4df16cb407e25784506 (minted)
