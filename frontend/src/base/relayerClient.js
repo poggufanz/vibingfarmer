@@ -493,7 +493,6 @@ export async function postFarmPersistedIntent(
   body,
   { baseUrl = DEFAULT_BASE_URL, deps = {} } = {}
 ) {
-  assertBaseCrossChainAvailable()
   const base = requireSameOriginBaseUrl(baseUrl)
   const fields = [
     'requestId',

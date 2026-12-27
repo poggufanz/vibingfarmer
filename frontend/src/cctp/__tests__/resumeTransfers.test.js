@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 import { checkpointCctpTransfer, createCctpTransfer, readCctpTransfer } from '../transferJournal.js'
 import { resumePendingCctpTransfers } from '../resumeTransfers.js'
-import { postFarm } from '../../base/relayerClient.js'
+import { postFarm, postFarmPersistedIntent } from '../../base/relayerClient.js'
 
 const OWNER = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
 const REQUEST_ID = '11'.repeat(16)
@@ -230,6 +230,26 @@ describe('CCTP reload resume', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     const wire = JSON.parse(fetchImpl.mock.calls[0][1].body)
     expect(wire.allocations).toEqual(forward().transfer.allocations)
+    expect(
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
+    ).toMatchObject({ state: 'intent_acked', transfer: { jobId: JOB_ID } })
+  })
+
+  test('replays a persisted intent through postFarmPersistedIntent even when Base deployment facts are unavailable', async () => {
+    const local = storage()
+    writeForward(local, 'intent_creating')
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      json: async () => ({ acknowledged: true, schemaVersion: 1, jobId: JOB_ID }),
+    }))
+    const postFarmIntent = (body) => postFarmPersistedIntent(body, { deps: { fetchImpl } })
+
+    const result = await resumePendingCctpTransfers(OWNER, { storage: local, postFarmIntent })
+
+    expect(result.resumed).toEqual([REQUEST_ID])
+    expect(result.held).toEqual([])
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(
       readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
     ).toMatchObject({ state: 'intent_acked', transfer: { jobId: JOB_ID } })
