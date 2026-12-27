@@ -27,8 +27,8 @@
 //   paginate at 3 scopes; grant 4+ agents to see the pager).
 //
 // Requirements for chain commands: keeper/.dev.vars with SOROBAN_RPC_URL,
-// NETWORK_PASSPHRASE, VAULT_ADDRESS, POOL_1, USDC, STELLAR_KEEPER_SECRET (STRATEGY_1 too
-// for compound). whale-attack needs an ACTIVE mandate — renew via the /agent lifeboat zone
+// NETWORK_PASSPHRASE, VAULT_ADDRESS, POOL_1, USDC, STELLAR_KEEPER_SECRET, STRATEGY_1.
+// whale-attack needs an ACTIVE mandate — renew via the /agent lifeboat zone
 // ("renew 24h mandate") if the board shows DISARMED.
 import { basename } from "node:path";
 import {
@@ -49,6 +49,7 @@ const CHAIN_ENV = [
   "POOL_1",
   "USDC",
   "STELLAR_KEEPER_SECRET",
+  "STRATEGY_1",
 ];
 
 const [cmd, arg] = process.argv.slice(2);
@@ -65,8 +66,12 @@ const say = (...a) => console.log("[demo]", ...a);
 const jsonSafe = (v) =>
   JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), 2);
 
+export function missingChainEnv(source = env) {
+  return CHAIN_ENV.filter((k) => !source[k]);
+}
+
 function requireChainEnv() {
-  const missing = CHAIN_ENV.filter((k) => !env[k]);
+  const missing = missingChainEnv();
   if (missing.length) {
     console.error(`[demo] missing env vars: ${missing.join(", ")}`);
     console.error(
