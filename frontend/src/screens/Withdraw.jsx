@@ -834,7 +834,7 @@ export default function Withdraw({
               exited right now. Its funds are still on Base, untouched. Try again later.
             </div>
           )}
-          {status === 'done' && (partialSkipped == null || partialSkipped === 0n) && (
+          {status === 'done' && partialSkipped === 0n && (
             <div className="pc-base-withdraw-callout pc-base-withdraw-callout--ok" role="status">
               Receipt and reconciliation confirm the Base unwind. {settledDisplay} arrived in your
               Stellar wallet. Check your balance.

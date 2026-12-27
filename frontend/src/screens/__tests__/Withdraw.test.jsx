@@ -842,6 +842,32 @@ describe('Withdraw (Base full exit) — Task 6 evidence and handoff contract', (
     expect(screen.getByText('Status detail: Arrived on Stellar testnet')).toBeTruthy()
   })
 
+  it.each([null, undefined, 'not-a-count', -1])(
+    'does not claim arrived when the skipped-pool count is missing or invalid (%s)',
+    async (skipped) => {
+      signAndSubmitUnwind.mockImplementation(async ({ onSubmitted }) => {
+        await onSubmitted(USER_OP_HASH)
+        return {
+          userOpHash: USER_OP_HASH,
+          unwindTxHash: UNWIND_TX_HASH,
+          burned: 5_500_000n,
+          exited: 2,
+          skipped,
+          evidenceStatus: 'verified',
+        }
+      })
+      render(<_Withdraw {...baseProps} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Withdraw all' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy())
+
+      expect(screen.queryByText(/receipt and reconciliation confirm/i)).toBeNull()
+      expect(screen.queryByText(/arrived in your stellar wallet/i)).toBeNull()
+      const route = screen.getByLabelText('Network route facts')
+      expect(route.textContent).toMatch(/Custody: Unknown network/)
+      expect(route.textContent).not.toMatch(/Transit: arrived/)
+    }
+  )
+
   it('keeps an exact high-precision Base total without Number coercion', () => {
     render(
       <_Withdraw
