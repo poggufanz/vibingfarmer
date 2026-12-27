@@ -240,9 +240,20 @@ export default function TxDetailPage() {
 
   const handleCopy = () => {
     if (!hash) return
-    Promise.resolve(navigator.clipboard?.writeText?.(hash)).catch(() => {})
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    const clipboard = navigator.clipboard
+    if (!clipboard || typeof clipboard.writeText !== 'function') return
+    let pending
+    try {
+      pending = clipboard.writeText(hash)
+    } catch {
+      return
+    }
+    Promise.resolve(pending)
+      .then(() => {
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2000)
+      })
+      .catch(() => {})
   }
 
   const handleFarmAgain = () => {
