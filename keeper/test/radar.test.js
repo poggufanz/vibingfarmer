@@ -574,6 +574,10 @@ describe('divergenceBps', () => {
   it('abs distance from the ref median in bps', () => {
     expect(divergenceBps(1.25, [1.0, 1.0, 1.02])).toBe(2500);
   });
+  it('averages the two middle refs for an even-length median', () => {
+    expect(divergenceBps(1.5, [1.0, 2.0])).toBe(0);
+    expect(divergenceBps(3.0, [1.0, 2.0, 3.0, 4.0])).toBe(2000);
+  });
   it('null when pool price or refs are missing', () => {
     expect(divergenceBps(null, [1.0])).toBe(null);
     expect(divergenceBps(1.0, [])).toBe(null);
