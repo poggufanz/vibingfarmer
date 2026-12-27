@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import HistoryPanel from '../HistoryPanel.jsx'
+import { fetchBaseHistory } from '../../base/baseHistory.js'
+import { readBaseOwner } from '../../wallet/baseBinding.js'
 
 vi.mock('../../history/history.js', () => ({
   getTransactions: vi.fn(() => []),
@@ -92,7 +94,11 @@ const renderHistory = (historyRead) =>
 
 describe('HistoryPanel', () => {
   beforeEach(() => vi.clearAllMocks())
-  afterEach(cleanup)
+  afterEach(() => {
+    cleanup()
+    readBaseOwner.mockImplementation(() => null)
+    fetchBaseHistory.mockImplementation(() => Promise.resolve([]))
+  })
 
   it.each(['loading', 'empty', 'error', 'unavailable', 'stale', 'current'])(
     'renders the %s envelope without fabricating money or status claims',
@@ -247,6 +253,57 @@ describe('HistoryPanel', () => {
     expect(screen.queryByText(/^0\.00/)).toBeNull()
     expect(screen.queryByText(/^Confirmed$/)).toBeNull()
     expect(screen.queryByText(/^Fee-bump$/)).toBeNull()
+  })
+
+  it('reports a failed Base read as an error instead of a confirmed empty history', async () => {
+    readBaseOwner.mockReturnValue({ kernelAddress: '0xbase-account' })
+    fetchBaseHistory.mockResolvedValue(null)
+    render(
+      <MemoryRouter initialEntries={['/history']}>
+        <HistoryPanel connectedAddress="GOWNER" />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('tab', { name: /Base/ }))
+    await screen.findByText('Base activity could not be loaded.')
+    expect(screen.queryByText('Nothing recorded')).toBeNull()
+    expect(document.querySelector('.history-page').getAttribute('data-fact-state')).not.toBe(
+      'empty'
+    )
+  })
+
+  it('reports all-unavailable unified sources as an error instead of a confirmed empty history', async () => {
+    fetchUnifiedActivityMock.mockResolvedValueOnce({
+      rows: [],
+      sources: { horizon: 'unavailable', base: 'unavailable', local: 'empty' },
+      partial: true,
+      loading: false,
+    })
+    render(
+      <MemoryRouter initialEntries={['/history']}>
+        <HistoryPanel connectedAddress="GOWNER" />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('tab', { name: /All activity/ }))
+    await screen.findByText('All activity is unavailable right now')
+    expect(screen.queryByText('Nothing recorded')).toBeNull()
+    expect(document.querySelector('.history-page').getAttribute('data-fact-state')).not.toBe(
+      'empty'
+    )
+  })
+
+  it('clears the Base loading state when switching tabs before the fetch settles', async () => {
+    readBaseOwner.mockReturnValue({ kernelAddress: '0xbase-account' })
+    fetchBaseHistory.mockReturnValue(new Promise(() => {}))
+    render(
+      <MemoryRouter initialEntries={['/history']}>
+        <HistoryPanel connectedAddress="GOWNER" />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('tab', { name: /Base/ }))
+    expect(screen.getByText('Loading Base activity…')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: /Transactions/ }))
+    expect(screen.queryByText('Reading')).toBeNull()
+    expect(document.querySelector('.history-page').getAttribute('aria-busy')).toBeNull()
   })
 
   it('keeps the default reader path when no fixture envelope is injected', () => {

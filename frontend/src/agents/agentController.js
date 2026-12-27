@@ -72,6 +72,9 @@ async function handleWorkerMessage(e) {
         timestamp: payload.timestamp,
       })
       break
+    case 'RISK_FACT':
+      emit({ kind: 'risk_fact', ...payload })
+      break
     case 'RISK_SCAN_RESULT': {
       const severity = await classifyRisk(payload.searchAnswer, payload.protocol)
       if (severity === 'high' || severity === 'medium')

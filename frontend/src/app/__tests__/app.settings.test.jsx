@@ -16,6 +16,7 @@ const harness = vi.hoisted(() => ({
   settingsProps: null,
   account: null,
   accountListener: null,
+  agentListener: null,
   mandateRecords: new Map(),
   mandateResponses: new Map(),
   getMandateStatus: vi.fn(async () => null),
@@ -214,12 +215,19 @@ vi.mock('../../agents/agentController.js', async (importOriginal) => {
     ...actual,
     startBackgroundAgent: vi.fn(),
     stopBackgroundAgent: vi.fn(),
+    onAgentEvent: vi.fn((callback) => {
+      harness.agentListener = callback
+      return () => {
+        if (harness.agentListener === callback) harness.agentListener = null
+      }
+    }),
   }
 })
 
 vi.mock('../../screens/Withdraw.jsx', () => ({ default: () => null }))
 
 import App from '../../app.jsx'
+import { SOROBAN_ACTIVE_VAULT_ADDRESS } from '../../stellar/config.js'
 
 beforeEach(() => {
   localStorage.clear()
@@ -227,6 +235,7 @@ beforeEach(() => {
   localStorage.setItem('yv_skip_landing', 'true')
   harness.settingsProps = null
   harness.accountListener = null
+  harness.agentListener = null
   harness.mandateRecords = new Map()
   harness.mandateResponses = new Map()
   harness.getMandateStatus.mockReset().mockImplementation(async (_mandateId, context) => {
@@ -299,6 +308,46 @@ function renderApp(path = '/settings') {
 }
 
 describe('App Settings composition seam', () => {
+  it('does not push a duplicate worker alert from a stale alert list', async () => {
+    localStorage.setItem(
+      `yv_positions_${ACCOUNT_A.toLowerCase()}`,
+      JSON.stringify({
+        [SOROBAN_ACTIVE_VAULT_ADDRESS]: { vaultName: 'V', balance: '1' },
+      })
+    )
+    localStorage.setItem(
+      'yv_agent_settings',
+      JSON.stringify({ discordWebhookUrl: 'https://discord.example/hook' })
+    )
+    const fetchSpy = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    vi.stubGlobal('fetch', fetchSpy)
+    try {
+      renderApp('/home')
+      await waitFor(() => expect(harness.agentListener).toBeTypeOf('function'))
+      const event = {
+        kind: 'risk_alert',
+        severity: 'high',
+        reason: 'drawdown_exceeded',
+        vaultName: 'V',
+        vaultAddress: SOROBAN_ACTIVE_VAULT_ADDRESS,
+        searchAnswer: 'drawdown',
+        timestamp: 111,
+      }
+      await act(async () => {
+        await harness.agentListener(event)
+      })
+      const discordCalls = () =>
+        fetchSpy.mock.calls.filter(([url]) => String(url).includes('discord.example')).length
+      expect(discordCalls()).toBe(1)
+      await act(async () => {
+        await harness.agentListener({ ...event, timestamp: 222 })
+      })
+      expect(discordCalls()).toBe(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('passes the app-owned Base view/status values and guarded refresh to Settings', async () => {
     renderApp('/settings')
 

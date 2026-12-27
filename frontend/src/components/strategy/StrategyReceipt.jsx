@@ -295,7 +295,12 @@ export function StrategyReceipt({ receipt, runId, onViewMoney, onMakeAnotherDepo
   // attestation is separate and counts its own confirmation") -- only rendered when a real
   // allocation actually carries attestation evidence (dispatchSummary.js's safeEvidence() only
   // copies this key through when the raw branch result had one).
-  const attestedAllocation = allocations.find((a) => a.evidence?.attestation)
+  const attestedAllocation = runMatches ? allocations.find((a) => a.evidence?.attestation) : null
+  const attestationStatus =
+    typeof attestedAllocation?.evidence?.attestation === 'string'
+      ? attestedAllocation.evidence.attestation
+      : attestedAllocation?.evidence?.attestation?.status
+  const attestationConfirmed = attestationStatus === 'complete'
 
   return (
     <div className="pc-dominant pc-dominant--owned pc-strategy-receipt">
@@ -369,8 +374,15 @@ export function StrategyReceipt({ receipt, runId, onViewMoney, onMakeAnotherDepo
       )}
 
       {attestedAllocation && (
-        <StatusNotice state="info" title="Attestation">
-          <p>Confirmed for allocation {attestedAllocation.allocationId}.</p>
+        <StatusNotice state={attestationConfirmed ? 'info' : 'warning'} title="Attestation">
+          {attestationConfirmed ? (
+            <p>Confirmed for allocation {attestedAllocation.allocationId}.</p>
+          ) : (
+            <p>
+              Attestation for allocation {attestedAllocation.allocationId}:{' '}
+              {attestationStatus || 'Unavailable'}.
+            </p>
+          )}
         </StatusNotice>
       )}
 

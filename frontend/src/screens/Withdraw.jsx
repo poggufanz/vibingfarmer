@@ -249,6 +249,14 @@ export default function Withdraw({
         )
         return true
       }
+      if (projection?.status === 'error') {
+        setFailedAt('bridge')
+        setStatus('terminal')
+        setErrorMessage(
+          'The Base withdrawal failed. The burn will not be repeated. Check status before taking another action.'
+        )
+        return true
+      }
       if (['blocked', 'uncertain', 'expired'].includes(projection?.status)) {
         setFailedAt('bridge')
         setStatus('terminal')
@@ -261,6 +269,33 @@ export default function Withdraw({
     },
     [isCurrentAttempt, onDone]
   )
+
+  const checkpointTerminalProjection = useCallback((attempt, statusValue) => {
+    if (
+      !['done', 'error', 'uncertain', 'blocked', 'expired'].includes(statusValue) ||
+      attempt.journalState !== 'settling'
+    ) {
+      return
+    }
+    checkpointCctpTransfer(
+      {
+        owner: attempt.owner,
+        requestId: attempt.jobId,
+        from: 'settling',
+        to: statusValue === 'expired' ? 'blocked' : statusValue,
+        patch: {
+          reasonCode:
+            statusValue === 'expired'
+              ? 'authorization_unavailable'
+              : statusValue === 'done'
+                ? 'job_error'
+                : `job_${statusValue}`,
+        },
+      },
+      attempt.journalOptions
+    )
+    attempt.journalState = statusValue
+  }, [])
 
   const continueAfterSend = useCallback(
     async (attempt) => {
@@ -308,29 +343,7 @@ export default function Withdraw({
         setStatus('polling')
         const final = await adapters.pollUnwindStatus({ jobId: attempt.jobId })
         if (!isCurrentAttempt(attempt)) return
-        if (
-          ['done', 'error', 'uncertain', 'blocked', 'expired'].includes(final?.status) &&
-          attempt.journalState === 'settling'
-        ) {
-          checkpointCctpTransfer(
-            {
-              owner: attempt.owner,
-              requestId: attempt.jobId,
-              from: 'settling',
-              to: final.status === 'expired' ? 'blocked' : final.status,
-              patch: {
-                reasonCode:
-                  final.status === 'expired'
-                    ? 'authorization_unavailable'
-                    : final.status === 'done'
-                      ? 'job_error'
-                      : `job_${final.status}`,
-              },
-            },
-            attempt.journalOptions
-          )
-          attempt.journalState = final.status
-        }
+        checkpointTerminalProjection(attempt, final?.status)
         if (!applyProjection(final, attempt)) setStatus('pending')
       } catch (error) {
         if (!isCurrentAttempt(attempt)) return
@@ -339,7 +352,7 @@ export default function Withdraw({
         setErrorMessage(friendlyError(error))
       }
     },
-    [adapters, applyProjection, isCurrentAttempt]
+    [adapters, applyProjection, checkpointTerminalProjection, isCurrentAttempt]
   )
 
   const startWithdraw = useCallback(async () => {
@@ -500,6 +513,7 @@ export default function Withdraw({
       try {
         const last = await adapters.pollUnwindStatus({ jobId, maxTries: 1 })
         if (cancelled || !isCurrentAttempt(attempt)) return
+        checkpointTerminalProjection(attempt, last?.status)
         applyProjection(last, attempt)
       } catch {
         // transient poll failure: keep waiting, next tick retries
@@ -509,7 +523,7 @@ export default function Withdraw({
       cancelled = true
       clearInterval(t)
     }
-  }, [status, jobId, adapters, applyProjection, isCurrentAttempt])
+  }, [status, jobId, adapters, applyProjection, checkpointTerminalProjection, isCurrentAttempt])
 
   const stageStates = STAGE_STATE[status] || {}
   const showStages = status !== 'idle'

@@ -163,7 +163,16 @@ function factForPrimitive(presentation, verified) {
   // Local history rows may contain the legacy `status: confirmed` value. Keep that status out of
   // the shared notice unless the record carries independent source verification.
   if (!verified && fact.state === 'confirmed') {
-    return { ...fact, state: 'unavailable', value: null, source: null }
+    return {
+      ...fact,
+      state: 'unavailable',
+      value: null,
+      source: null,
+      checkedAt: null,
+      staleAfterMs: null,
+      confirmedLedger: null,
+      confirmedBlock: null,
+    }
   }
   return {
     ...fact,

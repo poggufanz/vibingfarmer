@@ -543,6 +543,27 @@
   gap: var(--pc-space-2);
 }
 
+.pc-settings .pc-settings-radio-pick {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: var(--pc-space-3);
+  min-height: var(--pc-touch-target);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pc-settings .pc-settings-radio-pick:focus-visible {
+  outline: 3px solid var(--pc-focus);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 5px var(--pc-focus-contrast);
+}
+
 .pc-settings .pc-settings-choice > .pc-settings-radio {
   align-items: center;
   margin: 0;

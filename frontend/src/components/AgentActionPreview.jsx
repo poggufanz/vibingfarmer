@@ -52,12 +52,16 @@ export default function AgentActionPreview({ preview, onConfirm, onCancel }) {
               <div className="grant-receipt-row">
                 <span className="grant-receipt-k">Amount</span>
                 <span className="grant-receipt-v mono tnum">
-                  {preview.amountUsdc} USDC ({preview.pctLabel})
+                  {preview.amountUsdc === 'Unavailable'
+                    ? 'Unavailable'
+                    : `${preview.amountUsdc} USDC (${preview.pctLabel})`}
                 </span>
               </div>
               <div className="grant-receipt-row">
                 <span className="grant-receipt-k">To</span>
-                <span className="grant-receipt-v mono">{preview.toShort} (your wallet)</span>
+                <span className="grant-receipt-v mono">
+                  {preview.toShort ? `${preview.toShort} (your wallet)` : 'your wallet'}
+                </span>
               </div>
               <div className="grant-receipt-row">
                 <span className="grant-receipt-k">Network fee</span>
@@ -67,7 +71,11 @@ export default function AgentActionPreview({ preview, onConfirm, onCancel }) {
               </div>
               <div className="grant-receipt-row">
                 <span className="grant-receipt-k">Est. receive</span>
-                <span className="grant-receipt-v mono tnum">~{preview.amountUsdc} USDC</span>
+                <span className="grant-receipt-v mono tnum">
+                  {preview.amountUsdc === 'Unavailable'
+                    ? 'Unavailable'
+                    : `~${preview.amountUsdc} USDC`}
+                </span>
               </div>
               <div className="grant-receipt-row">
                 <span className="grant-receipt-k">Time</span>

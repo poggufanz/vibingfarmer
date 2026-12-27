@@ -38,10 +38,20 @@ export function StopAccessDialog({
   idleBalanceRead,
   account,
   pending = false,
+  error = null,
   onConfirmRevoke,
   onGoToWithdraw,
 }) {
   const plan = agent ? planRevoke({ agent, shareRead, idleBalanceRead, account }) : null
+  const invoke = (callback, ...args) => {
+    if (typeof callback !== 'function') return
+    try {
+      const result = callback(...args)
+      if (result && typeof result.catch === 'function') result.catch(() => {})
+    } catch {
+      // The controller owns the user-visible error for action failures.
+    }
+  }
 
   const closeIfSafe = () => {
     if (!pending) onClose?.()
@@ -73,7 +83,7 @@ export function StopAccessDialog({
               type="button"
               className="pc-button pc-button--primary"
               disabled={pending}
-              onClick={() => onGoToWithdraw?.(agent?.address)}
+              onClick={() => invoke(onGoToWithdraw, agent?.address)}
             >
               Go to Withdraw
             </button>
@@ -83,7 +93,7 @@ export function StopAccessDialog({
               type="button"
               className="pc-button pc-button--danger"
               disabled={pending}
-              onClick={() => onConfirmRevoke?.(plan)}
+              onClick={() => invoke(onConfirmRevoke, plan)}
             >
               {pending ? 'Stopping…' : 'Stop access'}
             </button>
@@ -95,6 +105,12 @@ export function StopAccessDialog({
         Stops future access for this agent. It does not move, return, or touch any money already
         there. Withdrawal is a separate action.
       </p>
+
+      {error && (
+        <StatusNotice state="warning" title="Action did not complete">
+          <p>{safeMoneyCopy(error)}</p>
+        </StatusNotice>
+      )}
 
       {!agent && <p>Agent details are unavailable.</p>}
 

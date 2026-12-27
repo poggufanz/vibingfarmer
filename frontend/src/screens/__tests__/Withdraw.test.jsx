@@ -555,6 +555,46 @@ describe('Withdraw (Base full exit)', () => {
     }
   )
 
+  it('terminalizes the durable journal when a late pending poll resolves done', async () => {
+    vi.useFakeTimers()
+    try {
+      pollUnwindStatus
+        .mockResolvedValueOnce({
+          jobId: JOB_ID,
+          status: 'relay_running',
+          unwindTxHash: UNWIND_TX_HASH,
+        })
+        .mockResolvedValueOnce({
+          jobId: JOB_ID,
+          status: 'done',
+          unwindTxHash: UNWIND_TX_HASH,
+          mintTxHash: MINT_TX_HASH,
+        })
+      render(<_Withdraw {...baseProps} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Withdraw all' }))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(screen.getAllByText(/still settling/i).length).toBeGreaterThan(0)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(baseProps.onDone).toHaveBeenCalled()
+      const journalKey = Object.keys(window.localStorage).find((key) =>
+        key.startsWith('vf.cctpTransfer.v1:')
+      )
+      expect(JSON.parse(window.localStorage.getItem(journalKey)).state).toBe('done')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders an injected error status as terminal failure instead of pending forever', async () => {
+    pollUnwindStatus.mockResolvedValue({ jobId: JOB_ID, status: 'error' })
+    render(<_Withdraw {...baseProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw all' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
+    expect(screen.getByRole('alert').textContent).toMatch(/failed/i)
+    expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy()
+    expect(baseProps.onDone).not.toHaveBeenCalled()
+  })
+
   it('contains no em-dash or en-dash in any rendered text', () => {
     const { container } = render(<_Withdraw {...baseProps} />)
     expect(container.textContent).not.toMatch(/[—–]/)

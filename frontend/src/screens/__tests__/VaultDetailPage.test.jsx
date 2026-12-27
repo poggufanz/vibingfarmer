@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import VaultDetailPage from '../VaultDetailPage.jsx'
 
 const navigateTo = vi.fn()
@@ -197,6 +197,35 @@ describe('VaultDetailPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Autofarm Vault' })).toBeTruthy()
     expect(screen.queryByText('4.8%')).toBeNull()
     expect(screen.queryByText(/estimated/i)).toBeNull()
+  })
+
+  it('ignores a late fetch from a previous protocol after navigating away and back', async () => {
+    let resolveFirst
+    fetchDeFiLlamaVaults
+      .mockReturnValueOnce(new Promise((resolve) => (resolveFirst = resolve)))
+      .mockReturnValue(new Promise(() => {}))
+    render(
+      <MemoryRouter initialEntries={['/vault/blend-usdc']}>
+        <Link to="/vault/other">go-other</Link>
+        <Link to="/vault/blend-usdc">go-vault</Link>
+        <Routes>
+          <Route path="/vault/:protocol" element={<VaultDetailPage />} />
+        </Routes>
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('link', { name: 'go-other' }))
+    resolveFirst([
+      {
+        protocol: 'blend-usdc',
+        poolId: 'pool-1',
+        dataFetchedAt: CHECKED_AT,
+        yield: { state: 'live', apy: 6.25, source: 'DeFiLlama', asOf: CHECKED_AT },
+      },
+    ])
+    await Promise.resolve()
+    fireEvent.click(screen.getByRole('link', { name: 'go-vault' }))
+    expect(screen.queryByText('6.25% APY')).toBeNull()
+    expect(screen.queryByText('APY history')).toBeNull()
   })
 
   it('does not use a flat fetched APY for metrics, position copy, or prefill', async () => {

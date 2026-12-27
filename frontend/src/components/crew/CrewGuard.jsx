@@ -204,7 +204,11 @@ export function CrewGuard({ protection = null, onRenew, pending = false, nowMs, 
           <div>
             <dt>Time left</dt>
             <dd className="pc-crew-guard-clock">
-              {phase === 'unknown' || phase === 'engaged' ? 'Unavailable' : formatClock(remaining)}
+              {phase === 'armed'
+                ? formatClock(remaining)
+                : phase === 'lapsed'
+                  ? '00:00:00'
+                  : 'Unavailable'}
             </dd>
           </div>
           {Number.isSafeInteger(vaultAccounts) ? (

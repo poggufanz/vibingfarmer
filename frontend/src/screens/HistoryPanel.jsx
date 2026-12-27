@@ -230,7 +230,7 @@ function factForPrimitive(view) {
   }
 }
 
-function fallbackHistoryRead({ data, baseRows, baseLoading, baseAccount, unified }) {
+function fallbackHistoryRead({ data, baseRows, baseLoading, baseFailed, baseAccount, unified }) {
   const localRows = Array.isArray(data.transactions) ? data.transactions : []
   const strategyRows = Array.isArray(data.strategies) ? data.strategies : []
   const reasoningRows = Array.isArray(data.reasoning) ? data.reasoning : []
@@ -243,15 +243,26 @@ function fallbackHistoryRead({ data, baseRows, baseLoading, baseAccount, unified
     staleAfterMs: null,
   }
   const baseFact = {
-    state: baseLoading ? 'loading' : baseRows.length ? 'current' : 'empty',
+    state: baseLoading ? 'loading' : baseFailed ? 'error' : baseRows.length ? 'current' : 'empty',
     value: null,
     source: 'base-indexer',
     checkedAt: latestTimestamp(baseRows, ['timestamp', 'time']),
     staleAfterMs: null,
   }
   const unifiedRows = Array.isArray(unified?.rows) ? unified.rows : []
+  const unifiedSources =
+    unified?.sources && typeof unified.sources === 'object' ? Object.values(unified.sources) : []
+  const anyUnavailable = unifiedSources.includes('unavailable')
   const unifiedFact = {
-    state: unified?.loading ? 'loading' : unifiedRows.length ? 'current' : 'empty',
+    state: unified?.loading
+      ? 'loading'
+      : anyUnavailable && unifiedRows.length === 0
+        ? 'error'
+        : unified?.partial || anyUnavailable
+          ? 'partial'
+          : unifiedRows.length
+            ? 'current'
+            : 'empty',
     value: null,
     source: 'unified-feed',
     checkedAt: latestTimestamp(unifiedRows, ['time']),
@@ -721,7 +732,10 @@ function HistoryPanel({ connectedAddress, historyRead }) {
   }, [nonce])
 
   useEffect(() => {
-    if (tab !== 'base') return
+    if (tab !== 'base') {
+      setBaseLoading(false)
+      return
+    }
     const account = readBaseOwner(connectedAddress)?.kernelAddress || null
     setBaseAccount(account)
     if (!account) {
@@ -768,7 +782,14 @@ function HistoryPanel({ connectedAddress, historyRead }) {
     }
   }, [historyRead, tab, nonce, connectedAddress])
 
-  const fallbackRead = fallbackHistoryRead({ data, baseRows, baseLoading, baseAccount, unified })
+  const fallbackRead = fallbackHistoryRead({
+    data,
+    baseRows,
+    baseLoading,
+    baseFailed,
+    baseAccount,
+    unified,
+  })
   const source = sourceOf(historyRead)
   const injected = historyRead != null
   const settledRead = injected ? historyRead : fallbackRead

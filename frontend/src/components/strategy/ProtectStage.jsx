@@ -441,7 +441,14 @@ export function ProtectStage({
   const hasBridge = plan.agents.some((a) => a.kind === 'bridge')
   const permissionView =
     decision?.mode === 'fresh'
-      ? toPermissionCopy('fresh-grant', decision)
+      ? decision?.freshProofValid === false
+        ? Object.freeze({
+            ...toPermissionCopy('fresh-grant', decision),
+            status: 'Unavailable',
+            confirmationCount: null,
+            copy: 'Permission details are unavailable.',
+          })
+        : toPermissionCopy('fresh-grant', decision)
       : decision?.mode === 'reuse'
         ? decision?.version === 3
           ? toV3PermissionView(decision, reuseIsUsable(decision))
@@ -523,7 +530,10 @@ export function ProtectStage({
   // which chunk C's own decision composition (app.jsx) populates identically for V2 and V3, so
   // fresh-mode rendering needs no version branch at all.
   const isV3Reuse = decision?.mode === 'reuse' && decision?.version === 3
-  const firstReviewedAgent = decision?.mode === 'fresh' ? decision.reviewedAgentInits[0] : null
+  const firstReviewedAgent =
+    decision?.mode === 'fresh' && Array.isArray(decision.reviewedAgentInits)
+      ? decision.reviewedAgentInits[0]
+      : null
   const firstReuseAgent = decision?.mode === 'reuse' ? decision.agents[0] : null
   // The absolute ledger expiry is a LEDGER SEQUENCE NUMBER, a different fact from a wall-clock
   // instant -- rendering it through `humanExpiry` (which multiplies by 1000 and treats its input as
@@ -570,7 +580,10 @@ export function ProtectStage({
   // Money figures resolve through the same tokenSymbol()/exactCoreAmountText() boundary used by
   // every other amount path here -- no float display reconstruction.
   const reviewedByAllocation = new Map(
-    (decision?.reviewedAgentInits || []).map((r) => [r.allocationId, r])
+    (Array.isArray(decision?.reviewedAgentInits) ? decision.reviewedAgentInits : []).map((r) => [
+      r?.allocationId,
+      r,
+    ])
   )
   const v3TokenDecimals = decision?.reviewedBudgets?.[0]?.decimals
   const v3Token = decision?.reviewedBudgets?.[0]?.token
@@ -1360,9 +1373,9 @@ export function ProtectStage({
           aria-label="Reviewed crew permissions"
         >
           {plan.agents.map((planAgent, i) => {
-            const reviewed = decision.reviewedAgentInits.find(
-              (r) => r.allocationId === planAgent.allocationId
-            )
+            const reviewed = Array.isArray(decision.reviewedAgentInits)
+              ? decision.reviewedAgentInits.find((r) => r?.allocationId === planAgent.allocationId)
+              : null
             const isBridge = planAgent.kind === 'bridge'
             const persona = personaForOrdinal(i)
             const identity = toAgentIdentityView({

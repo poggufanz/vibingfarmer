@@ -19,7 +19,7 @@
 // allowlist. A pool disabled after deposit therefore remains sweepable; the preview names the
 // known target set it was given without reviving the obsolete "disabled pools are skipped" copy.
 import { useEffect, useMemo, useState } from 'react'
-import { Dialog, VenueTruth } from '../pocket/Primitives.jsx'
+import { Dialog, StatusNotice, VenueTruth } from '../pocket/Primitives.jsx'
 import { NetworkRoute } from '../pocket/NetworkIdentity.jsx'
 import {
   planFullExit,
@@ -202,10 +202,20 @@ export function WithdrawDialog({
   basePlan = null,
   pending = false,
   progress = null,
+  error = null,
   onConfirmFull,
   onConfirmPartial,
   onConfirmBase,
 }) {
+  const invoke = (callback, ...args) => {
+    if (typeof callback !== 'function') return
+    try {
+      const result = callback(...args)
+      if (result && typeof result.catch === 'function') result.catch(() => {})
+    } catch {
+      // The controller owns the user-visible error for action failures.
+    }
+  }
   const [mode, setMode] = useState('full')
   const [chosenAddress, setChosenAddress] = useState(null)
   const [amountInput, setAmountInput] = useState('')
@@ -366,7 +376,7 @@ export function WithdrawDialog({
               type="button"
               className="pc-button pc-button--primary"
               disabled={pending || !fullExitReady || typeof onConfirmFull !== 'function'}
-              onClick={() => onConfirmFull?.(fullPlan)}
+              onClick={() => invoke(onConfirmFull, fullPlan)}
             >
               {pending ? 'Withdrawing...' : fullPlan?.label || 'Exit all'}
             </button>
@@ -376,7 +386,7 @@ export function WithdrawDialog({
               type="button"
               className="pc-button pc-button--primary"
               disabled={pending || !fullExitReady || typeof onConfirmFull !== 'function'}
-              onClick={() => onConfirmFull?.(fullPlan)}
+              onClick={() => invoke(onConfirmFull, fullPlan)}
             >
               {pending ? 'Withdrawing...' : 'Use full exit instead'}
             </button>
@@ -386,7 +396,7 @@ export function WithdrawDialog({
               type="button"
               className="pc-button pc-button--primary"
               disabled={pending || typeof onConfirmPartial !== 'function'}
-              onClick={() => onConfirmPartial?.(partialPlan)}
+              onClick={() => invoke(onConfirmPartial, partialPlan)}
             >
               {pending ? 'Withdrawing...' : 'Withdraw this amount'}
             </button>
@@ -401,7 +411,7 @@ export function WithdrawDialog({
                 basePlan?.available !== true ||
                 typeof onConfirmBase !== 'function'
               }
-              onClick={() => onConfirmBase?.()}
+              onClick={() => invoke(onConfirmBase)}
             >
               {pending ? 'Withdrawing...' : 'Withdraw everything from Base'}
             </button>
@@ -409,6 +419,11 @@ export function WithdrawDialog({
         </>
       }
     >
+      {error && (
+        <StatusNotice state="warning" title="Action did not complete">
+          <p>{safeMoneyCopy(error)}</p>
+        </StatusNotice>
+      )}
       <div role="tablist" aria-label="Withdraw mode">
         <button
           type="button"

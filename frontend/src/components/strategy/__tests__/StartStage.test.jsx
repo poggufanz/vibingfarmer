@@ -1223,10 +1223,11 @@ describe('StartStage -- evidence-selected recovery actions', () => {
       />
     )
 
-    // The durable recovery receipt is reflected in the receipt below, but it cannot manufacture a
-    // live lane milestone. Without a matching worker completion event, the lane stays at its
-    // received failure phase while the old error/action disappear from the recovered projection.
-    expect(screen.getByText('Failed')).toBeTruthy()
+    // The durable recovery receipt proves the deposit settled, so the lane must reflect that
+    // settled phase instead of contradicting the completed header/receipt with "Failed".
+    expect(screen.queryByText('Failed')).toBeNull()
+    expect(document.querySelector('[data-lane-phase="confirmed"]')).toBeTruthy()
+    expect(document.querySelector('[data-lane-phase="failed"]')).toBeNull()
     expect(screen.queryByText(oldError)).toBeNull()
     expect(screen.getAllByText(recoveredHash)).toHaveLength(2)
     expect(screen.getByText(/custody: stellar-vault, 100 USDC \(receipt-confirmed\)/i)).toBeTruthy()

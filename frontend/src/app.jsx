@@ -395,6 +395,22 @@ const buildActiveVaults = (positions, strategy) => {
     .filter((v) => v.protocol)
 }
 
+export function fullExitPerAgentOutcomes(addresses, swept) {
+  return addresses.map((address, index) => {
+    const amount = swept?.swept?.[index] ?? 0n
+    const ok = typeof amount === 'bigint' && amount > 0n
+    return {
+      agentAddress: address,
+      ok,
+      status: ok ? 'SUCCESS' : undefined,
+      hash: swept?.txHashes?.[index],
+      error:
+        swept?.errors?.[index] ??
+        (ok ? undefined : 'The agent had nothing to sweep, or refused the exit.'),
+    }
+  })
+}
+
 /* ---------- My Money Task 13: pure money-controller helpers ----------
  * Exported for direct unit testing (app.money.test.jsx) — same convention as
  * mergeFlowHelpers.js/app.strategy.merge.test.jsx: extract the logic that actually needs
@@ -1335,7 +1351,7 @@ const App = () => {
   // connect. If no wallet is selected yet, the catch leaves the app logged-out. Mount-only.
   useE(() => {
     window.triggerTestAlert = () => {
-      handleAgentEvent({
+      handleAgentEventRef.current?.({
         kind: 'risk_alert',
         severity: 'high',
         reason: 'drawdown_exceeded',
@@ -1495,6 +1511,11 @@ const App = () => {
   )
   const [agentSettings, setAgentSettings] = useS(loadAgentSettings)
   const [agentData, setAgentData] = useS({ positions: {}, alerts: [], lastUpdated: null })
+  const agentSettingsRef = useR(agentSettings)
+  agentSettingsRef.current = agentSettings
+  const agentDataRef = useR(agentData)
+  agentDataRef.current = agentData
+  const handleAgentEventRef = useR(null)
   // vf-autofarm KeeperPanel state — populated by the SAME 15s poll that already fetches
   // keeper events below (keeperLedgerRef), never a second interval.
   const [keeperActivity, setKeeperActivity] = useS([]) // newest-first, capped — feeds KeeperPanel
@@ -1737,7 +1758,7 @@ const App = () => {
               // not from whenever this poll happened to first see a historical event.
               closedAt: ev.closedAt,
             }
-            handleAgentEvent(item)
+            handleAgentEventRef.current?.(item)
             newActivity.push(item)
           } else if (ev.type === 'rebalance') {
             const item = {
@@ -1753,7 +1774,7 @@ const App = () => {
               timestamp: Date.now(),
               closedAt: ev.closedAt, // Task 10 C1-FIX -- see the compound branch's comment above.
             }
-            handleAgentEvent(item)
+            handleAgentEventRef.current?.(item)
             newActivity.push(item)
           } else if (
             ev.type === 'derisk' ||
@@ -1771,7 +1792,7 @@ const App = () => {
             // miss) would otherwise become fully invisible. Routed into the SAME generic alert-bell
             // path upgrade_scheduled/upgrade_executed/upgrade_cancelled already use below, rather
             // than a second, now-readerless log.
-            handleAgentEvent({
+            handleAgentEventRef.current?.({
               id: `${ev.type}:${ev.ledger}`,
               kind: `vault_${ev.type}`,
               vaultName: 'Autofarm vault',
@@ -1820,19 +1841,21 @@ const App = () => {
         if (alive && isCurrent()) setLifeboatState(null)
       }
       // Council monitor — check market drift setiap 15s tick.
+      const currentSettings = agentSettingsRef.current
+      const currentPositions = agentDataRef.current.positions
       if (
         alive &&
         isCurrent() &&
-        agentSettings.riskMonitoring &&
-        Object.keys(agentData.positions).length
+        currentSettings.riskMonitoring &&
+        Object.keys(currentPositions).length
       ) {
         try {
           const apyByVault = {}
-          for (const addr of Object.keys(agentData.positions)) {
+          for (const addr of Object.keys(currentPositions)) {
             const meta = VAULT_CATALOG.find((v) => v.addr.toLowerCase() === addr.toLowerCase())
             if (meta?.apy) apyByVault[addr] = meta.apy
           }
-          await runCouncilMonitorCheck(agentSettings, apyByVault)
+          await runCouncilMonitorCheck(currentSettings, apyByVault)
         } catch (e) {
           console.warn('[council] monitor check failed:', e)
         }
@@ -1880,6 +1903,8 @@ const App = () => {
         }
       }
     }
+
+    if (ev.kind === 'risk_fact') return
 
     if (ev.kind === 'position') {
       // A monitor read STARTED before a withdraw can be DELIVERED after it. mergePositions only
@@ -1929,7 +1954,7 @@ const App = () => {
     // Alert kinds — dedupe by kind+vault, newest first, cap at 8
     const key = `${ev.kind}:${ev.vaultAddress || ev.vaultName || ''}`
     const id = `${key}:${ev.timestamp || Date.now()}`
-    const isNew = !agentData.alerts.some(
+    const isNew = !agentDataRef.current.alerts.some(
       (a) => `${a.kind}:${a.vaultAddress || a.vaultName || ''}` === key
     )
     setAgentData((d) => ({
@@ -1940,7 +1965,7 @@ const App = () => {
       ].slice(0, 8),
     }))
     if (isNew) {
-      sendPushNotification(ev, agentSettings)
+      sendPushNotification(ev, agentSettingsRef.current)
     }
     const detail =
       ev.kind === 'rebalance_proposal'
@@ -1970,6 +1995,7 @@ const App = () => {
       detail,
     })
   }
+  handleAgentEventRef.current = handleAgentEvent
 
   // Start when positions exist (cached from a previous deposit) OR stage is 'done' (just finished
   // a strategy). Stops on disable / disconnect. Page refresh resets stage → 'strategy' but the
@@ -2003,7 +2029,7 @@ const App = () => {
       supportedProtocols: ['aave-v3', 'morpho-blue', 'spark', 'fluid'],
       thresholds: { ...agentSettings, autoHarvest: false },
     })
-    const unsub = onAgentEvent(handleAgentEvent)
+    const unsub = onAgentEvent((ev) => handleAgentEventRef.current?.(ev))
     addLog({ event: 'OrchestratorPlanned', meta: 'Background monitoring started.' })
 
     // ── Autonomous monitor loop — NEVER-STOP spine + TradingAgents council ──
@@ -2539,6 +2565,7 @@ const App = () => {
   // positionsAgents needs it before this block runs) -- see that declaration's own comment.
   const [moneyRead, setMoneyRead] = useS(null) // readOwnerMoney-derived MoneySnapshot (buildMoneySnapshot)
   const [moneyActionPending, setMoneyActionPending] = useS(false)
+  const [moneyActionError, setMoneyActionError] = useS(null)
   const [moneyWithdrawOpen, setMoneyWithdrawOpen] = useS(false)
   // Settings modal (option B): open-state-driven overlay beside WithdrawDialog et al, so the
   // TopBar account-panel Settings row pops SettingsPage above the active route without moving
@@ -2562,6 +2589,10 @@ const App = () => {
   // read receives this owner controller directly and is stopped immediately on switch/disconnect.
   const moneyOwnerAbortRef = useR(null)
   const moneyMountedEpochRef = useR(null)
+
+  useE(() => {
+    if (moneyWithdrawOpen || moneyStopAccessAddress) setMoneyActionError(null)
+  }, [moneyWithdrawOpen, moneyStopAccessAddress])
 
   useE(() => {
     const mountedEpoch = { active: true }
@@ -2616,6 +2647,7 @@ const App = () => {
       setMoneyRead(null)
       setMoneyModel(buildMyMoneyModel({ owner: null }))
       setMoneyActionPending(false)
+      setMoneyActionError(null)
       setMoneyWithdrawOpen(false)
       setMoneyStopAccessAddress(null)
       moneyGrantRevokeRef.current = null
@@ -3044,7 +3076,9 @@ const App = () => {
     if (!plan?.ok || !realAddress) return
     const actionContext = captureMoneyActionContext()
     const readMoneyForAction = createMoneyActionReader(actionContext)
+    const action = { kind: 'full-exit', targets: plan.targets }
     setMoneyActionPending(true)
+    setMoneyActionError(null)
     try {
       const addresses = plan.targets.map((t) => t.address)
       const swept = await sweepAgents({
@@ -3055,15 +3089,8 @@ const App = () => {
         getCurrentActiveAccount: () => activeAccountRef.current,
       })
       if (!isMoneyActionContextCurrent(actionContext)) return
-      const perAgent = addresses.map((address, i) => ({
-        agentAddress: address,
-        ok: swept.errors[i] == null,
-        status: swept.errors[i] == null ? 'SUCCESS' : undefined,
-        hash: swept.txHashes[i],
-        error: swept.errors[i],
-      }))
+      const perAgent = fullExitPerAgentOutcomes(addresses, swept)
       const beforeRevision = moneyRevisionRef.current
-      const action = { kind: 'full-exit', targets: plan.targets }
       const reconciled = await reconcileOwnerAction({
         action,
         result: perAgent,
@@ -3080,6 +3107,29 @@ const App = () => {
           action,
           outcomes: reconciled.outcomes,
         })
+    } catch (err) {
+      if (!isMoneyActionContextCurrent(actionContext)) return
+      if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
+      setMoneyActionError(friendlyOwnerActionError(err, 'full-exit'))
+      try {
+        const beforeRevision = moneyRevisionRef.current
+        const reconciled = await reconcileOwnerAction({
+          action,
+          result: action.targets.map((target) => ({ agentAddress: target.address, error: err })),
+          readOwnerMoney: readMoneyForAction,
+          beforeRevision,
+        })
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        moneyRevisionRef.current = reconciled.revision
+        await refreshMoneyAfterAction(actionContext, reconciled.fresh)
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        openMoneyRecoveryFromOutcomes(actionContext, {
+          action,
+          outcomes: reconciled.outcomes,
+        })
+      } catch {
+        // Keep the friendly action error visible on the open dialog.
+      }
     } finally {
       if (isMoneyActionContextCurrent(actionContext)) setMoneyActionPending(false)
     }
@@ -3090,6 +3140,7 @@ const App = () => {
     const actionContext = captureMoneyActionContext()
     const readMoneyForAction = createMoneyActionReader(actionContext)
     setMoneyActionPending(true)
+    setMoneyActionError(null)
     const action = { kind: 'partial-exit', agentAddress: plan.agentAddress }
     try {
       await ensureExitSigner({
@@ -3136,6 +3187,7 @@ const App = () => {
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
       if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
+      setMoneyActionError(friendlyOwnerActionError(err, 'partial-exit'))
       applyPartialWithdrawalOutcome(actionContext.owner, {
         agent: plan.agentAddress,
         error: err,
@@ -3165,6 +3217,7 @@ const App = () => {
     const actionContext = captureMoneyActionContext()
     const readMoneyForAction = createMoneyActionReader(actionContext)
     setMoneyActionPending(true)
+    setMoneyActionError(null)
     const action = { kind: 'revoke', agentAddress: plan.agentAddress }
     try {
       const result = await revokeAgentOnChain({
@@ -3196,6 +3249,29 @@ const App = () => {
           action,
           outcomes: reconciled.outcomes,
         })
+    } catch (err) {
+      if (!isMoneyActionContextCurrent(actionContext)) return
+      if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
+      setMoneyActionError(friendlyOwnerActionError(err, 'revoke'))
+      try {
+        const beforeRevision = moneyRevisionRef.current
+        const reconciled = await reconcileOwnerAction({
+          action,
+          result: { agentAddress: plan.agentAddress, error: err },
+          readOwnerMoney: readMoneyForAction,
+          beforeRevision,
+        })
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        moneyRevisionRef.current = reconciled.revision
+        await refreshMoneyAfterAction(actionContext, reconciled.fresh)
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        openMoneyRecoveryFromOutcomes(actionContext, {
+          action,
+          outcomes: reconciled.outcomes,
+        })
+      } catch {
+        // Keep the friendly action error visible on the open dialog.
+      }
     } finally {
       if (isMoneyActionContextCurrent(actionContext)) setMoneyActionPending(false)
     }
@@ -3237,7 +3313,7 @@ const App = () => {
       })
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
-      setMoneyGrantError(friendlyOwnerActionError(err))
+      setMoneyGrantError(friendlyOwnerActionError(err, 'revoke'))
     } finally {
       if (moneyGrantRevokeRef.current === revokeToken) moneyGrantRevokeRef.current = null
       if (isMoneyActionContextCurrent(actionContext)) setMoneyGrantPending(false)
@@ -4804,7 +4880,6 @@ const App = () => {
           notifications={
             <NotificationCenter
               alerts={agentData.alerts}
-              settings={agentSettings}
               positions={agentData.positions}
               userAddress={realAddress}
               onEmergencyWithdraw={handleEmergencyWithdraw}
@@ -4976,12 +5051,16 @@ const App = () => {
         />
         <WithdrawDialog
           open={moneyWithdrawOpen}
-          onClose={() => setMoneyWithdrawOpen(false)}
+          onClose={() => {
+            setMoneyWithdrawOpen(false)
+            setMoneyActionError(null)
+          }}
           agents={moneyRead?.agents ?? []}
           discovery={moneyDiscovery}
           account={moneyAccountValue}
           basePlan={moneyBasePlan}
           pending={moneyActionPending}
+          error={moneyActionError}
           onConfirmFull={handleConfirmFullExit}
           onConfirmPartial={handleConfirmPartialExit}
           onConfirmBase={handleConfirmBaseWithdraw}
@@ -4999,12 +5078,16 @@ const App = () => {
         </Dialog>
         <StopAccessDialog
           open={Boolean(moneyStopAccessAddress)}
-          onClose={() => setMoneyStopAccessAddress(null)}
+          onClose={() => {
+            setMoneyStopAccessAddress(null)
+            setMoneyActionError(null)
+          }}
           agent={moneyStopAccessAgent}
           shareRead={moneyStopAccessAgent?.vaultShares}
           idleBalanceRead={moneyStopAccessAgent?.idleToken}
           account={moneyAccountValue}
           pending={moneyActionPending}
+          error={moneyActionError}
           onConfirmRevoke={handleConfirmRevoke}
           onGoToWithdraw={() => {
             setMoneyStopAccessAddress(null)
