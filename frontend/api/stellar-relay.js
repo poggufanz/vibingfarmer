@@ -61,6 +61,7 @@ export class RelaySubmissionUnknownError extends RelayError {
 
 const RELAY_RESULT_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING', 'NOT_FOUND', 'ERROR'])
 const isCanonicalRelayHash = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const isBytes32 = (value) => value instanceof Uint8Array && value.byteLength === 32
 
 function safeRelayResult(result) {
   if (!result || typeof result !== 'object') return {}
@@ -395,7 +396,9 @@ export async function assertRelayableTransaction(
   // Owner-shaped recipient: a classic G account, or a C account running the pinned VF
   // smart-account wasm. No RPC needed for the (common) G case.
   const isOwnerShaped = async (addrStr) => {
-    if (typeof addrStr === 'string' && addrStr.startsWith('G')) return true
+    if (typeof addrStr !== 'string') return false
+    if (StrKey.isValidEd25519PublicKey(addrStr)) return true
+    if (!StrKey.isValidContract(addrStr)) return false
     if (!accountWasmHash || !getWasmHash) return false
     let hash = null
     try {
@@ -449,7 +452,6 @@ export async function assertRelayableTransaction(
       return
     }
     if (fnName === 'pull_v3') {
-      const isBytes32 = (v) => Boolean(v) && typeof v.length === 'number' && v.length === 32
       const ok =
         native.length === 4 &&
         isBytes32(native[0]) && // permission_id
@@ -583,9 +585,7 @@ export async function assertRelayableTransaction(
       return
     }
     if (fnName === 'set_exit_signer') {
-      const key = native[0]
-      const isBytes32 = key && typeof key.length === 'number' && key.length === 32
-      if (native.length !== 1 || !isBytes32) {
+      if (native.length !== 1 || !isBytes32(native[0])) {
         throw new RelayError('agent set_exit_signer: argument schema mismatch')
       }
       if (!agentCapabilityFor(agentIdentity.hash, 'set_exit_signer')) {
