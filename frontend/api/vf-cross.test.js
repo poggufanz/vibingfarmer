@@ -223,6 +223,47 @@ describe('Task 12 unwind capability proxy', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 
+  it('rejects extra fields in a mandate status body locally before opening the tunnel', async () => {
+    const mandateId = 'aa'.repeat(16)
+    const fetchImpl = vi.fn(async () =>
+      upstream(200, { jobId: JOB_ID, status: 'done', unwindTxHash: UNWIND_TX_HASH })
+    )
+    const res = response()
+    await handler(
+      request(
+        '/status',
+        { mandateId, jobId: JOB_ID, capability: CAPABILITY },
+        { cookie: `__Host-vf-mandate-${mandateId}=${CAPABILITY}` }
+      ),
+      res,
+      { fetchImpl }
+    )
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toEqual({ error: 'invalid request' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+
+  it('forwards an exact mandate status body with the matching mandate cookie', async () => {
+    const mandateId = 'bb'.repeat(16)
+    const fetchImpl = vi.fn(async (url, init) => {
+      expect(url).toBe(`${RELAYER}/api/vf-cross/status`)
+      expect(init.headers.authorization).toBe(`Bearer ${CAPABILITY}`)
+      expect(JSON.parse(init.body)).toEqual({ mandateId, jobId: JOB_ID })
+      return upstream(200, { jobId: JOB_ID, status: 'done' })
+    })
+    const res = response()
+    await handler(
+      request(
+        '/status',
+        { mandateId, jobId: JOB_ID },
+        { cookie: `__Host-vf-mandate-${mandateId}=${CAPABILITY}` }
+      ),
+      res,
+      { fetchImpl }
+    )
+    expect(res.statusCode).toBe(200)
+  })
+
   it('authenticates exact job-only status, forwards no cookies, and marks every response no-store', async () => {
     const fetchImpl = vi.fn(async (url, init) => {
       expect(url).toBe(`${RELAYER}/api/vf-cross/status`)
