@@ -101,7 +101,7 @@ function farmParams(overrides = {}) {
     postFarmAttach: vi.fn(async () => ({
       jobId: JOB_ID,
       attached: true,
-      burnTxHash: BURN_TX_HASH,
+      status: 'relay_pending',
     })),
     pollFarmStatus: vi.fn(async () => status()),
     ...depOverrides,
@@ -160,7 +160,7 @@ describe('runFarmFlow browser journal boundaries', () => {
           expect(record(local)?.transfer.burnTxHash).toBe(BURN_TX_HASH)
           expect(body).toEqual({ mandateId: MANDATE_ID, jobId: JOB_ID, burnTxHash: BURN_TX_HASH })
           trace.push('attach')
-          return { jobId: JOB_ID, attached: true, burnTxHash: BURN_TX_HASH }
+          return { jobId: JOB_ID, attached: true, status: 'relay_pending' }
         }),
         pollFarmStatus: vi.fn(async (identity) => {
           expect(record(local)?.state).toBe('settling')
@@ -350,6 +350,33 @@ describe('runFarmFlow browser journal boundaries', () => {
           reasonCode: 'status_unavailable',
           jobId: JOB_ID,
         }),
+      })
+    )
+  })
+
+  test('keeps attach_pending and emits farm-failed when attach response is not verified', async () => {
+    const local = makeStorage()
+    const events = []
+    const params = farmParams({
+      local,
+      onEvent: (name, data) => events.push({ name, data }),
+      deps: {
+        postFarmAttach: vi.fn(async () => ({
+          jobId: JOB_ID,
+          attached: false,
+          status: 'relay_pending',
+        })),
+      },
+    })
+    await expect(runFarmFlow(params)).rejects.toThrow(/attach acknowledgement is malformed/i)
+    expect(record(local)).toMatchObject({
+      state: 'attach_pending',
+      transfer: { jobId: JOB_ID, burnTxHash: BURN_TX_HASH },
+    })
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        name: 'farm-failed',
+        data: expect.objectContaining({ stage: 'attach', jobId: JOB_ID }),
       })
     )
   })

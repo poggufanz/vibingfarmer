@@ -303,7 +303,7 @@ describe('CCTP reload resume', () => {
           readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
         ).toBe('attach_pending')
         expect(body).toEqual({ mandateId: MANDATE_ID, jobId: JOB_ID, burnTxHash: BURN_TX_HASH })
-        return { jobId: JOB_ID }
+        return { jobId: JOB_ID, attached: true, status: 'relay_pending' }
       })
       await resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach, ...unsafe })
       expect(
@@ -320,7 +320,7 @@ describe('CCTP reload resume', () => {
     const postFarmAttach = vi.fn(async (body) => {
       calls.push(body)
       if (calls.length === 1) throw new Error('attach response lost')
-      return { jobId: JOB_ID, burnTxHash: BURN_TX_HASH }
+      return { jobId: JOB_ID, attached: true, status: 'relay_pending' }
     })
 
     await resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach })
@@ -352,6 +352,19 @@ describe('CCTP reload resume', () => {
       expect(trap).not.toHaveBeenCalled()
     }
   )
+
+  test('holds attach_pending when the attach response does not verify attached/status', async () => {
+    const local = storage()
+    writeForward(local, 'attach_pending')
+    const result = await resumePendingCctpTransfers(OWNER, {
+      storage: local,
+      postFarmAttach: async () => ({ jobId: JOB_ID }),
+    })
+    expect(result.held).toEqual([REQUEST_ID])
+    expect(
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
+    ).toBe('attach_pending')
+  })
 
   test('keeps forward settling retryable after a transport error and repeats only the same authenticated status read', async () => {
     const local = storage()
@@ -732,7 +745,7 @@ describe('CCTP reload resume', () => {
     })
     const postFarmAttach = vi.fn(async () => {
       await gate
-      return { jobId: JOB_ID }
+      return { jobId: JOB_ID, attached: true, status: 'relay_pending' }
     })
     const first = resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach })
     const second = resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach })

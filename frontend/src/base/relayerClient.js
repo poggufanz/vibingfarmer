@@ -579,18 +579,38 @@ export async function postFarmAttach({
   requireMandateIdentity(mandateId)
   requireJobIdentity(jobId)
   const { fetchImpl = fetch } = deps
-  const res = await fetchImpl(`${base}/farm/attach`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      mandateId,
-      jobId,
-      burnTxHash,
-    }),
-  })
+  let res
+  try {
+    res = await fetchImpl(`${base}/farm/attach`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mandateId,
+        jobId,
+        burnTxHash,
+      }),
+    })
+  } catch {
+    throw new Error('farm burn attach failed (transport error)')
+  }
   if (!res.ok) throw new Error(`farm burn attach failed (${res.status})`)
-  return res.json()
+  if (res.status !== 202) throw new Error(`farm burn attach expected 202, got ${res.status}`)
+  let acknowledgement
+  try {
+    acknowledgement = await res.json()
+  } catch {
+    throw new Error('farm burn attach acknowledgement is malformed')
+  }
+  if (
+    !hasExactKeys(acknowledgement, ['jobId', 'attached', 'status']) ||
+    acknowledgement.jobId !== jobId ||
+    acknowledgement.attached !== true ||
+    acknowledgement.status !== 'relay_pending'
+  ) {
+    throw new Error('farm burn attach acknowledgement is malformed')
+  }
+  return { jobId, attached: true, status: 'relay_pending' }
 }
 
 /**

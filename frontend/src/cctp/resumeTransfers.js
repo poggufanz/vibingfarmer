@@ -115,6 +115,13 @@ async function one(record, options, result) {
           response.burnTxHash !== record.transfer.burnTxHash
         )
           throw mismatch()
+        if (
+          response?.jobId !== record.transfer.jobId ||
+          response?.attached !== true ||
+          response?.status !== 'relay_pending'
+        ) {
+          throw new Error('farm burn attach acknowledgement is malformed')
+        }
         checkpoint('attach_pending', 'settling')
         put(result, 'resumed', record.requestId)
       } catch (error) {

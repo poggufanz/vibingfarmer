@@ -780,10 +780,18 @@ describe('pollFarmStatus', () => {
 })
 
 describe('postFarmAttach', () => {
+  const attachAck = (overrides = {}) => ({
+    jobId: JOB_ID,
+    attached: true,
+    status: 'relay_pending',
+    ...overrides,
+  })
+
   test('attaches an observed burn using exact public binding context and no session key', async () => {
     const fetchMock = vi.fn(async () => ({
       ok: true,
-      json: async () => ({ jobId: JOB_ID, attached: true }),
+      status: 202,
+      json: async () => attachAck(),
     }))
     const result = await postFarmAttach({
       mandateId: MANDATE_ID,
@@ -795,7 +803,7 @@ describe('postFarmAttach', () => {
       deps: { fetchImpl: fetchMock },
     })
 
-    expect(result).toEqual({ jobId: JOB_ID, attached: true })
+    expect(result).toEqual(attachAck())
     const [url, options] = fetchMock.mock.calls[0]
     expect(url).toBe(`${BASE_URL}/farm/attach`)
     expect(options.credentials).toBe('same-origin')
@@ -807,6 +815,32 @@ describe('postFarmAttach', () => {
     expect(options.body).not.toMatch(
       /sessionPrivateKey|serializedApproval|capability|authorization/i
     )
+  })
+
+  test.each([
+    ['200 status', 200, attachAck()],
+    ['missing attached flag', 202, { jobId: JOB_ID, status: 'relay_pending' }],
+    ['attached false', 202, attachAck({ attached: false })],
+    ['missing status', 202, { jobId: JOB_ID, attached: true }],
+    ['not relay_pending', 202, attachAck({ status: 'done' })],
+    ['mismatched jobId', 202, attachAck({ jobId: OTHER_ID })],
+    ['extra field', 202, attachAck({ capability: CAPABILITY })],
+    ['non-object body', 202, null],
+  ])('rejects a malformed attach acknowledgement: %s', async (_label, status, body) => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status,
+      json: async () => body,
+    }))
+    await expect(
+      postFarmAttach({
+        mandateId: MANDATE_ID,
+        jobId: JOB_ID,
+        burnTxHash: 'burn-observed',
+        baseUrl: BASE_URL,
+        deps: { fetchImpl: fetchMock },
+      })
+    ).rejects.toThrow(/farm burn attach/i)
   })
 
   test('rejects a noncanonical attach job identity before fetch', async () => {

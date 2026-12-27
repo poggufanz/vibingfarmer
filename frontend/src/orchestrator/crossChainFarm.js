@@ -463,11 +463,18 @@ export async function runFarmFlow({
         options
       )
     )
-    await postFarmAttachFn({
+    const attachAcknowledgement = await postFarmAttachFn({
       mandateId,
       jobId: dispatch.jobId,
       burnTxHash: burnResult.burnHash,
     })
+    if (
+      attachAcknowledgement?.jobId !== dispatch.jobId ||
+      attachAcknowledgement?.attached !== true ||
+      attachAcknowledgement?.status !== 'relay_pending'
+    ) {
+      throw new Error('farm burn attach acknowledgement is malformed')
+    }
     journal((options) =>
       checkpointCctpTransfer(
         { owner: stellarWallet.address, requestId, from: 'attach_pending', to: 'settling' },
