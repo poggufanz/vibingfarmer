@@ -56,6 +56,11 @@ describe('assertHookData', () => {
     expect(() => assertHookData(`0x${buf.toString('hex')}`)).toThrow(/declared strkey length/);
   });
 
+  it('rejects odd-length hex instead of silently truncating a trailing nibble', () => {
+    const hex = buildForwarderHookData(SAMPLE_STRKEY);
+    expect(() => assertHookData(`${hex}0`)).toThrow(/not a hex string/);
+  });
+
   it('rejects a non-StrKey recipient', () => {
     const bogus = 'not-a-real-strkey-but-right-length-000000000000000000000';
     const buf = Buffer.alloc(32 + bogus.length);

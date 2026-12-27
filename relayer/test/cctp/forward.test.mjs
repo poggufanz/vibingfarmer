@@ -19,6 +19,10 @@ describe('evmAddrToBytes32', () => {
   it('throws on a malformed address (wrong length)', () => {
     expect(() => evmAddrToBytes32('0x1234')).toThrow(/bad evm address/);
   });
+
+  it('throws on 40 non-hex characters instead of returning a short buffer', () => {
+    expect(() => evmAddrToBytes32(`0x${'g'.repeat(40)}`)).toThrow(/bad evm address/);
+  });
 });
 
 describe('ZERO_BYTES32_BUFFER', () => {
