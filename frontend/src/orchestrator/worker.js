@@ -135,7 +135,7 @@ export class WorkerAgent {
           error: reason,
           skipped: true,
         })
-        return { success: false, status: 'skipped', reason }
+        return { success: false, status: 'skipped', reason, error: reason }
       }
 
       // Snapshot shares BEFORE — the only honest success signal.
