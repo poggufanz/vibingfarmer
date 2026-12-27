@@ -4,7 +4,15 @@
 // (positions, reserveIndex, bRate, principal).
 import http from 'node:http';
 import { describe, it, expect, vi } from 'vitest';
-import { rpc, Keypair, Account } from '@stellar/stellar-sdk';
+import {
+  rpc,
+  Keypair,
+  Account,
+  Address,
+  nativeToScVal,
+  scValToNative,
+  xdr,
+} from '@stellar/stellar-sdk';
 import {
   computePendingInterest,
   computeStrategyLiquidity,
@@ -267,6 +275,139 @@ describe('simulation account reads', () => {
     } finally {
       getAccountSpy.mockRestore();
       prepareSpy.mockRestore();
+    }
+  });
+});
+
+describe('readLifeboatChainState - multiple pools and shared strategy pools', () => {
+  const U7 = 10_000_000n;
+  const USDC = 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU';
+  const VAULT = 'CDWHNHIHOGBPXAK23NCU37BCXRRHCNNCEG6IPE4Q7FXBYLTJ7UYYKM77';
+  const POOL_1 = 'CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF';
+  const POOL_2 = 'CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP';
+  const STRATEGY_1 = 'CAR7XFFRKMUYSERYBSLQ4LXRY2E2W7G7WG4VQI55FWLSJWQVLNTAFVBE';
+  const STRATEGY_2 = 'CB675TTSFM6COTGHGB7K2I7IODPQ3HTHOTTTXU2LJHXXNGTS45NOTRSE';
+
+  function reserve({ bSupply, dSupply }) {
+    return {
+      data: {
+        b_supply: bSupply,
+        b_rate: SCALAR_12,
+        d_supply: dSupply,
+        d_rate: SCALAR_12,
+      },
+    };
+  }
+
+  function mockChain({ poolCash, reserves, strategyPositions, registeredStrategies }) {
+    const positions = new Map(Object.entries(strategyPositions));
+    const simulate = vi.fn(async (tx) => {
+      const inv = tx.operations[0].func.invokeContract();
+      const contract = Address.fromScAddress(inv.contractAddress()).toString();
+      const method = inv.functionName().toString();
+      const args = inv.args().map((arg) => scValToNative(arg));
+      const reply = (retval) => ({ result: { retval } });
+      if (contract === VAULT && method === 'strategies') {
+        return reply(xdr.ScVal.scvVec(registeredStrategies.map((s) => Address.fromString(s).toScVal())));
+      }
+      if (contract === VAULT && method === 'lifeboat_state') {
+        return reply(nativeToScVal({ derisked: false, mandate_expiry: 9_999_999_999n }));
+      }
+      if (contract === VAULT && method === 'pending_upgrade') {
+        return { result: {} };
+      }
+      if (contract === USDC && method === 'balance') {
+        return reply(nativeToScVal(poolCash[args[0]], { type: 'i128' }));
+      }
+      if ((contract === POOL_1 || contract === POOL_2) && method === 'get_reserve_list') {
+        return reply(xdr.ScVal.scvVec([Address.fromString(USDC).toScVal()]));
+      }
+      if ((contract === POOL_1 || contract === POOL_2) && method === 'get_reserve') {
+        const r = reserves[contract];
+        return reply(nativeToScVal({
+          data: {
+            b_supply: r.bSupply,
+            b_rate: SCALAR_12,
+            d_supply: r.dSupply,
+            d_rate: SCALAR_12,
+          },
+        }));
+      }
+      if ((contract === POOL_1 || contract === POOL_2) && method === 'get_positions') {
+        const bTokens = positions.get(`${contract}:${args[0]}`) ?? 0n;
+        return reply(nativeToScVal({ supply: { 0: bTokens } }));
+      }
+      throw new Error(`unexpected simulation ${contract}.${method}(${args.join(',')})`);
+    });
+    const getAccount = vi.fn(async (id) => new Account(id, '1'));
+    const getLatestLedger = vi.fn(async () => ({ sequence: 1, closeTime: '1000' }));
+    const simulateSpy = vi.spyOn(rpc.Server.prototype, 'simulateTransaction').mockImplementation(simulate);
+    const accountSpy = vi.spyOn(rpc.Server.prototype, 'getAccount').mockImplementation(getAccount);
+    const ledgerSpy = vi
+      .spyOn(rpc.Server.prototype, 'getLatestLedger')
+      .mockImplementation(getLatestLedger);
+    return () => {
+      simulateSpy.mockRestore();
+      accountSpy.mockRestore();
+      ledgerSpy.mockRestore();
+    };
+  }
+
+  function envFor({ pool2 = POOL_2 } = {}) {
+    return {
+      SOROBAN_RPC_URL: 'https://127.0.0.1:1',
+      STELLAR_KEEPER_SECRET: Keypair.random().secret(),
+      NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
+      VAULT_ADDRESS: VAULT,
+      USDC,
+      STRATEGY_1,
+      STRATEGY_2,
+      POOL_1,
+      ...(pool2 ? { POOL_2: pool2 } : {}),
+    };
+  }
+
+  it('does not double-count free liquidity when two strategies share one pool', async () => {
+    const restore = mockChain({
+      poolCash: { [POOL_1]: 30n * U7 },
+      reserves: { [POOL_1]: { bSupply: 100n * U7, dSupply: 0n } },
+      strategyPositions: {
+        [`${POOL_1}:${STRATEGY_1}`]: 100n * U7,
+        [`${POOL_1}:${STRATEGY_2}`]: 100n * U7,
+      },
+      registeredStrategies: [STRATEGY_1, STRATEGY_2],
+    });
+    try {
+      const state = await readLifeboatChainState(envFor({ pool2: POOL_1 }));
+      expect(state.remaining).toBe(200n * U7);
+      expect(state.freeLiquidity).toBe(30n * U7);
+      expect(state.withdrawable).toBe(30n * U7);
+      expect(state.availableLiquidity).toBe(30n * U7);
+    } finally {
+      restore();
+    }
+  });
+
+  it('surfaces pool 2 utilization and liquidity instead of reading POOL_1 only', async () => {
+    const restore = mockChain({
+      poolCash: { [POOL_1]: 30n * U7, [POOL_2]: 20n * U7 },
+      reserves: {
+        [POOL_1]: { bSupply: 100n * U7, dSupply: 40n * U7 },
+        [POOL_2]: { bSupply: 100n * U7, dSupply: 96n * U7 },
+      },
+      strategyPositions: {
+        [`${POOL_1}:${STRATEGY_1}`]: 100n * U7,
+        [`${POOL_2}:${STRATEGY_2}`]: 100n * U7,
+      },
+      registeredStrategies: [STRATEGY_1, STRATEGY_2],
+    });
+    try {
+      const state = await readLifeboatChainState(envFor());
+      expect(state.utilizationBps).toBe(9600);
+      expect(state.availableLiquidity).toBe(50n * U7);
+      expect(state.remaining).toBe(200n * U7);
+    } finally {
+      restore();
     }
   });
 });
