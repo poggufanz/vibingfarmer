@@ -131,6 +131,7 @@ export function readBaseMandate(stellarOwner, storage) {
     typeof record === 'object' &&
     !Array.isArray(record) &&
     record.version === 3 &&
+    MANDATE_V3_KEYS.every((field) => Object.hasOwn(record, field)) &&
     Object.keys(record).every((field) => MANDATE_V3_KEYS.includes(field))
   if (!allowlisted) {
     s.removeItem(key)
@@ -165,12 +166,14 @@ export function validateBaseMandate(record, expected = {}) {
   if (sessionKeyAddress && !sameAddress(record.sessionKeyAddress, sessionKeyAddress)) {
     return 'mismatched'
   }
-  if (relayerOrigin && record.relayerOrigin && record.relayerOrigin !== relayerOrigin) {
-    return 'mismatched'
+  if (relayerOrigin && record.relayerOrigin !== relayerOrigin) return 'mismatched'
+  if (!MANDATE_V3_KEYS.every((field) => Object.hasOwn(record, field))) return 'unavailable'
+  if (typeof record.validUntilSeconds !== 'number' || !Number.isFinite(record.validUntilSeconds)) {
+    return 'unavailable'
   }
   if (record.status === 'revoked') return 'revoked'
   if (record.status === 'expired') return 'expired'
-  if (record.validUntilSeconds != null && record.validUntilSeconds <= now) return 'expired'
+  if (record.validUntilSeconds <= now) return 'expired'
   if (record.status !== 'active') return 'unavailable'
   return isVerifiedBaseMandateStatus(record) ? 'active' : 'unavailable'
 }
