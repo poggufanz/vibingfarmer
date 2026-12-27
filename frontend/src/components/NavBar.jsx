@@ -35,8 +35,8 @@ export default function NavBar({ onLaunch }) {
       return
     }
     localStorage.setItem('yv_skip_landing', 'true')
-    localStorage.setItem('yv_onboarded', 'true')
-    navigate('/strategy')
+    localStorage.removeItem('yv_onboarded')
+    navigate('/onboarding')
   }
 
   const go = (path) => {

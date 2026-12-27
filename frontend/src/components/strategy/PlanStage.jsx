@@ -322,6 +322,13 @@ export function PlanStage({
   marketLive = null,
   vaultLive = null,
   onCustomizeSkill,
+  // Optional contract slots for the funding and deposit preview waves. They remain hidden until
+  // the caller has a verified view, so an older build never invents a wallet balance or APY.
+  walletBalanceView = null,
+  depositPreview = null,
+  onOpenWallet,
+  onUseFaucet,
+  onMaxDeposit,
   // Injectable so a test can substitute a plain deterministic stub -- the real hashStrategy
   // shells out to @stellar/stellar-sdk's sha256, which needs a real Node/browser Uint8Array
   // realm; a jsdom test-environment render is otherwise a fine place to exercise everything
@@ -641,6 +648,87 @@ export function PlanStage({
                   ))}
                 </div>
               </div>
+              {(walletBalanceView ||
+                typeof onOpenWallet === 'function' ||
+                typeof onUseFaucet === 'function') && (
+                <div className="pc-funding-status" aria-live="polite">
+                  {walletBalanceView && (
+                    <div className="pc-funding-status-row">
+                      <span>Available in VF Wallet</span>
+                      <strong>
+                        {walletBalanceView.state === 'known' || walletBalanceView.status === 'known'
+                          ? walletBalanceView.display ||
+                            walletBalanceView.amountDisplay ||
+                            'Unavailable'
+                          : 'Unavailable'}
+                      </strong>
+                      <button
+                        type="button"
+                        className="pc-button pc-button--secondary"
+                        disabled={
+                          !(
+                            walletBalanceView.max?.state === 'known' ||
+                            walletBalanceView.maxState === 'known'
+                          ) || typeof onMaxDeposit !== 'function'
+                        }
+                        onClick={() => onMaxDeposit?.()}
+                      >
+                        Max
+                      </button>
+                    </div>
+                  )}
+                  {walletBalanceView?.code === 'INSUFFICIENT_WALLET_BALANCE' ? (
+                    <div className="pc-funding-shortfall">
+                      <p>
+                        {walletBalanceView.shortfallDisplay
+                          ? `Add ${walletBalanceView.shortfallDisplay} to continue.`
+                          : 'Your wallet balance is below this amount.'}
+                      </p>
+                      <div className="pc-funding-actions">
+                        {typeof onOpenWallet === 'function' && (
+                          <button
+                            type="button"
+                            className="pc-button pc-button--secondary"
+                            onClick={onOpenWallet}
+                          >
+                            Open VF Wallet
+                          </button>
+                        )}
+                        {typeof onUseFaucet === 'function' && (
+                          <button
+                            type="button"
+                            className="pc-button pc-button--secondary"
+                            onClick={onUseFaucet}
+                          >
+                            Use faucet
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pc-funding-actions">
+                      {typeof onOpenWallet === 'function' && (
+                        <button
+                          type="button"
+                          className="pc-button pc-button--secondary"
+                          onClick={onOpenWallet}
+                        >
+                          Open VF Wallet
+                        </button>
+                      )}
+                      {typeof onUseFaucet === 'function' && (
+                        <button
+                          type="button"
+                          className="pc-button pc-button--secondary"
+                          onClick={onUseFaucet}
+                        >
+                          Use faucet
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
               {fieldError && (
                 <p id="plan-amount-error" className="pc-field-error" role="alert">
                   {fieldError}
@@ -845,6 +933,55 @@ export function PlanStage({
 
             {depositAgents.length > 0 && stellarYield.state !== 'live' && (
               <p className="pc-plan-yield-note">APY Unavailable</p>
+            )}
+
+            {depositPreview && (
+              <section className="pc-deposit-preview" aria-labelledby="deposit-preview-heading">
+                <h3 id="deposit-preview-heading">Deposit preview</h3>
+                <dl className="pc-fact-rows">
+                  <div className="pc-fact-row">
+                    <dt>Net APY</dt>
+                    <dd>
+                      {depositPreview.netApy?.state === 'known'
+                        ? `${depositPreview.netApy.display || depositPreview.netApy.value || 'Unavailable'}${depositPreview.netApy.isEstimated ? ' · Indicative' : ''}`
+                        : 'Unavailable'}
+                    </dd>
+                  </div>
+                  <div className="pc-fact-row">
+                    <dt>Vault fee</dt>
+                    <dd>
+                      {depositPreview.vaultFeeDisplay ||
+                        (Number.isFinite(depositPreview.vaultFeeBps)
+                          ? `${depositPreview.vaultFeeBps} bps`
+                          : 'Unavailable')}
+                    </dd>
+                  </div>
+                  <div className="pc-fact-row">
+                    <dt>Estimated shares</dt>
+                    <dd>
+                      {depositPreview.estimatedShares?.state === 'known'
+                        ? depositPreview.estimatedSharesDisplay || 'Available'
+                        : depositPreview.estimatedSharesDisplay || 'Unavailable'}
+                    </dd>
+                  </div>
+                  <div className="pc-fact-row">
+                    <dt>Network fee</dt>
+                    <dd>
+                      {depositPreview.networkFee === 'sponsored-by-relay'
+                        ? 'Sponsored by relay'
+                        : 'Unavailable'}
+                    </dd>
+                  </div>
+                  <div className="pc-fact-row">
+                    <dt>External slippage</dt>
+                    <dd>
+                      {depositPreview.externalSlippageNote === 'not-included'
+                        ? 'Not included'
+                        : 'Unavailable'}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
             )}
 
             {/* 2026-09-28 redesign: the reviewed split drawn once above the rows. Each row below

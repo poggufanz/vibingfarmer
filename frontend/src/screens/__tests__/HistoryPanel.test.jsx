@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import HistoryPanel from '../HistoryPanel.jsx'
 import { fetchBaseHistory } from '../../base/baseHistory.js'
@@ -93,6 +93,26 @@ const renderHistory = (historyRead) =>
   )
 
 describe('HistoryPanel', () => {
+  it('shows realized PnL as unavailable when ledger coverage is partial', () => {
+    render(
+      <MemoryRouter>
+        <HistoryPanel
+          connectedAddress={null}
+          pnlLedger={{
+            realizedPnlDisplay: '+2 USDC',
+            principalUnavailable: true,
+            coverage: { status: 'partial' },
+          }}
+        />
+      </MemoryRouter>
+    )
+
+    const summary = screen.getByText('Realized PnL').closest('.history-pnl-summary')
+    expect(summary).toBeTruthy()
+    expect(within(summary).getByText('Realized PnL')).toBeTruthy()
+    expect(within(summary).getByText('Coverage: partial')).toBeTruthy()
+    expect(within(summary).getByText('Unavailable')).toBeTruthy()
+  })
   beforeEach(() => vi.clearAllMocks())
   afterEach(() => {
     cleanup()

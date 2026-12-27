@@ -110,15 +110,6 @@ const Icon = ({ name, size = 16, className = '' }) => {
         <path d="M12 7v3M12 10l-6 7M12 10l6 7" />
       </>
     ),
-    // Language (TopBar account panel): nothing in the set above reads as "locale" -- `network`
-    // is topology and `code` is markup, so the nearest mark would have been a lie. Lucide globe.
-    globe: (
-      <>
-        <circle cx="12" cy="12" r="10" />
-        <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
-        <path d="M2 12h20" />
-      </>
-    ),
     code: (
       <>
         <path d="M16 18l6-6-6-6M8 6l-6 6 6 6" />
@@ -184,14 +175,20 @@ const Icon = ({ name, size = 16, className = '' }) => {
 const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
   const navigate = useNavigate()
   const location = useLocation()
+  const [moreOpen, setMoreOpen] = React.useState(false)
   const activePath = getSidebarPath(location.pathname)
 
   const items = [
-    { key: 'money', icon: 'home', path: '/home', label: 'My money' },
+    { key: 'money', icon: 'home', path: '/home', label: 'Overview' },
     { key: 'strategy', icon: 'grid', path: '/strategy', label: 'Put it to work' },
-    { key: 'crew', icon: 'network', path: '/agent', label: 'The crew' },
+    { key: 'crew', icon: 'network', path: '/agent', label: 'Crew' },
     { key: 'history', icon: 'layers', path: '/history', label: 'History' },
   ]
+
+  const go = (path) => {
+    setMoreOpen(false)
+    navigate(path)
+  }
 
   return (
     <nav
@@ -220,7 +217,7 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
             title={it.label}
             aria-label={accessibleLabel}
             aria-current={activePath === it.path ? 'page' : undefined}
-            onClick={() => navigate(it.path)}
+            onClick={() => go(it.path)}
           >
             <Icon name={it.icon} />
             <span className="sb-label">{it.label}</span>
@@ -234,22 +231,70 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
       })}
       <div className="sb-spacer" style={{ flex: 1 }} />
 
-      {/* P1 G7: the permanent Risks link — a shell footer, always one click away, routing to
-          the /risks page. Kept OUT of the four-item primary nav above (pinned by the Sidebar
-          label test) so the IA order never shifts. */}
       <div className="sb-footer">
         <button
           type="button"
-          className="sb-item"
+          className="sb-item sb-secondary"
           title="Risks"
           aria-label="Risks"
           aria-current={activePath === '/risks' ? 'page' : undefined}
-          onClick={() => navigate('/risks')}
+          onClick={() => go('/risks')}
         >
           <Icon name="shield" />
           <span className="sb-label">Risks</span>
         </button>
+        <button
+          type="button"
+          className="sb-item sb-secondary"
+          title="Settings"
+          aria-label="Open Settings page"
+          aria-current={activePath === '/settings' ? 'page' : undefined}
+          onClick={() => go('/settings')}
+        >
+          <Icon name="settings" />
+          <span className="sb-label">Settings</span>
+        </button>
+        <a
+          className="sb-item sb-secondary"
+          title="Docs"
+          aria-label="Docs"
+          href={DOCS_URL}
+          target="_blank"
+          rel="noreferrer noopener"
+          onClick={() => setMoreOpen(false)}
+        >
+          <Icon name="layers" />
+          <span className="sb-label">Docs</span>
+        </a>
+        <button
+          type="button"
+          className={`sb-item sb-more${moreOpen ? ' active' : ''}`}
+          aria-expanded={moreOpen}
+          aria-haspopup="dialog"
+          onClick={() => setMoreOpen((open) => !open)}
+        >
+          <Icon name="settings" />
+          <span className="sb-label">More</span>
+        </button>
       </div>
+      {moreOpen && (
+        <div className="sb-more-sheet" role="dialog" aria-label="More navigation">
+          <button type="button" onClick={() => go('/settings')}>
+            <Icon name="settings" /> Settings
+          </button>
+          <a
+            href={DOCS_URL}
+            target="_blank"
+            rel="noreferrer noopener"
+            onClick={() => setMoreOpen(false)}
+          >
+            <Icon name="layers" /> Docs
+          </a>
+          <button type="button" onClick={() => go('/risks')}>
+            <Icon name="shield" /> Risks
+          </button>
+        </div>
+      )}
       <button
         className="sb-item sb-toggle"
         onClick={onToggle}
@@ -289,8 +334,6 @@ const TopBar = ({
   notifications = null,
   onConnect = NOOP,
   onDisconnect = NOOP,
-  language = 'en',
-  onLanguageChange = NOOP,
   onOpenSettings,
 }) => {
   const navigate = useNavigate()
@@ -330,11 +373,10 @@ const TopBar = ({
     return () => document.removeEventListener('pointerdown', handlePointerDown)
   }, [])
 
-  // The account panel's nav list: Settings / Developers / Language / Documentation are identical
+  // The account panel's nav list: Settings / Developers / Documentation are identical
   // rows in the connected and the disconnected panel; only Log out depends on having a wallet --
   // one definition, so the two states cannot drift apart. Each row's trailing mark says where it
   // goes: a chevron for an in-app page, the current value for a toggle, an arrow for a new tab.
-  const languageName = language === 'en' ? 'English' : 'Indonesia'
   const networkHeadingId = React.useId()
   const accountActions = (
     <div className="header-wallet-actions header-wallet-nav">
@@ -362,22 +404,6 @@ const TopBar = ({
         <Icon name="code" />
         Developers
         <Icon name="chev" className="header-wallet-action-trail" />
-      </button>
-      <button
-        type="button"
-        className="header-wallet-action"
-        aria-label={`Language: ${languageName}`}
-        title={language === 'en' ? 'Switch to Indonesia' : 'Switch to English'}
-        onClick={() => {
-          closeAccountMenu()
-          onLanguageChange(language === 'en' ? 'id' : 'en')
-        }}
-      >
-        <Icon name="globe" />
-        Language
-        <span className="header-wallet-action-trail header-wallet-action-value">
-          {languageName}
-        </span>
       </button>
       <a className="header-wallet-action" href={DOCS_URL} target="_blank" rel="noreferrer noopener">
         <Icon name="layers" />
@@ -409,13 +435,13 @@ const TopBar = ({
         <BrandLockup variant="full" />
       </div>
       <div className="topbar-right">
-        <span className="topbar-meta">Network fee sponsored by fee-bump relay.</span>
         {notifications}
         {/* 2026-08-02 polish (audit item #8): there used to be TWO icon buttons here that both
             called onReset ("Restart flow", refresh icon, and "Start over", plus icon) -- two
             identical anonymous actions side by side. One reset affordance remains. */}
-        <button className="icon-btn" title="Start over" aria-label="Start over" onClick={onReset}>
+        <button className="vf-new-plan" title="New plan" aria-label="New plan" onClick={onReset}>
           <Icon name="plus" />
+          <span>New plan</span>
         </button>
         {/* Order is deliberate: fee notice, bell, plus, account -- the one controlling popover sits
             at the far end, next to nothing that can reset the flow. The network picker used to be a

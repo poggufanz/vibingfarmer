@@ -311,7 +311,7 @@ describe('Core route accessibility', () => {
     expect(within(how).getByText('Stellar testnet')).toBeTruthy()
     expect(within(how).getByText('Autofarm Vault supplies to Blend')).toBeTruthy()
     expect(container.textContent).not.toMatch(/[—–]/)
-    expect(screen.getByRole('button', { name: 'Recover Base account' }).disabled).toBe(true)
+    expect(screen.queryByRole('button', { name: 'Recover Base account' })).toBeNull()
   })
 
   it('does not infer a Stellar venue from an explicit none yield when no venue source exists', () => {

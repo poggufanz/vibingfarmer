@@ -155,6 +155,49 @@ describe('PlanStage — first visit input', () => {
     expect(screen.getByText(/Nothing moves until you review and confirm/)).toBeTruthy()
   })
 
+  it('renders the funding path without fabricating a balance', () => {
+    const onOpenWallet = vi.fn()
+    const onUseFaucet = vi.fn()
+    render(
+      <PlanStage
+        vaultTotalShares={FUNDED_VAULT}
+        base={disconnectedBase}
+        onGenerate={vi.fn()}
+        walletBalanceView={{ state: 'unavailable' }}
+        onOpenWallet={onOpenWallet}
+        onUseFaucet={onUseFaucet}
+      />
+    )
+
+    expect(screen.getByText('Available in VF Wallet')).toBeTruthy()
+    expect(screen.getByText('Unavailable')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Open VF Wallet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use faucet' }))
+    expect(onOpenWallet).toHaveBeenCalledOnce()
+    expect(onUseFaucet).toHaveBeenCalledOnce()
+  })
+
+  it('shows the shortfall actions only for an insufficient balance result', () => {
+    render(
+      <PlanStage
+        vaultTotalShares={FUNDED_VAULT}
+        base={disconnectedBase}
+        onGenerate={vi.fn()}
+        walletBalanceView={{
+          state: 'known',
+          display: '10 USDC',
+          code: 'INSUFFICIENT_WALLET_BALANCE',
+          shortfallDisplay: '5 USDC',
+        }}
+        onOpenWallet={vi.fn()}
+        onUseFaucet={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText('Add 5 USDC to continue.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Max' }).disabled).toBe(true)
+  })
+
   it('groups the Base connect and build actions in their own spaced row', () => {
     const { container } = render(
       <PlanStage vaultTotalShares={FUNDED_VAULT} base={disconnectedBase} onGenerate={vi.fn()} />

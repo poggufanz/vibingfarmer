@@ -242,6 +242,9 @@ export default function SettingsPage({
   onRenew,
   onBaseRevoke,
   onRefresh,
+  persistKeysOnDevice = null,
+  onPersistKeysChange,
+  onClearAllSavedKeys,
 }) {
   const [s, setS] = useState(loadSettings)
   const [location, setLocation] = useState(readSettingsLocation)
@@ -781,6 +784,34 @@ export default function SettingsPage({
                 onTest={testDeepSeek}
                 testState={test.deepseek}
               />
+              {(persistKeysOnDevice !== null ||
+                typeof onPersistKeysChange === 'function' ||
+                typeof onClearAllSavedKeys === 'function') && (
+                <>
+                  <Divider />
+                  <SubLabel>Key storage</SubLabel>
+                  <Row
+                    label="Store keys on this device"
+                    desc="Off keeps keys in this browser session. Shared devices and XSS can expose saved keys."
+                  >
+                    <Toggle
+                      on={persistKeysOnDevice === true}
+                      onChange={(value) => onPersistKeysChange?.(value)}
+                      onLabel="Device"
+                      offLabel="Session"
+                    />
+                  </Row>
+                  {typeof onClearAllSavedKeys === 'function' && (
+                    <button
+                      type="button"
+                      className="pc-settings-button"
+                      onClick={onClearAllSavedKeys}
+                    >
+                      Clear all saved keys
+                    </button>
+                  )}
+                </>
+              )}
               <Divider />
               <SubLabel>Vault data source</SubLabel>
               <Radio
@@ -904,18 +935,6 @@ export default function SettingsPage({
                 sel={s.timestampFormat === 'absolute'}
                 onClick={() => set('timestampFormat', 'absolute')}
                 title="Absolute (17:00:18, 30 May 2026)"
-              />
-              <SubLabel>Language</SubLabel>
-              <Radio
-                sel={language === 'en'}
-                onClick={() => onLanguageChange?.('en')}
-                title="English"
-              />
-              <Radio
-                sel={language === 'id'}
-                onClick={() => onLanguageChange?.('id')}
-                title="Indonesia"
-                desc="Changes UI labels only, not AI reasoning output."
               />
             </Section>
           )}

@@ -127,6 +127,13 @@
   font-weight: 500;
 }
 
+.onb-read-state {
+  margin: 0;
+  color: var(--pc-muted);
+  font-size: var(--pc-type-body-small);
+  line-height: 1.45;
+}
+
 .onb-notice-copy {
   display: grid;
   gap: var(--pc-space-2);

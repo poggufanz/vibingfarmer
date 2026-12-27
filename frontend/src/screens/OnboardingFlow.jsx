@@ -10,7 +10,6 @@ import { fetchApyHistoryBatch } from '../history/apyHistory.js'
 import { VAULT_CATALOG } from '../config.js'
 import { NETWORK_IDS } from '../design/networks.js'
 import { toOnboardingPresentation } from '../secondary/secondaryRouteAdapters.js'
-import { StatusNotice, TechnicalDetails, VenueTruth } from '../components/pocket/Primitives.jsx'
 import { NetworkBadge } from '../components/pocket/NetworkIdentity.jsx'
 import './OnboardingFlow.css'
 import { venueYield } from '../strategy/venueTruth.js'
@@ -107,26 +106,17 @@ const HOW_STEPS = [
 
 function ValueScreen({ vaults, presentation, onConnect }) {
   const fact = presentation?.fact ?? { state: 'unavailable' }
-  const notice = presentation?.notice ?? {}
-  const venue = presentation?.venue
-  const liveApy =
-    venue?.state === 'live'
-      ? {
-          state: 'live',
-          value: venue.apy,
-          source: venue.source,
-          // VenueTruth snapshots APY metadata as plain display data. Keep numeric ledger
-          // timestamps source-backed while adapting them to that primitive's string contract.
-          freshness:
-            typeof venue.checkedAt === 'number' ? String(venue.checkedAt) : venue.checkedAt,
-        }
-      : null
-  const apyValue = ['current', 'confirmed'].includes(fact.state) && liveApy ? liveApy.value : null
-  const statusFact = {
-    ...fact,
-    consequence: notice.consequence,
-    safeNextAction: notice.nextAction,
+  const readCopy = {
+    loading: 'Checking the approved vault route.',
+    current: 'Vault route ready. Rates update after you connect.',
+    confirmed: 'Vault route ready. Rates update after you connect.',
+    stale: 'Rates need a refresh. You can still connect and continue.',
+    partial: 'Some rate data is unavailable. You can still connect and continue.',
+    empty: 'Rates are unavailable right now. No estimate is shown.',
+    error: 'Rates could not be loaded. You can still connect and continue.',
+    unavailable: 'Rates are unavailable right now. No estimate is shown.',
   }
+  const readMessage = readCopy[fact.state] || readCopy.unavailable
 
   return (
     <main className="onb-screen onb-screen--value enter">
@@ -139,10 +129,7 @@ function ValueScreen({ vaults, presentation, onConnect }) {
           </div>
 
           <h1 className="h-display onb-h1">Your USDC can earn yield.</h1>
-          <p className="lede onb-sub">
-            Set your limits once. Agents deposit into approved vaults. Network fee sponsored by
-            fee-bump relay.
-          </p>
+          <p className="lede onb-sub">Set your limits once. Agents deposit into approved vaults.</p>
 
           <div className="onb-route" aria-label="Onboarding route">
             <NetworkBadge networkId={NETWORK_IDS.STELLAR_TESTNET} />
@@ -173,42 +160,28 @@ function ValueScreen({ vaults, presentation, onConnect }) {
           </div>
           <section
             className="onb-evidence"
-            aria-label="Autofarm Vault evidence"
+            aria-label="Approved vault route"
             data-fact-state={fact.state}
-            data-apy-value={apyValue === null ? 'null' : String(apyValue)}
           >
             <div className="onb-evidence-heading">
               <span>Autofarm Vault</span>
               <span className="onb-evidence-network">Stellar testnet</span>
             </div>
             <div className="onb-evidence-venue">
-              <span>Yield venue</span>
+              <span>Destination</span>
               <strong>Blend Capital v2</strong>
             </div>
-            <StatusNotice fact={statusFact} title="Vault read" />
-            {fact.state === 'unavailable' && notice.consequence && (
-              <div className="onb-notice-copy" role="status">
-                <p>{notice.consequence}</p>
-                {notice.nextAction && <p>{notice.nextAction}</p>}
-              </div>
-            )}
-            <VenueTruth kind="stellar-live" venue="Autofarm Vault" fact={fact} apy={liveApy} />
-            <TechnicalDetails summary="Technical details" fact={fact} open />
+            <p className="onb-read-state" role="status" data-state={fact.state}>
+              {readMessage}
+            </p>
           </section>
           <div className="onb-vaults" aria-label="Vault catalog">
             {vaults.map((v, i) => {
-              const rowState =
-                v?.source === 'fallback'
-                  ? 'Source unavailable'
-                  : v?.source === DEFI_LLAMA_SOURCE
-                    ? typeof v?.dataFetchedAt === 'string' && v.dataFetchedAt.trim().length > 0
-                      ? 'Source-backed read'
-                      : 'Source unavailable'
-                    : ['current', 'confirmed', 'stale', 'partial'].includes(fact.state)
-                      ? 'Source-backed read'
-                      : fact.state === 'loading'
-                        ? 'Loading source read'
-                        : 'Source unavailable'
+              const rowState = ['current', 'confirmed'].includes(fact.state)
+                ? 'Ready to review'
+                : fact.state === 'loading'
+                  ? 'Checking route'
+                  : 'Rates unavailable'
               return (
                 <div key={v.name || i} className="onb-vault-row">
                   <span>{v.name}</span>
@@ -253,7 +226,71 @@ function HowItWorksScreen({ onDone, onSkip }) {
   )
 }
 
-export default function OnboardingFlow({ connected, onConnect, onComplete, onboardingRead }) {
+function FundingScreen({ walletAddress, funding, onUseFaucet, onOpenWallet, onContinue }) {
+  const status = funding?.status ?? 'idle'
+  return (
+    <main className="onb-screen onb-screen--funding enter">
+      <div className="onb-how-content">
+        <p className="grant-kicker mono">Step 2 of 3</p>
+        <h1 className="h-display onb-how-title">Add testnet USDC</h1>
+        <p className="lede onb-sub">
+          Your wallet is connected. Add testnet funds before creating a crew plan.
+        </p>
+        <section className="vf-funding-card" aria-labelledby="onb-funding-title">
+          <div>
+            <p className="grant-kicker" id="onb-funding-title">
+              Stellar testnet
+            </p>
+            <p className="vf-funding-copy">
+              VF Wallet can hold the account you use here. The faucet sends test USDC to the
+              connected address and may be rate limited.
+            </p>
+          </div>
+          <div className="vf-funding-actions">
+            <button type="button" className="btn btn-secondary" onClick={onOpenWallet}>
+              Open VF Wallet
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={onUseFaucet}
+              disabled={!walletAddress || status === 'pending'}
+            >
+              {status === 'pending' ? 'Requesting funds…' : 'Use faucet'}
+            </button>
+          </div>
+          {status !== 'idle' && (
+            <p
+              className="vf-funding-status"
+              data-tone={status === 'error' ? 'danger' : status}
+              role="status"
+            >
+              {funding.message}
+            </p>
+          )}
+          <div className="action-row onb-how-actions">
+            <button type="button" className="btn btn-ghost" onClick={onContinue}>
+              I already have testnet USDC
+            </button>
+            <button type="button" className="btn btn-primary btn-lg" onClick={onContinue}>
+              Continue
+            </button>
+          </div>
+        </section>
+      </div>
+    </main>
+  )
+}
+
+export default function OnboardingFlow({
+  connected,
+  walletAddress,
+  onConnect,
+  onComplete,
+  onUseFaucet,
+  funding,
+  onboardingRead,
+}) {
   const [screen, setScreen] = useState(1)
   const [vaults, setVaults] = useState(SEED)
   const [histories, setHistories] = useState({})
@@ -314,5 +351,21 @@ export default function OnboardingFlow({ connected, onConnect, onComplete, onboa
 
   if (screen === 1)
     return <ValueScreen vaults={displayVaults} presentation={presentation} onConnect={onConnect} />
+  if (screen === 2) {
+    // Keep the legacy route contract usable for embedded callers that do not
+    // provide the funding action yet. The app shell always provides it.
+    if (typeof onUseFaucet !== 'function') {
+      return <HowItWorksScreen onDone={onComplete} onSkip={onComplete} />
+    }
+    return (
+      <FundingScreen
+        walletAddress={walletAddress}
+        funding={funding}
+        onUseFaucet={onUseFaucet}
+        onOpenWallet={onConnect}
+        onContinue={() => setScreen(3)}
+      />
+    )
+  }
   return <HowItWorksScreen onDone={onComplete} onSkip={onComplete} />
 }

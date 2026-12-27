@@ -439,26 +439,33 @@ describe('MyMoneyRoute — Fix loop 1, I2: Recover Base account is reachable fro
     expect(onRecoverBase).not.toHaveBeenCalled()
   })
 
-  it('keeps recovery visibly unavailable and inert while hardened Base facts are absent', () => {
-    const onRecoverBase = vi.fn()
+  it('hides recovery for a Stellar-only account with no detected Base binding', () => {
     render(
       <MyMoneyRoute
         model={baseModel()}
         agents={[]}
-        onRecoverBase={onRecoverBase}
         baseActionsAvailable={false}
         baseUnavailableReason="Base cross-chain actions are temporarily unavailable while the hardened deployment is verified."
       />
     )
 
-    const button = screen.getByRole('button', { name: 'Recover Base account' })
-    expect(button.disabled).toBe(true)
-    expect(button.getAttribute('aria-describedby')).toBe('recover-base-unavailable')
-    expect(document.getElementById('recover-base-unavailable').textContent).toMatch(
-      /temporarily unavailable/i
+    expect(screen.queryByRole('button', { name: 'Recover Base account' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Recover a Base account' })).toBeNull()
+  })
+
+  it('keeps recovery visible when a Base binding is detected even if actions are unavailable', () => {
+    render(
+      <MyMoneyRoute
+        model={baseModel()}
+        agents={[]}
+        baseActionsAvailable={false}
+        baseBindingDetected
+        baseUnavailableReason="Base recovery is unavailable on this device."
+      />
     )
-    fireEvent.click(button)
-    expect(onRecoverBase).not.toHaveBeenCalled()
+
+    expect(screen.getByRole('heading', { name: 'Recover a Base account' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Recover Base account' }).disabled).toBe(true)
   })
 
   it('renders a Base controller error instead of leaving it in dead state', () => {
@@ -471,6 +478,25 @@ describe('MyMoneyRoute — Fix loop 1, I2: Recover Base account is reachable fro
     )
 
     expect(screen.getByRole('alert').textContent).toMatch(/selected passkey/i)
+  })
+
+  it('keeps PnL values unavailable until the ledger coverage is complete', () => {
+    render(
+      <MyMoneyRoute
+        model={baseModel()}
+        agents={[]}
+        pnlLedger={{
+          principalDisplay: '100 USDC',
+          realizedPnlDisplay: '+2 USDC',
+          principalUnavailable: true,
+          coverage: { status: 'partial' },
+        }}
+      />
+    )
+
+    const section = screen.getByRole('region', { name: 'Principal and PnL' })
+    expect(within(section).getAllByText('Unavailable')).toHaveLength(2)
+    expect(within(section).getByText('partial')).toBeTruthy()
   })
 })
 

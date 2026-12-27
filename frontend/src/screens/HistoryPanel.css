@@ -805,6 +805,28 @@
   font-size: var(--pc-type-technical);
 }
 
+.history-pnl-summary {
+  display: grid;
+  gap: 3px;
+  align-self: end;
+  min-width: 150px;
+  padding: 10px 12px;
+  border: 1px solid var(--history-hairline);
+  border-radius: 8px;
+  color: var(--history-muted);
+  font-size: 12px;
+}
+
+.history-pnl-summary strong {
+  color: var(--pc-ink);
+  font-family: var(--pc-font-mono);
+  font-size: 14px;
+}
+
+.history-pnl-summary small {
+  color: var(--history-muted);
+}
+
 /* ---- Narrow ledger: rows fold into two-line entries, the column head steps aside ---------- */
 
 @container (max-width: 44rem) {

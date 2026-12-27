@@ -8,6 +8,7 @@ import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/newsreader'
 import '../style.css'
 import './design/pocket-crew.css'
+import './design/vf-obsidian.css'
 import App from './app.jsx'
 import { ErrorBoundary } from './components/ErrorBoundary.jsx'
 

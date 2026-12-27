@@ -714,7 +714,7 @@ function tabRowsFor(tab, lists) {
   return lists[tab] || []
 }
 
-function HistoryPanel({ connectedAddress, historyRead }) {
+function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
   const [tab, setTab] = useState('transactions')
   const [nonce, setNonce] = useState(0)
   const [data, setData] = useState({ transactions: [], strategies: [], reasoning: [] })
@@ -968,6 +968,17 @@ function HistoryPanel({ connectedAddress, historyRead }) {
             </div>
           ))}
         </dl>
+        {pnlLedger && (
+          <div className="history-pnl-summary" aria-label="PnL ledger summary">
+            <span>Realized PnL</span>
+            <strong>
+              {pnlLedger.coverage?.status === 'complete' && pnlLedger.principalUnavailable !== true
+                ? pnlLedger.realizedPnlDisplay || 'Unavailable'
+                : 'Unavailable'}
+            </strong>
+            <small>Coverage: {pnlLedger.coverage?.status || 'Unavailable'}</small>
+          </div>
+        )}
       </header>
 
       <div className="history-tabs" role="tablist" aria-label="History views">

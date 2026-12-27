@@ -53,6 +53,23 @@ const gAccount = { kind: 'G', address: 'GOWNER' }
 const cAccount = { kind: 'C', address: 'COWNERCONTRACT' }
 
 describe('WithdrawDialog — full exit, exact known-vs-partial target set', () => {
+  it('renders partial-withdraw presets only when a verified preset view is supplied', () => {
+    const onSelect = vi.fn()
+    render(
+      <WithdrawDialog
+        open
+        agents={[]}
+        onClose={() => {}}
+        presetWithdraw={{ state: 'unavailable', onSelect }}
+      />
+    )
+
+    expect(screen.getByRole('button', { name: '25%' }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Max' }).disabled).toBe(true)
+    expect(screen.getByText(/Preset amounts are unavailable/)).toBeTruthy()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
   it('lists every target agent with its real state, never a flattened "all active" set', () => {
     const discovery = discoveryWith([activeRow('CAGENT1'), revokedFundedRow('CAGENT2')])
     const agents = [positionAgent('CAGENT1', 100_0000000n), positionAgent('CAGENT2', 50_0000000n)]

@@ -1,0 +1,445 @@
+/* Authenticated app restyle. Product contracts remain in pocket-crew.css. */
+
+:root[data-theme='forest'] {
+  color-scheme: dark;
+  --pc-field: #0b0d0f;
+  --pc-grove: #111417;
+  --pc-harvest: #c8f84a;
+  --pc-rice: #f4f7f8;
+  --pc-danger: #ff7c83;
+  --pc-canvas: #0b0d0f;
+  --pc-workspace: #111417;
+  --pc-owned: #f4f7f8;
+  --pc-ink: #f4f7f8;
+  --pc-muted: #9ba7b2;
+  --pc-faint: #74808b;
+  --pc-owned-ink: #0b0d0f;
+  --pc-owned-muted: #66717b;
+  --pc-harvest-ink: #0b0d0f;
+  --pc-danger-ink: #0b0d0f;
+  --pc-danger-on-light: #b84f59;
+  --pc-warning: #f2c675;
+  --pc-focus: #c8f84a;
+  --pc-focus-contrast: #0b0d0f;
+  --pc-line: #2a3036;
+  --pc-line-strong: #44505a;
+  --pc-overlay: rgb(5 7 9 / 78%);
+  --pc-shadow-color: rgb(0 0 0 / 34%);
+  --bg-base: #0b0d0f;
+  --bg-canvas: #0b0d0f;
+  --bg-card: #111417;
+  --bg-elev: #15191d;
+  --bg-elev-2: #1b2025;
+  --bg-input: #0b0d0f;
+  --text: #f4f7f8;
+  --text-primary: #f4f7f8;
+  --text-muted: #9ba7b2;
+  --text-faint: #74808b;
+  --text-dim: #85919c;
+  --accent: #c8f84a;
+  --accent-fg: #0b0d0f;
+  --accent-text: #c8f84a;
+  --accent-soft: #1b2612;
+  --border: #2a3036;
+  --border-strong: #44505a;
+  --border-accent: #c8f84a;
+  --danger: #ff7c83;
+  --info: #8cb4ff;
+  --warn: #f2c675;
+  --ok: #75d5a6;
+  --focus-ring: #c8f84a;
+  --focus-ring-contrast: #0b0d0f;
+  --line: #2a3036;
+  --pc-sidebar-width: 216px;
+  --pc-sidebar-compact-width: 68px;
+  --pc-topbar-height: 52px;
+  --pc-shell-max: 1240px;
+  --pc-route-gutter: clamp(16px, 3vw, 32px);
+  --pc-route-gap: 32px;
+  --pc-dominant-padding: clamp(16px, 3vw, 32px);
+  --pc-control-height: 40px;
+  --pc-radius-control: 8px;
+  --pc-radius-support: 10px;
+  --pc-radius-dominant: 12px;
+  --pc-type-money: clamp(36px, 5vw, 56px);
+  --pc-type-page: clamp(24px, 3vw, 32px);
+  --pc-type-stage: clamp(22px, 2.6vw, 30px);
+  --pc-type-section: clamp(18px, 2vw, 24px);
+  --pc-type-body: 14px;
+  --pc-type-body-small: 13px;
+  --pc-type-label: 12px;
+  --pc-type-technical: 11px;
+  --pc-shadow-support: 0 12px 28px rgb(0 0 0 / 18%);
+  --pc-shadow-dominant: 0 24px 60px rgb(0 0 0 / 22%);
+}
+
+:root[data-theme='forest'] body {
+  background: #0b0d0f;
+  font-family: 'Geist Variable', 'Geist', system-ui, sans-serif;
+}
+
+:root[data-theme='forest'] [data-pocket-shell] {
+  background: #0b0d0f;
+  background-image: none;
+}
+
+:root[data-theme='forest'] [data-pocket-main] {
+  margin: 0;
+  border-radius: 0;
+  background: #111417;
+  background-image: none;
+}
+
+:root[data-theme='forest'] [data-pocket-sidebar] {
+  background: #0b0d0f;
+  border-right: 1px solid #2a3036;
+  position: relative;
+}
+
+:root[data-theme='forest'] [data-pocket-topbar] {
+  border-bottom: 1px solid #2a3036;
+  background: #111417;
+}
+
+:root[data-theme='forest'] .sb-logo {
+  margin-bottom: 16px;
+}
+
+:root[data-theme='forest'] .sb-item {
+  color: #9ba7b2;
+  border-radius: 8px;
+}
+
+:root[data-theme='forest'] .sb-item:hover {
+  color: #f4f7f8;
+  background: #15191d;
+}
+
+:root[data-theme='forest'] .sb-item.active {
+  color: #f4f7f8;
+  background: #1b2025;
+}
+
+:root[data-theme='forest'] .sb-footer {
+  display: grid;
+  gap: 4px;
+}
+
+:root[data-theme='forest'] .sb-secondary {
+  color: #74808b;
+}
+
+:root[data-theme='forest'] .sb-more {
+  display: flex;
+}
+
+:root[data-theme='forest'] .sb-more-sheet {
+  position: absolute;
+  right: 12px;
+  bottom: 72px;
+  z-index: 40;
+  display: grid;
+  min-width: 180px;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid #2a3036;
+  border-radius: 10px;
+  background: #15191d;
+  box-shadow: 0 20px 50px rgb(0 0 0 / 38%);
+}
+
+:root[data-theme='forest'] .sb-more-sheet button,
+:root[data-theme='forest'] .sb-more-sheet a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: #f4f7f8;
+  font: inherit;
+  text-decoration: none;
+  text-align: left;
+}
+
+:root[data-theme='forest'] .sb-more-sheet button:hover,
+:root[data-theme='forest'] .sb-more-sheet a:hover,
+:root[data-theme='forest'] .sb-more-sheet button:focus-visible,
+:root[data-theme='forest'] .sb-more-sheet a:focus-visible {
+  background: #1b2025;
+}
+
+:root[data-theme='forest'] .topbar-meta {
+  display: none;
+}
+
+:root[data-theme='forest'] .header-wallet-trigger {
+  border-color: #2a3036;
+  border-radius: 8px;
+  background: #15191d;
+}
+
+:root[data-theme='forest'] .header-wallet-trigger:hover,
+:root[data-theme='forest'] .header-wallet-trigger:focus-visible,
+:root[data-theme='forest'] .header-wallet[open] > .header-wallet-trigger {
+  border-color: #44505a;
+  background: #1b2025;
+}
+
+:root[data-theme='forest'] .header-wallet-menu,
+:root[data-theme='forest'] .header-wallet-action,
+:root[data-theme='forest'] .header-network-option.is-current {
+  border-color: #2a3036;
+  background: #15191d;
+}
+
+:root[data-theme='forest'] .header-wallet-menu {
+  border-radius: 10px;
+  box-shadow: 0 20px 50px rgb(0 0 0 / 38%);
+}
+
+:root[data-theme='forest'] .icon-btn {
+  border-color: #2a3036;
+  border-radius: 8px;
+  background: #15191d;
+}
+
+:root[data-theme='forest'] .vf-new-plan {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid #2a3036;
+  border-radius: 8px;
+  background: #15191d;
+  color: #f4f7f8;
+  font-size: 12px;
+  font-weight: 520;
+}
+
+:root[data-theme='forest'] .vf-new-plan:hover,
+:root[data-theme='forest'] .vf-new-plan:focus-visible {
+  border-color: #44505a;
+  background: #1b2025;
+}
+
+:root[data-theme='forest'] .pc-route,
+:root[data-theme='forest'] .pc-route-flush {
+  max-width: 1240px;
+  margin-inline: auto;
+}
+
+:root[data-theme='forest'] .pc-route {
+  padding: 28px clamp(16px, 3vw, 32px) 48px;
+}
+
+:root[data-theme='forest'] .onb-screen {
+  min-height: 100dvh;
+  padding: 32px 24px;
+  background: #0b0d0f;
+}
+
+:root[data-theme='forest'] .onb-split {
+  max-width: 1040px;
+  gap: 48px;
+}
+
+:root[data-theme='forest'] .onb-evidence,
+:root[data-theme='forest'] .onb-vaults {
+  border-color: #2a3036;
+  border-radius: 10px;
+  background: #111417;
+}
+
+:root[data-theme='forest'] .onb-sig {
+  display: none;
+}
+
+:root[data-theme='forest'] .onb-h1 {
+  font-size: clamp(28px, 4vw, 42px);
+}
+
+:root[data-theme='forest'] .onb-cta {
+  min-height: 44px;
+}
+
+:root[data-theme='forest'] .vf-funding-card {
+  display: grid;
+  gap: 16px;
+  max-width: 680px;
+  padding: 24px;
+  border: 1px solid #2a3036;
+  border-radius: 12px;
+  background: #111417;
+}
+
+:root[data-theme='forest'] .vf-funding-copy {
+  margin: 0;
+  color: #9ba7b2;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+:root[data-theme='forest'] .vf-funding-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+:root[data-theme='forest'] .vf-funding-status {
+  padding: 12px;
+  border: 1px solid #2a3036;
+  border-radius: 8px;
+  color: #9ba7b2;
+  font-size: 12px;
+}
+
+:root[data-theme='forest'] .vf-funding-status[data-tone='success'] {
+  color: #75d5a6;
+  border-color: rgb(117 213 166 / 34%);
+}
+
+:root[data-theme='forest'] .vf-funding-status[data-tone='danger'] {
+  color: #ff7c83;
+  border-color: rgb(255 124 131 / 34%);
+}
+
+:root[data-theme='forest'] .pc-funding-status,
+:root[data-theme='forest'] .pc-deposit-preview,
+:root[data-theme='forest'] .pc-withdraw-presets {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px;
+  border: 1px solid #2a3036;
+  border-radius: 10px;
+  background: #111417;
+  color: #9ba7b2;
+}
+
+:root[data-theme='forest'] .pc-funding-status-row,
+:root[data-theme='forest'] .pc-funding-actions,
+:root[data-theme='forest'] .pc-withdraw-preset-list {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+:root[data-theme='forest'] .pc-funding-status-row strong {
+  margin-left: auto;
+  color: #f3f6f8;
+  font-family: var(--pc-font-mono);
+  font-size: 13px;
+}
+
+:root[data-theme='forest'] .pc-funding-status-row .pc-button {
+  min-height: 32px;
+  padding: 0 10px;
+}
+
+:root[data-theme='forest'] .pc-funding-shortfall p,
+:root[data-theme='forest'] .pc-withdraw-presets p {
+  margin: 0;
+  color: #c4ccd3;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+:root[data-theme='forest'] .pc-deposit-preview h3,
+:root[data-theme='forest'] .pc-withdraw-presets h3 {
+  margin: 0;
+  color: #f3f6f8;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+:root[data-theme='forest'] .pc-deposit-preview .pc-fact-rows {
+  margin: 0;
+}
+
+:root[data-theme='forest'] .pc-deposit-preview .pc-fact-row {
+  min-height: 32px;
+}
+
+:root[data-theme='forest'] .pc-deposit-preview dt,
+:root[data-theme='forest'] .pc-deposit-preview dd {
+  margin: 0;
+  font-size: 12px;
+}
+
+:root[data-theme='forest'] .pc-deposit-preview dd {
+  color: #f3f6f8;
+  font-family: var(--pc-font-mono);
+}
+
+:root[data-theme='forest'] .pc-withdraw-preset-list .pc-button {
+  min-height: 34px;
+  padding: 0 12px;
+}
+
+@media (max-width: 767px) {
+  :root[data-theme='forest'] [data-pocket-sidebar] {
+    background: #0b0d0f;
+    border-top: 1px solid #2a3036;
+    box-shadow: none;
+  }
+
+  :root[data-theme='forest'] [data-pocket-sidebar] .sb-secondary {
+    display: none;
+  }
+
+  :root[data-theme='forest'] [data-pocket-sidebar] .sb-footer {
+    display: contents;
+  }
+
+  :root[data-theme='forest'] [data-pocket-sidebar] .sb-more {
+    display: flex;
+  }
+
+  :root[data-theme='forest'] .onb-screen {
+    place-items: start center;
+    padding: 24px 16px 32px;
+  }
+
+  :root[data-theme='forest'] .vf-new-plan span {
+    display: none;
+  }
+
+  :root[data-theme='forest'] .vf-new-plan {
+    width: 40px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  :root[data-theme='forest'] .onb-split {
+    gap: 24px;
+  }
+
+  :root[data-theme='forest'] .vf-funding-card {
+    padding: 18px;
+  }
+
+  :root[data-theme='forest'] .vf-funding-actions {
+    grid-template-columns: 1fr;
+  }
+
+  :root[data-theme='forest'] .pc-funding-status-row {
+    align-items: flex-start;
+  }
+
+  :root[data-theme='forest'] .pc-funding-status-row strong {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme='forest'] *,
+  :root[data-theme='forest'] *::before,
+  :root[data-theme='forest'] *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

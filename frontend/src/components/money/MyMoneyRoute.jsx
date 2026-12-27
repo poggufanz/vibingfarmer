@@ -78,9 +78,11 @@ export function MyMoneyRoute({
   liveYield = null,
   actionPending = false,
   baseActionsAvailable = true,
+  baseBindingDetected = false,
   baseUnavailableReason = null,
   baseActionError = null,
   basePlan = null,
+  pnlLedger = null,
   nowMs,
 }) {
   // 2026-08-02 polish (motion pass): one restrained section entrance (the shared
@@ -91,6 +93,10 @@ export function MyMoneyRoute({
   const stackRef = useRef(null)
   usePocketTransition(stackRef, model?.state ?? 'unknown')
   const factView = toMoneyFactView(model)
+  const showBaseRecovery =
+    baseActionsAvailable === true ||
+    baseBindingDetected === true ||
+    (Array.isArray(basePlan?.positions) && basePlan.positions.length > 0)
 
   return (
     <div className="pc-route pc-my-money-route">
@@ -142,6 +148,56 @@ export function MyMoneyRoute({
         />
         <TechnicalMoneyDetails model={model} factView={factView} agents={agents} />
 
+        {pnlLedger && (
+          <section
+            className="pc-money-section"
+            aria-labelledby="pnl-ledger-heading"
+            data-pocket-enter
+          >
+            <header>
+              <h2 id="pnl-ledger-heading">Principal and PnL</h2>
+              <p className="pc-money-section-lede">
+                Recorded deposits and withdrawals from the account ledger.
+              </p>
+            </header>
+            <div className="pc-money-panel">
+              {(() => {
+                const complete =
+                  pnlLedger.coverage?.status === 'complete' &&
+                  pnlLedger.principalUnavailable !== true
+                return (
+                  <>
+                    <dl className="pc-readouts">
+                      <div className="pc-readout">
+                        <dt>Principal remaining</dt>
+                        <dd>
+                          {complete ? pnlLedger.principalDisplay || 'Unavailable' : 'Unavailable'}
+                        </dd>
+                      </div>
+                      <div className="pc-readout">
+                        <dt>Realized PnL</dt>
+                        <dd>
+                          {complete ? pnlLedger.realizedPnlDisplay || 'Unavailable' : 'Unavailable'}
+                        </dd>
+                      </div>
+                      <div className="pc-readout">
+                        <dt>Ledger coverage</dt>
+                        <dd>{pnlLedger.coverage?.status || 'Unavailable'}</dd>
+                      </div>
+                    </dl>
+                    {pnlLedger.coverage?.status !== 'complete' && (
+                      <p className="pc-money-footnote">
+                        The ledger is still being indexed. Amounts stay unavailable until coverage
+                        is complete.
+                      </p>
+                    )}
+                  </>
+                )
+              })()}
+            </div>
+          </section>
+        )}
+
         {(basePlan?.positions?.length ?? 0) > 0 && (
           <section
             className="pc-money-section"
@@ -170,45 +226,47 @@ export function MyMoneyRoute({
           </section>
         )}
 
-        <section
-          className="pc-money-section"
-          aria-labelledby="recover-base-heading"
-          data-pocket-enter
-        >
-          <header>
-            <h2 id="recover-base-heading">Recover a Base account</h2>
-          </header>
-          <div className="pc-money-panel">
-            <p>
-              {(basePlan?.positions?.length ?? 0) > 0
-                ? 'Historical Base balances stay visible here. Recovery remains a separate owner action.'
-                : 'Settled USDC on Base from a previous device or browser? Check for it here. This device has no local Base record yet.'}
-            </p>
-            {!baseActionsAvailable && baseUnavailableReason && (
-              <p id="recover-base-unavailable" role="status">
-                {baseUnavailableReason}
+        {showBaseRecovery && (
+          <section
+            className="pc-money-section"
+            aria-labelledby="recover-base-heading"
+            data-pocket-enter
+          >
+            <header>
+              <h2 id="recover-base-heading">Recover a Base account</h2>
+            </header>
+            <div className="pc-money-panel">
+              <p>
+                {(basePlan?.positions?.length ?? 0) > 0
+                  ? 'Historical Base balances stay visible here. Recovery remains a separate owner action.'
+                  : 'Settled USDC on Base from a previous device or browser? Check for it here. This device has no local Base record yet.'}
               </p>
-            )}
-            {baseActionError && baseActionError !== baseUnavailableReason && (
-              <p role="alert">{baseActionError}</p>
-            )}
-            <button
-              type="button"
-              className="pc-button pc-button--secondary"
-              disabled={actionPending || !baseActionsAvailable}
-              aria-describedby={
-                !baseActionsAvailable && baseUnavailableReason
-                  ? 'recover-base-unavailable'
-                  : undefined
-              }
-              onClick={() => {
-                if (baseActionsAvailable) onRecoverBase?.()
-              }}
-            >
-              Recover Base account
-            </button>
-          </div>
-        </section>
+              {!baseActionsAvailable && baseUnavailableReason && (
+                <p id="recover-base-unavailable" role="status">
+                  {baseUnavailableReason}
+                </p>
+              )}
+              {baseActionError && baseActionError !== baseUnavailableReason && (
+                <p role="alert">{baseActionError}</p>
+              )}
+              <button
+                type="button"
+                className="pc-button pc-button--secondary"
+                disabled={actionPending || !baseActionsAvailable}
+                aria-describedby={
+                  !baseActionsAvailable && baseUnavailableReason
+                    ? 'recover-base-unavailable'
+                    : undefined
+                }
+                onClick={() => {
+                  if (baseActionsAvailable) onRecoverBase?.()
+                }}
+              >
+                Recover Base account
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </div>
   )

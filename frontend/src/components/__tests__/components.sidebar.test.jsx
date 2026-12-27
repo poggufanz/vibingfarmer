@@ -31,6 +31,7 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const LEGACY_STYLESHEET = [
   fs.readFileSync(path.resolve(here, '../../../style.css'), 'utf8'),
   fs.readFileSync(path.resolve(here, '../../design/pocket-crew.css'), 'utf8'),
+  fs.readFileSync(path.resolve(here, '../../design/vf-obsidian.css'), 'utf8'),
 ]
   .join('\n')
   .replace(/^\uFEFF/, '')
@@ -67,20 +68,21 @@ function contrastFromRgb(rgbA, rgbB) {
 }
 
 describe('Sidebar', () => {
-  it('exposes the four primary Pocket Crew labels without changing their routes', () => {
+  it('exposes the four primary navigation labels without changing their routes', () => {
     render(
       <MemoryRouter initialEntries={['/home']}>
         <Sidebar extended onToggle={() => {}} />
       </MemoryRouter>
     )
 
-    expect(screen.getByRole('button', { name: /my money/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /overview/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /put it to work/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /the crew/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^crew$/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /history/i })).toBeTruthy()
-    // Developers and Settings moved to the TopBar account panel -- never in the sidebar.
+    // Developers remains in the account panel. Settings and Docs are shell footer links.
     expect(screen.queryByRole('button', { name: /developers/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /settings/i })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open Settings page' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Docs' })).toBeTruthy()
   })
 
   it('marks the shared navigation landmark for the Pocket Crew shell', () => {
@@ -103,7 +105,7 @@ describe('Sidebar', () => {
       </MemoryRouter>
     )
 
-    expect(screen.getByRole('button', { name: 'My money' }).getAttribute('aria-current')).toBe(
+    expect(screen.getByRole('button', { name: 'Overview' }).getAttribute('aria-current')).toBe(
       'page'
     )
     const expand = screen.getByRole('button', { name: 'Expand sidebar' })
@@ -144,26 +146,24 @@ describe('Sidebar', () => {
     ).toBe('page')
   })
 
-  it('renders the "The crew" label routing to /agent, current when active', () => {
+  it('renders the "Crew" label routing to /agent, current when active', () => {
     render(
       <MemoryRouter initialEntries={['/agent']}>
         <Sidebar extended onToggle={() => {}} />
       </MemoryRouter>
     )
-    const item = screen.getByRole('button', { name: 'The crew' })
+    const item = screen.getByRole('button', { name: 'Crew' })
     expect(item.getAttribute('aria-current')).toBe('page')
   })
 
-  it('navigates to /agent when "The crew" is activated', () => {
+  it('navigates to /agent when "Crew" is activated', () => {
     render(
       <MemoryRouter initialEntries={['/home']}>
         <Sidebar extended onToggle={() => {}} />
       </MemoryRouter>
     )
-    fireEvent.click(screen.getByRole('button', { name: 'The crew' }))
-    expect(screen.getByRole('button', { name: 'The crew' }).getAttribute('aria-current')).toBe(
-      'page'
-    )
+    fireEvent.click(screen.getByRole('button', { name: 'Crew' }))
+    expect(screen.getByRole('button', { name: 'Crew' }).getAttribute('aria-current')).toBe('page')
   })
 
   // Task 10 (IA remap) -- brief's own Step 1 test, plus the zero-count/absence side.
@@ -173,9 +173,9 @@ describe('Sidebar', () => {
         <Sidebar extended onToggle={() => {}} agentCount={3} />
       </MemoryRouter>
     )
-    expect(screen.getByRole('button', { name: /my money/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /overview/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /put it to work/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /the crew/i }).textContent).toContain('3')
+    expect(screen.getByRole('button', { name: /crew/i }).textContent).toContain('3')
     expect(screen.queryByRole('button', { name: /new deposit/i })).toBeNull()
   })
 
@@ -189,17 +189,17 @@ describe('Sidebar', () => {
         <Sidebar extended onToggle={() => {}} agentCount={3} />
       </MemoryRouter>
     )
-    const crew = screen.getByRole('button', { name: 'The crew, 3 active' })
+    const crew = screen.getByRole('button', { name: 'Crew, 3 active' })
     expect(crew.querySelector('.sb-badge').getAttribute('aria-hidden')).toBe('true')
   })
 
-  it('renders no badge on "The crew" when there are zero active agents', () => {
+  it('renders no badge on "Crew" when there are zero active agents', () => {
     render(
       <MemoryRouter initialEntries={['/home']}>
         <Sidebar extended onToggle={() => {}} agentCount={0} />
       </MemoryRouter>
     )
-    const crew = screen.getByRole('button', { name: /the crew/i })
+    const crew = screen.getByRole('button', { name: /^crew$/i })
     expect(crew.querySelector('.sb-badge')).toBeNull()
     expect(crew.textContent).not.toMatch(/\d/)
   })
@@ -243,7 +243,7 @@ describe('TopBar', () => {
     expect(container.querySelector('.pc-brand-lockup')).toBeTruthy()
   })
 
-  it('leaves the brand alone on the left and orders the right cluster fee, bell, plus, account', () => {
+  it('leaves the brand alone on the left and orders the right cluster bell, plan, account', () => {
     const { container } = renderTopBar({
       ...baseProps,
       notifications: <button className="icon-btn" aria-label="Notifications" />,
@@ -253,15 +253,13 @@ describe('TopBar', () => {
     expect(container.querySelector('.topbar-left').children).toHaveLength(1)
     expect(container.querySelector('.topbar-left .network-badge')).toBeNull()
     const right = [...container.querySelector('.topbar-right').children]
-    // Exactly one disclosure in the right cluster: the network picker was folded into the account
-    // panel, so a second control cannot come back without failing this list.
+    // Exactly one disclosure in the right cluster. Network details live in the account panel.
     expect(right.map((element) => element.className)).toEqual([
-      'topbar-meta',
       'icon-btn',
-      'icon-btn',
+      'vf-new-plan',
       'header-wallet',
     ])
-    expect(right.map((element) => element.tagName)).toEqual(['SPAN', 'BUTTON', 'BUTTON', 'DETAILS'])
+    expect(right.map((element) => element.tagName)).toEqual(['BUTTON', 'BUTTON', 'DETAILS'])
   })
 
   it('offers the network choice inside the account panel, with only the undeployed mainnet as an alternative', () => {
@@ -305,7 +303,7 @@ describe('TopBar', () => {
     expect(document.activeElement).toBe(accountTrigger)
 
     fireEvent.click(accountTrigger)
-    fireEvent.pointerDown(container.querySelector('.topbar-meta'))
+    fireEvent.pointerDown(container.querySelector('.topbar-left'))
     expect(account.open).toBe(false)
 
     // Reopening after an outside dismissal still works: no leftover open/close crossover from the
@@ -317,13 +315,11 @@ describe('TopBar', () => {
   it('wires the account panel actions and the disconnected panel to the shell handlers', () => {
     const onConnect = vi.fn()
     const onDisconnect = vi.fn()
-    const onLanguageChange = vi.fn()
     const { container } = renderTopBar({
       ...baseProps,
       language: 'en',
       onConnect,
       onDisconnect,
-      onLanguageChange,
     })
 
     // Visited without a wallet: the same disclosure, reachable and actionable from the keyboard --
@@ -342,8 +338,6 @@ describe('TopBar', () => {
     expect(onDisconnect).not.toHaveBeenCalled()
     // No Log out without a wallet to log out of.
     expect(screen.queryByRole('button', { name: 'Log out' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Language: English' }))
-    expect(onLanguageChange).toHaveBeenCalledWith('id')
     expect(container.querySelector('.header-wallet-action[href]').getAttribute('href')).toBe(
       'https://vibingfarmer.gitbook.io/vibingfarmer/'
     )
@@ -460,7 +454,7 @@ describe('TopBar', () => {
     try {
       await page.setViewportSize({ width: 320, height: 800 })
       await page.setContent(
-        `<!doctype html><html><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
+        `<!doctype html><html data-theme="forest"><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
           `<body><div class="app sb-minimized"><main class="main">${container.innerHTML}</main></div></body></html>`
       )
       const metrics = await page.evaluate(() => {
@@ -478,54 +472,19 @@ describe('TopBar', () => {
     }
   })
 
-  it('renames the flow-restart icon button so it never collides with the Sidebar\'s "New deposit" navigation label', () => {
+  it('labels the flow restart action as New plan and requires the shell handler', () => {
     const onReset = vi.fn()
     renderTopBar({ ...baseProps, onReset })
     expect(screen.queryByRole('button', { name: 'New deposit' })).toBeNull()
-    const startOver = screen.getByRole('button', { name: 'Start over' })
-    fireEvent.click(startOver)
+    const newPlan = screen.getByRole('button', { name: 'New plan' })
+    fireEvent.click(newPlan)
     expect(onReset).toHaveBeenCalledOnce()
   })
 
-  it(
-    // Fix round 1 (reviewer finding): style.css defines --text-muted/--bg-canvas in FOUR palettes
-    // (:root default + [data-palette='mono-slate'/'liquid-mint'/'bone-paper']) -- this guard only
-    // ever renders the default :root palette, so the title says so rather than implying full
-    // palette coverage it doesn't have.
-    'item 10 (owner report), :root palette only: "Network fee sponsored by fee-bump relay." reads at >=4.5:1 ' +
-      "against the bar's real painted background, measured in a real Chromium layout engine",
-    async () => {
-      const { container } = renderTopBar(baseProps)
-      const page = await browser.newPage()
-      try {
-        // Real ancestor chain (app.jsx): `.app` > `main.main` > `.topbar` -- `.topbar` itself
-        // paints no background (only a border-bottom), so the bar's real painted background comes
-        // from `.main` (`background: var(--bg-canvas)`), not the outer `.app`/`--bg-base`.
-        await page.setContent(
-          `<!doctype html><html><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
-            `<body><div class="app sb-minimized"><main class="main">${container.innerHTML}</main></div></body></html>`
-        )
-        const { color, background } = await page.evaluate(() => {
-          const meta = document.querySelector('.topbar-meta')
-          let el = meta
-          let bg = 'rgba(0, 0, 0, 0)'
-          while (el) {
-            const c = getComputedStyle(el).backgroundColor
-            if (c && c !== 'rgba(0, 0, 0, 0)' && c !== 'transparent') {
-              bg = c
-              break
-            }
-            el = el.parentElement
-          }
-          return { color: getComputedStyle(meta).color, background: bg }
-        })
-        expect(contrastFromRgb(color, background)).toBeGreaterThanOrEqual(4.5)
-      } finally {
-        await page.close()
-      }
-    },
-    20000
-  )
+  it('keeps relay telemetry out of the primary shell header', () => {
+    const { container } = renderTopBar(baseProps)
+    expect(container.querySelector('.topbar-meta')).toBeNull()
+  })
 })
 
 describe('Pocket Crew shared shell geometry contract', () => {
@@ -599,7 +558,7 @@ describe('Pocket Crew shared shell geometry contract', () => {
     try {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.setContent(
-        `<!doctype html><html><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
+        `<!doctype html><html data-theme="forest"><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
           '<body><div class="app sb-extended" data-pocket-shell>' +
           sidebarHtml +
           '<main class="main" data-pocket-main><div class="pc-route">' +
@@ -651,7 +610,7 @@ describe('Pocket Crew shared shell geometry contract', () => {
     try {
       await page.setViewportSize({ width: 390, height: 844 })
       await page.setContent(
-        `<!doctype html><html><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
+        `<!doctype html><html data-theme="forest"><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
           '<body>' +
           '<div class="app sb-minimized" data-pocket-shell id="collapsed"><nav data-pocket-sidebar></nav><main data-pocket-main></main></div>' +
           '<div class="app sb-extended" data-pocket-shell id="expanded"><nav data-pocket-sidebar></nav><main data-pocket-main></main></div>' +

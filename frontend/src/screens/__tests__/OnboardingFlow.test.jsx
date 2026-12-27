@@ -57,7 +57,7 @@ describe('OnboardingFlow', () => {
   afterEach(cleanup)
 
   it.each(['loading', 'current', 'stale', 'empty', 'partial', 'error', 'unavailable'])(
-    'shows truthful Stellar/Blend identity and %s read state',
+    'shows a calm Stellar/Blend identity and %s read state',
     (state) => {
       render(
         <OnboardingFlow
@@ -72,15 +72,10 @@ describe('OnboardingFlow', () => {
       expect(screen.getAllByText('Autofarm Vault').length).toBeGreaterThan(0)
       expect(screen.getAllByText('Blend Capital v2').length).toBeGreaterThan(0)
       expect(document.querySelector(`[data-fact-state="${state}"]`)).toBeTruthy()
-      expect(
-        screen.getAllByText(
-          state === 'current'
-            ? /Verified from/i
-            : /not confirmed|unverified|wait|source confirmed|last known|some sources|refresh missing/i
-        ).length
-      ).toBeGreaterThan(0)
-      expect(screen.getAllByText(/Source/i).length).toBeGreaterThan(0)
-      expect(screen.getAllByText(/Checked at/i).length).toBeGreaterThan(0)
+      expect(screen.getByRole('status')).toBeTruthy()
+      expect(screen.queryByText(/Source/i)).toBeNull()
+      expect(screen.queryByText(/Checked at/i)).toBeNull()
+      expect(screen.queryByText(/Technical details/i)).toBeNull()
       expect(screen.queryByText(/Ethereum/i)).toBeNull()
       expect(screen.queryByText(/0\.0%/)).toBeNull()
       expect(screen.queryByText(/Live vault rates/i)).toBeNull()
@@ -89,9 +84,9 @@ describe('OnboardingFlow', () => {
   )
 
   it.each([
-    ['loading', 'Loading source read'],
-    ['unavailable', 'Source unavailable'],
-  ])('does not label seed catalog rows as source-backed during a %s read', (state, label) => {
+    ['loading', 'Checking route'],
+    ['unavailable', 'Rates unavailable'],
+  ])('does not label seed catalog rows with provenance during a %s read', (state, label) => {
     render(
       <OnboardingFlow
         connected={false}
@@ -156,6 +151,25 @@ describe('OnboardingFlow', () => {
     expect(onComplete).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the testnet funding step when the app provides a faucet action', () => {
+    render(
+      <OnboardingFlow
+        connected
+        walletAddress={`G${'A'.repeat(55)}`}
+        onConnect={() => {}}
+        onComplete={() => {}}
+        onUseFaucet={() => {}}
+        funding={{ status: 'idle', message: '' }}
+        onboardingRead={readResult('unavailable')}
+      />
+    )
+
+    expect(screen.getByRole('heading', { name: 'Add testnet USDC' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Open VF Wallet' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Use faucet' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'I already have testnet USDC' })).toBeTruthy()
+  })
+
   it('keeps the injected amount canonical at the presentation boundary', () => {
     const input = readResult('current')
     render(
@@ -183,8 +197,9 @@ describe('OnboardingFlow', () => {
     await waitFor(() => {
       expect(document.querySelector('[data-fact-state="current"]')).toBeTruthy()
     })
-    expect(screen.getAllByText('defiLlama').length).toBeGreaterThan(0)
-    expect(screen.getAllByText(CHECKED_AT).length).toBeGreaterThan(0)
+    expect(screen.getByText(/Vault route ready/i)).toBeTruthy()
+    expect(screen.queryByText('defiLlama')).toBeNull()
+    expect(screen.queryByText(CHECKED_AT)).toBeNull()
     expect(fetchVaults).toHaveBeenCalledTimes(1)
   })
 
@@ -200,6 +215,7 @@ describe('OnboardingFlow', () => {
     expect(screen.queryByText(/Verified from/i)).toBeNull()
     expect(screen.queryByText(/Checked at:\s*\S+/i)).toBeNull()
     expect(screen.queryByText('Source-backed read')).toBeNull()
+    expect(screen.getByText('Rates unavailable')).toBeTruthy()
   })
 
   it('renders APY only for a nested live execution-venue yield record', async () => {
@@ -217,7 +233,8 @@ describe('OnboardingFlow', () => {
     render(<OnboardingFlow connected={false} onConnect={() => {}} onComplete={() => {}} />)
 
     expect(await screen.findByText('Live execution venue')).toBeTruthy()
-    await waitFor(() => expect(screen.getByText('6.2% APY')).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Live execution venue')).toBeTruthy())
+    expect(screen.queryByText('6.2% APY')).toBeNull()
     expect(screen.queryByText('4.8% APY')).toBeNull()
   })
 })

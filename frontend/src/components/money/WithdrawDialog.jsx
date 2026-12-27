@@ -206,6 +206,9 @@ export function WithdrawDialog({
   onConfirmFull,
   onConfirmPartial,
   onConfirmBase,
+  // Optional preset view for the partial-withdraw wave. The planner and relay remain owned by
+  // the caller. This dialog only renders verified options and never guesses a balance.
+  presetWithdraw = null,
 }) {
   const invoke = (callback, ...args) => {
     if (typeof callback !== 'function') return
@@ -482,6 +485,50 @@ export function WithdrawDialog({
             <p>Full exit details will be available once agent discovery finishes loading.</p>
           )}
           {fullPlan && !fullPlan.ok && <p>{safeMoneyCopy(fullPlan.limitation)}</p>}
+          {presetWithdraw && (
+            <section className="pc-withdraw-presets" aria-labelledby="withdraw-presets-heading">
+              <h3 id="withdraw-presets-heading">Withdraw a portion</h3>
+              <p>Choose a verified share of active agents. Max uses full exit.</p>
+              <div className="pc-withdraw-preset-list" role="group" aria-label="Withdraw presets">
+                {['25%', '50%', '75%', 'Max'].map((label) => {
+                  const key = label === 'Max' ? 'max' : label.slice(0, -1)
+                  const option = Array.isArray(presetWithdraw.options)
+                    ? presetWithdraw.options.find(
+                        (item) => item?.label === label || item?.key === key
+                      )
+                    : null
+                  const unavailable =
+                    presetWithdraw.state === 'unavailable' || option?.state === 'unavailable'
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      className="pc-button pc-button--secondary"
+                      disabled={
+                        pending || unavailable || typeof presetWithdraw.onSelect !== 'function'
+                      }
+                      onClick={() => presetWithdraw.onSelect?.(key)}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+              {presetWithdraw.state === 'unavailable' && (
+                <p role="status">
+                  Preset amounts are unavailable until agent balances are read again.
+                </p>
+              )}
+              {Array.isArray(presetWithdraw.excludedAgents) &&
+                presetWithdraw.excludedAgents.length > 0 && (
+                  <p>Some agents need full exit. Max will include revoked or expired agents.</p>
+                )}
+              {Array.isArray(presetWithdraw.unknownBalanceAgents) &&
+                presetWithdraw.unknownBalanceAgents.length > 0 && (
+                  <p role="status">Some agent balances could not be confirmed. Submit is paused.</p>
+                )}
+            </section>
+          )}
           {fullPlan?.ok && (
             <>
               <p>{safeMoneyCopy(feeModelCopy(fullPlan.model))}</p>

@@ -110,6 +110,7 @@ import {
 import { getMandateStatus } from './base/relayerClient.js'
 import { readBaseOwner, baseOwnerStorageKey, readBaseMandate } from './wallet/baseBinding.js'
 import { readTokenBalance } from './stellar/agentDeposit.js'
+import { getTestUsdc } from './wallet/faucet.js'
 import {
   STELLAR_USDC_SAC,
   STELLAR_TOKEN_MESSENGER_MINTER,
@@ -1519,6 +1520,7 @@ const App = () => {
   const [skipLanding, setSkipLanding] = useS(
     () => localStorage.getItem('yv_skip_landing') === 'true'
   )
+  const [onboardingFunding, setOnboardingFunding] = useS({ status: 'idle', message: '' })
 
   // Synchronize localStorage flags on router pathname change to prevent
   // navigation locks from public pages back to strategy layout.
@@ -2622,6 +2624,34 @@ const App = () => {
     }
   }
 
+  const handleOnboardingFunding = async () => {
+    if (!realAddress) {
+      setOnboardingFunding({
+        status: 'error',
+        message: 'Connect a wallet before requesting funds.',
+      })
+      return
+    }
+    setOnboardingFunding({
+      status: 'pending',
+      message: 'Waiting for the testnet transfer to confirm.',
+    })
+    try {
+      const result = await getTestUsdc({ to: realAddress })
+      const amountDispensed = toDisplay(result.dispensed).toFixed(2)
+      const message = result.capped
+        ? `${amountDispensed} USDC requested. The daily faucet cap was reached.`
+        : `${amountDispensed} USDC sent to your wallet.`
+      setOnboardingFunding({ status: 'success', message })
+      addLog({ event: 'TestnetFundsRequested', meta: message })
+    } catch (error) {
+      setOnboardingFunding({
+        status: 'error',
+        message: error?.message || 'The faucet could not send funds. Try again later.',
+      })
+    }
+  }
+
   // ========================================================================================
   // My Money Task 13 (Pocket Crew redesign, Wave 5) — the production `/agent` route (MyMoneyRoute)
   // + the compact `/home` launcher's projection. This controller owns discovery/money/protection
@@ -2638,6 +2668,7 @@ const App = () => {
   const [moneyActionPending, setMoneyActionPending] = useS(false)
   const [moneyActionError, setMoneyActionError] = useS(null)
   const [moneyWithdrawOpen, setMoneyWithdrawOpen] = useS(false)
+  const [newPlanConfirmOpen, setNewPlanConfirmOpen] = useS(false)
   // Settings modal (option B): open-state-driven overlay beside WithdrawDialog et al, so the
   // TopBar account-panel Settings row pops SettingsPage above the active route without moving
   // the URL. The /settings route below stays the deep-linkable full-page surface.
@@ -4547,6 +4578,8 @@ const App = () => {
         marketLive={marketLive}
         vaultLive={vaultLive}
         onCustomizeSkill={() => setSkillDrawerOpen(true)}
+        onOpenWallet={handleConnect}
+        onUseFaucet={handleOnboardingFunding}
         protectProps={{
           owner: realAddress,
           personaByAddress,
@@ -4744,6 +4777,16 @@ const App = () => {
     }
   }
 
+  const requestNewPlan = () => {
+    const hasDraft =
+      strategyFlow.moment !== 'plan' || Boolean(strategy?.agents?.length) || runEvents.length > 0
+    if (hasDraft) {
+      setNewPlanConfirmOpen(true)
+      return
+    }
+    handleAgain()
+  }
+
   /* ----- Settings handlers ----- */
   const handleLanguageChange = (lang) => {
     setLanguage(lang)
@@ -4847,10 +4890,10 @@ const App = () => {
             <LandingHero
               onStart={() => {
                 localStorage.setItem('yv_skip_landing', 'true')
-                localStorage.setItem('yv_onboarded', 'true')
+                localStorage.removeItem('yv_onboarded')
                 setSkipLanding(true)
-                setOnboarded(true)
-                navigate('/strategy')
+                setOnboarded(false)
+                navigate('/onboarding')
               }}
             />
             <RouteFocus pathname={location.pathname} />
@@ -4871,10 +4914,14 @@ const App = () => {
         <LazyScreen resetKey="onboarding">
           <OnboardingFlow
             connected={!!realAddress}
+            walletAddress={realAddress}
             onConnect={handleConnect}
+            onUseFaucet={handleOnboardingFunding}
+            funding={onboardingFunding}
             onComplete={() => {
               localStorage.setItem('yv_onboarded', 'true')
               setOnboarded(true)
+              navigate('/home')
             }}
           />
         </LazyScreen>
@@ -4943,7 +4990,7 @@ const App = () => {
       <main id="main-content" className="main" tabIndex={-1} data-pocket-main data-route-heading>
         <RouteFocus pathname={location.pathname} />
         <TopBar
-          onReset={handleAgain}
+          onReset={requestNewPlan}
           walletPhase={walletPhase}
           walletAddress={realAddress}
           walletLabel={shortAddr(realAddress)}
@@ -5002,6 +5049,7 @@ const App = () => {
                   onRecoverBase={handleRecoverBaseAccount}
                   actionPending={moneyActionPending}
                   baseActionsAvailable={BASE_CROSS_CHAIN_AVAILABLE}
+                  baseBindingDetected={Boolean(realAddress && readBaseOwner(realAddress))}
                   baseUnavailableReason={BASE_CROSS_CHAIN_UNAVAILABLE_REASON}
                   baseActionError={baseWithdrawError}
                   basePlan={moneyBasePlan}
@@ -5152,6 +5200,33 @@ const App = () => {
           onConfirmFull={handleConfirmFullExit}
           onConfirmPartial={handleConfirmPartialExit}
           onConfirmBase={handleConfirmBaseWithdraw}
+        />
+        <Dialog
+          open={newPlanConfirmOpen}
+          title="Start a new plan?"
+          description="Your current crew stays active. This only discards the current draft and returns to Plan."
+          onClose={() => setNewPlanConfirmOpen(false)}
+          actions={
+            <>
+              <button
+                type="button"
+                className="pc-button pc-button--secondary"
+                onClick={() => setNewPlanConfirmOpen(false)}
+              >
+                Keep draft
+              </button>
+              <button
+                type="button"
+                className="pc-button pc-button--primary"
+                onClick={() => {
+                  setNewPlanConfirmOpen(false)
+                  handleAgain()
+                }}
+              >
+                Start new plan
+              </button>
+            </>
+          }
         />
         {/* Settings modal (option B): same SettingsPage element as the /settings route above
             (shared settingsPageProps, no drift) popped above the active route without moving
