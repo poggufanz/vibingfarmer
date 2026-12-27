@@ -532,3 +532,89 @@ describe('syncApprovalEvents (resumable cache/cursor)', () => {
     })
   })
 })
+
+describe('syncApprovalEvents — gapped scan boundary discipline', () => {
+  const approvalAt550 = {
+    owner: OWNER,
+    spender: ROUTER,
+    amount: 5n,
+    expiryLedger: 9000,
+    ledger: 550,
+    txHash: 'H550',
+    eventIndex: 0,
+  }
+
+  test('a gapped scan does not persist fresh approvals past the proven boundary', async () => {
+    saveEventCache({
+      owner: OWNER,
+      router: ROUTER,
+      token: TOKEN,
+      network: NET,
+      cache: { indexedFromLedger: 100, indexedThroughLedger: 400, approvals: [] },
+      storage,
+    })
+    const fetchRange = vi.fn(async () => ({
+      approvals: [approvalAt550],
+      reachedThroughLedger: 550,
+      gapFree: false,
+    }))
+    const out = await syncApprovalEvents({
+      owner: OWNER,
+      router: ROUTER,
+      token: TOKEN,
+      network: NET,
+      fromLedgerFloor: 100,
+      storage,
+      fetchRange,
+    })
+    expect(out).toMatchObject({ indexedThroughLedger: 400, gapFree: false, approvals: [] })
+    expect(
+      loadEventCache({ owner: OWNER, router: ROUTER, token: TOKEN, network: NET, storage })
+    ).toMatchObject({ indexedThroughLedger: 400, approvals: [] })
+  })
+
+  test('resuming from a gapped scan stores the later approval once, not duplicated', async () => {
+    saveEventCache({
+      owner: OWNER,
+      router: ROUTER,
+      token: TOKEN,
+      network: NET,
+      cache: { indexedFromLedger: 100, indexedThroughLedger: 400, approvals: [] },
+      storage,
+    })
+    const fetchRange = vi
+      .fn()
+      .mockResolvedValueOnce({
+        approvals: [approvalAt550],
+        reachedThroughLedger: 550,
+        gapFree: false,
+      })
+      .mockResolvedValueOnce({
+        approvals: [{ ...approvalAt550 }],
+        reachedThroughLedger: 600,
+        gapFree: true,
+      })
+    await syncApprovalEvents({
+      owner: OWNER,
+      router: ROUTER,
+      token: TOKEN,
+      network: NET,
+      fromLedgerFloor: 100,
+      storage,
+      fetchRange,
+    })
+    const out = await syncApprovalEvents({
+      owner: OWNER,
+      router: ROUTER,
+      token: TOKEN,
+      network: NET,
+      fromLedgerFloor: 100,
+      storage,
+      fetchRange,
+    })
+    expect(fetchRange).toHaveBeenLastCalledWith(expect.objectContaining({ fromLedger: 401 }))
+    expect(out.approvals).toHaveLength(1)
+    expect(out.approvals[0]).toMatchObject({ ledger: 550, txHash: 'H550' })
+    expect(out.indexedThroughLedger).toBe(600)
+  })
+})

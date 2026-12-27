@@ -724,6 +724,90 @@ describe('Task 14 Base recovery models', () => {
     ).toBeTypeOf('string')
   })
 
+  it('rejects mistyped optional Base evidence fields that the selector would reject', () => {
+    const base = {
+      chainId: '84532',
+      yieldRouterAddress: '0x00000000000000000000000000000000000000f1',
+      kernelAddress: '0x00000000000000000000000000000000000000aa',
+      caller: '0x00000000000000000000000000000000000000aa',
+      poolAddress: '0x00000000000000000000000000000000000000b2',
+      assets: '1000000',
+      minShares: '900000',
+      reasonCode: 'mandate_inactive',
+    }
+    for (const evidence of [
+      { ...base, kernelCustodyConfirmed: 'yes' },
+      { ...base, custodyLocation: null },
+      { ...base, custodyLocation: '' },
+      { ...base, reasonCode: null },
+      { ...base, reasonCode: '' },
+      { ...base, userOpHash: 'x' },
+      { ...base, transactionHash: `0x${'A'.repeat(64)}` },
+    ]) {
+      expect(
+        () =>
+          validateBaseChildPhaseEvidence({
+            phase: 'base_deposit',
+            state: 'blocked',
+            evidence,
+          }),
+        JSON.stringify(evidence)
+      ).toThrow(/evidence|boolean|string|hash|reason|custody/i)
+    }
+    expect(() =>
+      validateBaseChildPhaseEvidence({
+        phase: 'base_deposit',
+        state: 'blocked',
+        evidence: { ...base, kernelCustodyConfirmed: true, custodyLocation: 'base-kernel' },
+      })
+    ).not.toThrow()
+  })
+
+  it('rejects null required hashes where the Base selector requires canonical hashes', () => {
+    const confirmed = {
+      chainId: '84532',
+      yieldRouterAddress: '0x00000000000000000000000000000000000000f1',
+      caller: '0x00000000000000000000000000000000000000aa',
+      poolAddress: '0x00000000000000000000000000000000000000b2',
+      assets: '1000000',
+      minShares: '900000',
+      shares: '950000',
+      userOpHash: null,
+      transactionHash: null,
+      event: {
+        address: '0x00000000000000000000000000000000000000f1',
+        topic0: `0x${'12'.repeat(32)}`,
+        logIndex: '0',
+        caller: '0x00000000000000000000000000000000000000aa',
+        poolAddress: '0x00000000000000000000000000000000000000b2',
+        assets: '1000000',
+        shares: '950000',
+      },
+    }
+    expect(() =>
+      validateBaseChildPhaseEvidence({
+        phase: 'base_deposit',
+        state: 'confirmed',
+        evidence: confirmed,
+      })
+    ).toThrow(/hash/i)
+    expect(() =>
+      validateBaseChildPhaseEvidence({
+        phase: 'base_deposit',
+        state: 'submitted',
+        evidence: {
+          chainId: '84532',
+          yieldRouterAddress: '0x00000000000000000000000000000000000000f1',
+          caller: '0x00000000000000000000000000000000000000aa',
+          poolAddress: '0x00000000000000000000000000000000000000b2',
+          assets: '1000000',
+          minShares: '900000',
+          userOpHash: null,
+        },
+      })
+    ).toThrow(/hash/i)
+  })
+
   it('accepts definitive burn revert and mandate-inactive Kernel-custody evidence', () => {
     expect(
       validateBaseChildPhaseEvidence({

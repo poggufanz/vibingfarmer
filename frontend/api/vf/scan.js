@@ -13,6 +13,7 @@ import {
   testnetPoolVerdict,
   TESTNET_POOL_PROTOCOL,
 } from '../../src/strategy/testnetPoolGate.js'
+import { runtimeValue } from '../_guard.js'
 import { storeFrom } from './_db.js'
 import { requireVfKey } from './_vfauth.js'
 
@@ -28,7 +29,8 @@ export default async function handler(req, res, deps = {}) {
     : StrKey.isValidContract(target)
       ? 'contract'
       : 'invalid'
-  const isKnownVault = kind === 'contract' && target === (process.env.SOROBAN_VAULT_ADDRESS || '')
+  const isKnownVault =
+    kind === 'contract' && target === runtimeValue(req, 'SOROBAN_VAULT_ADDRESS', '')
   const out = { kind, isKnownVault }
   if (isKnownVault) {
     const network = deps.network ?? STELLAR_NETWORK
@@ -58,8 +60,8 @@ export default async function handler(req, res, deps = {}) {
       out.eligibility = testnetPoolVerdict(evaluateTestnetPool(readResult), protocol)
     } else {
       try {
-        const { facts } = resolveVaultFacts(protocol)
-        out.eligibility = evaluate({ vault: target, amount: 10000000n, facts }, nowMs)
+        const resolved = resolveVaultFacts(protocol)
+        out.eligibility = evaluate({ ...resolved, vault: target, amount: 10000000n }, nowMs)
       } catch (err) {
         out.eligibility = {
           protocol,

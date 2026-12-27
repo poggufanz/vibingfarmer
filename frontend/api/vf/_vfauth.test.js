@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { memoryStore, d1Store } from './_db.js'
 import { issueKey } from './_keystore.js'
 import { signJwt } from './_jwt.js'
-import { requireVfKey, requireJwt } from './_vfauth.js'
+import { requireVfKey, requireJwt, parseFiniteSafeInt } from './_vfauth.js'
 
 function mockRes() {
   return {
@@ -34,6 +34,18 @@ beforeEach(async () => {
     env: 'test',
     expiresAt: null,
   }))
+})
+
+describe('parseFiniteSafeInt', () => {
+  it('rejects non-numeric, non-finite, and unsafe env values with the default', () => {
+    for (const raw of ['5,000', '5000x', 'Infinity', '-1', '1.5', '1e3', '', null, NaN, Infinity]) {
+      expect(parseFiniteSafeInt(raw, 5000), String(raw)).toBe(5000)
+    }
+    expect(parseFiniteSafeInt('250', 5000)).toBe(250)
+    expect(parseFiniteSafeInt(0, 5000)).toBe(0)
+    expect(parseFiniteSafeInt('0', 5000)).toBe(0)
+    expect(parseFiniteSafeInt('9007199254740992', 5000)).toBe(5000)
+  })
 })
 
 describe('requireVfKey', () => {
@@ -82,6 +94,36 @@ describe('requireVfKey', () => {
     expect(res.statusCode).toBe(429)
     expect(Number(res.headers['Retry-After'])).toBeGreaterThan(0)
   })
+  it('still enforces the default owner cap when VF_OWNER_DAILY_CAP is non-numeric', async () => {
+    process.env.VF_OWNER_DAILY_CAP = '5,000'
+    try {
+      const k = (
+        await issueKey(store, {
+          owner: 'GBADCAP',
+          scopes: ['market'],
+          rateLimit: 2000,
+          env: 'test',
+          expiresAt: null,
+        })
+      ).key
+      for (let i = 0; i < 1000; i += 1) {
+        expect(
+          await requireVfKey(reqWith(`Bearer ${k}`), mockRes(), store, {
+            scope: 'market',
+            nowMs: now,
+          })
+        ).not.toBeNull()
+      }
+      const res = mockRes()
+      expect(
+        await requireVfKey(reqWith(`Bearer ${k}`), res, store, { scope: 'market', nowMs: now })
+      ).toBeNull()
+      expect(res.statusCode).toBe(503)
+    } finally {
+      process.env.VF_OWNER_DAILY_CAP = '1000'
+    }
+  })
+
   it('503 when the global daily budget for the scope is spent', async () => {
     process.env.VF_GLOBAL_DAILY_CAP = '2'
     const k2 = (

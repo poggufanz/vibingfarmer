@@ -250,6 +250,7 @@ describe('WorkerAgent (Stellar)', () => {
     })
     const res = await w.execute()
     expect(res.reason).toBe('Too many deposit attempts. Try again in one minute.')
+    expect(res.error).toBe(res.reason)
     expect(events.find((e) => e.name === 'failed').data.error).toBe(res.reason)
     expect(runAgentDeposit).not.toHaveBeenCalled()
   })

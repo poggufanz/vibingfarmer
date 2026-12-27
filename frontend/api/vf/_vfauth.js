@@ -1,6 +1,7 @@
 // Gateway auth. The Bearer vf_ key IS the authentication — no Origin requirement
 // (third-party servers send no Origin). CORS allow-all on vf endpoints is set by
 // the router; abuse is bounded per-key + per-scope-global + per-owner-fairness here.
+import { runtimeValue } from '../_guard.js'
 import { verifyKey } from './_keystore.js'
 import { verifyJwt } from './_jwt.js'
 
@@ -27,6 +28,15 @@ const gateEvent = (kind, detail) => {
   try {
     console.warn('[vf-gateway] ' + kind + ' ' + detail)
   } catch {}
+}
+
+/** Parse a finite safe-integer env setting, falling back to the conservative default. */
+export function parseFiniteSafeInt(value, fallback, { min = 0 } = {}) {
+  let parsed
+  if (typeof value === 'number') parsed = value
+  else if (typeof value === 'string' && /^\d+$/.test(value.trim())) parsed = Number(value.trim())
+  else return fallback
+  return Number.isSafeInteger(parsed) && parsed >= min ? parsed : fallback
 }
 
 // Seconds until the next UTC midnight - the Retry-After for daily-budget 503s.
@@ -76,7 +86,7 @@ export async function requireVfKey(
   // shared with all other owners. Owner here is the portal identity (public
   // Stellar address) - not a secret. Default 1000 reqs/owner/scope/day via
   // VF_OWNER_DAILY_CAP.
-  const ownerCap = Number(process.env.VF_OWNER_DAILY_CAP || 1000)
+  const ownerCap = parseFiniteSafeInt(runtimeValue(req, 'VF_OWNER_DAILY_CAP', 1000), 1000)
   if (ownerCount === undefined) ownerCount = await store.counters.bump(ownerKey, dayStart)
   if (ownerCount > ownerCap) {
     gateEvent('503', 'owner-budget scope=' + scope + ' owner=' + v.owner)
@@ -89,7 +99,7 @@ export async function requireVfKey(
   }
 
   // Tradeoff: once the global cap below is exhausted, requests still consume owner budget first — harmless since both counters reset at the same dayStart.
-  const cap = Number(process.env.VF_GLOBAL_DAILY_CAP || 5000)
+  const cap = parseFiniteSafeInt(runtimeValue(req, 'VF_GLOBAL_DAILY_CAP', 5000), 5000)
   const globalCount = await store.counters.bump(`__global:${scope}`, dayStart)
   if (globalCount > cap) {
     gateEvent('503', 'daily-budget scope=' + scope)
@@ -157,7 +167,7 @@ export async function requireJwt(
   res,
   { max, windowMs = JWT_WINDOW_MS, bucket = 'vf-jwt' } = {}
 ) {
-  const secret = process.env.VF_JWT_SECRET
+  const secret = runtimeValue(req, 'VF_JWT_SECRET')
   if (!secret) return send(res, 503, { configured: false, error: 'Portal auth not configured' })
   const payload = await verifyJwt(bearer(req), secret)
   if (!payload?.sub) return send(res, 401, { error: 'Invalid session' })

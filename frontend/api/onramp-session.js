@@ -9,12 +9,8 @@
 //   { provider: 'coinbase-base', address, amount? }          → 501 (documented fallback,
 //     deliberately not wired yet — see the branch below for why)
 
-import { applyCors, rateLimit } from './_guard.js'
-
-const API_KEY = () => process.env.TRANSAK_API_KEY || ''
-const ACCESS_TOKEN = () => process.env.TRANSAK_ACCESS_TOKEN || ''
-const ENVIRONMENT = () => process.env.TRANSAK_ENVIRONMENT || 'STAGING'
-const REFERRER_DOMAIN = () => process.env.TRANSAK_REFERRER_DOMAIN || 'localhost'
+import { StrKey } from '@stellar/stellar-sdk'
+import { applyCors, rateLimit, runtimeEnv } from './_guard.js'
 
 // VERIFY: confirm these are still the current Session API hosts for both STAGING and
 // PRODUCTION before go-live — https://docs.transak.com/api/public/end-points
@@ -24,7 +20,7 @@ const SESSION_API_URL = {
 }
 
 function isStellarAddress(addr) {
-  return typeof addr === 'string' && /^G[A-Z2-7]{55}$/.test(addr)
+  return typeof addr === 'string' && StrKey.isValidEd25519PublicKey(addr)
 }
 
 function bad(res, msg) {
@@ -43,10 +39,10 @@ function bad(res, msg) {
  * @param {{ address: string, amount?: number }} p
  * @returns {object}
  */
-export function buildWidgetParams({ address, amount }) {
+export function buildWidgetParams({ address, amount }, env = process.env) {
   const params = {
-    apiKey: API_KEY(),
-    referrerDomain: REFERRER_DOMAIN(),
+    apiKey: env.TRANSAK_API_KEY || '',
+    referrerDomain: env.TRANSAK_REFERRER_DOMAIN || 'localhost',
     productsAvailed: 'BUY',
     network: 'stellar',
     cryptoCurrencyCode: 'USDC',
@@ -77,8 +73,10 @@ export default async function handler(req, res) {
   if (!rateLimit(req, res, { max: 10, windowMs: 60_000, bucket: 'onramp-session' })) return
   res.setHeader('Content-Type', 'application/json')
 
-  const apiKey = API_KEY()
-  const accessToken = ACCESS_TOKEN()
+  const env = runtimeEnv(req)
+  const apiKey = env.TRANSAK_API_KEY || ''
+  const accessToken = env.TRANSAK_ACCESS_TOKEN || ''
+  const environment = env.TRANSAK_ENVIRONMENT || 'STAGING'
   if (!apiKey || !accessToken) {
     res.statusCode = 503
     return res.end(JSON.stringify({ error: 'On-ramp not configured', configured: false }))
@@ -108,8 +106,8 @@ export default async function handler(req, res) {
       return bad(res, 'Invalid amount')
     }
 
-    const widgetParams = buildWidgetParams({ address: body.address, amount: body.amount })
-    const sessionUrl = SESSION_API_URL[ENVIRONMENT()] || SESSION_API_URL.STAGING
+    const widgetParams = buildWidgetParams({ address: body.address, amount: body.amount }, env)
+    const sessionUrl = SESSION_API_URL[environment] || SESSION_API_URL.STAGING
 
     const upstream = await fetch(sessionUrl, {
       method: 'POST',

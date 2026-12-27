@@ -16,11 +16,11 @@ function hasPagesEnv(req) {
   return req?.env !== undefined && req?.env !== null && typeof req.env === 'object'
 }
 
-function runtimeEnv(req) {
+export function runtimeEnv(req) {
   return hasPagesEnv(req) ? req.env : process.env
 }
 
-function runtimeValue(req, key, fallback = '') {
+export function runtimeValue(req, key, fallback = '') {
   const env = runtimeEnv(req)
   if (Object.prototype.hasOwnProperty.call(env, key)) return env[key]
   return fallback
@@ -91,6 +91,12 @@ export function clientIp(req) {
   return typeof socket === 'string' && socket.trim() ? socket.trim() : 'unknown'
 }
 
+function isValidIpv4(value) {
+  if (typeof value !== 'string') return false
+  const parts = value.split('.')
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+}
+
 function isValidIp(value) {
   const ip = String(value || '').trim()
   const hasUnsafeCharacter = [...ip].some((char) => {
@@ -98,27 +104,32 @@ function isValidIp(value) {
     return /\s/.test(char) || code <= 31 || code === 127 || char === ','
   })
   if (!ip || ip !== value || hasUnsafeCharacter) return false
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
-    return ip.split('.').every((part) => Number(part) <= 255)
-  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return isValidIpv4(ip)
   if (!ip.includes(':')) return false
-  const compression = ip.indexOf('::')
-  if (compression !== -1 && compression !== ip.lastIndexOf('::')) return false
-  const groups = ip.split(':')
-  if (compression !== -1) {
-    // A compressed address must omit at least one 16-bit group. IPv4-mapped forms are accepted
-    // after validating their dotted tail as four bytes.
-    const nonEmpty = groups.filter(Boolean)
-    if (nonEmpty.length > 7) return false
-    return nonEmpty.every((group, index) => {
-      if (group.includes('.')) {
-        return index === nonEmpty.length - 1 && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(group)
-      }
-      return /^[0-9a-f]{1,4}$/i.test(group)
-    })
+  const halves = ip.split('::')
+  if (halves.length > 2) return false
+  const compressed = halves.length === 2
+  const rawGroups = []
+  for (const half of halves) {
+    if (half === '') continue
+    const groups = half.split(':')
+    if (groups.some((group) => group === '')) return false
+    rawGroups.push(...groups)
   }
-  if (groups.length !== 8) return false
-  return groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))
+  let groupCount = 0
+  for (let index = 0; index < rawGroups.length; index += 1) {
+    const group = rawGroups[index]
+    if (group.includes('.')) {
+      // A dotted IPv4 tail is only valid as the final group and occupies two 16-bit groups.
+      if (index !== rawGroups.length - 1 || !isValidIpv4(group)) return false
+      groupCount += 2
+    } else {
+      if (!/^[0-9a-f]{1,4}$/i.test(group)) return false
+      groupCount += 1
+    }
+  }
+  if (compressed) return groupCount <= 7
+  return groupCount === 8
 }
 
 /**
@@ -151,9 +162,25 @@ export function applyCors(req, res) {
   return true
 }
 
+let nextPruneAt = 0
+
 function prune(now) {
   for (const [key, value] of _buckets) {
     if (now >= value.resetAt) _buckets.delete(key)
+  }
+}
+
+function makeRoomForNewBucket(now, windowMs) {
+  if (_buckets.size < MAX_BUCKETS) return
+  // Bound cleanup work: sweep expired buckets at most once per window.
+  if (now >= nextPruneAt) {
+    nextPruneAt = now + windowMs
+    prune(now)
+  }
+  while (_buckets.size >= MAX_BUCKETS) {
+    const oldest = _buckets.keys().next().value
+    if (oldest === undefined) break
+    _buckets.delete(oldest)
   }
 }
 
@@ -169,10 +196,10 @@ export function rateLimit(req, res, { max = 30, windowMs = 60_000, bucket = 'def
     return false
   }
   const now = Date.now()
-  if (_buckets.size > MAX_BUCKETS) prune(now)
   const key = `${bucket}:${ip}`
   const entry = _buckets.get(key)
   if (!entry || now >= entry.resetAt) {
+    if (!entry) makeRoomForNewBucket(now, windowMs)
     _buckets.set(key, { count: 1, resetAt: now + windowMs })
     return true
   }
@@ -188,4 +215,15 @@ export function rateLimit(req, res, { max = 30, windowMs = 60_000, bucket = 'def
   return true
 }
 
-export const _test = { hasPagesEnv, runtimeEnv, runtimeValue, isValidIp }
+export const _test = {
+  hasPagesEnv,
+  runtimeEnv,
+  runtimeValue,
+  isValidIp,
+  buckets: _buckets,
+  MAX_BUCKETS,
+  resetBuckets() {
+    _buckets.clear()
+    nextPruneAt = 0
+  },
+}

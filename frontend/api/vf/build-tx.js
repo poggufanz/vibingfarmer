@@ -1,4 +1,5 @@
 // Builds an UNSIGNED Soroban vault deposit tx. Non-custodial: signing happens on-device.
+import { runtimeValue } from '../_guard.js'
 import { storeFrom } from './_db.js'
 import { requireVfKey } from './_vfauth.js'
 
@@ -27,7 +28,7 @@ export default async function handler(req, res) {
   const ctx = await requireVfKey(req, res, storeFrom(req), { scope: 'tx' })
   if (!ctx) return
   const { kind, from, amount } = req.body ?? {}
-  const vault = process.env.SOROBAN_VAULT_ADDRESS || ''
+  const vault = runtimeValue(req, 'SOROBAN_VAULT_ADDRESS', '')
   if (!vault) return json(res, 503, { configured: false, error: 'Vault not configured' })
   const { StrKey } = await import('@stellar/stellar-sdk')
   let amt
@@ -42,13 +43,17 @@ export default async function handler(req, res) {
   try {
     const { rpc } = await import('@stellar/stellar-sdk')
     const rpcServer = new rpc.Server(
-      process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org'
+      runtimeValue(req, 'SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org')
     )
     const out = await buildDepositCore({
       from,
       amount: amt,
       vault,
-      passphrase: process.env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
+      passphrase: runtimeValue(
+        req,
+        'STELLAR_NETWORK_PASSPHRASE',
+        'Test SDF Network ; September 2015'
+      ),
       rpcServer,
     })
     json(res, 200, out)

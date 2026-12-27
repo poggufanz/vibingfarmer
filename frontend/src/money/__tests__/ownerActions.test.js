@@ -551,6 +551,20 @@ describe('reconcileOwnerAction', () => {
     expect(out.revision).toBe(3) // unchanged — nothing was re-read
   })
 
+  test('preserves an already-normalized not-submitted outcome so status check can allow retry', async () => {
+    const readOwnerMoney = vi.fn()
+    const out = await reconcileOwnerAction({
+      action: { kind: 'full-exit', targets: [{ address: 'CA1' }] },
+      result: [{ agentAddress: 'CA1', outcome: 'not-submitted', message: 'refused' }],
+      readOwnerMoney,
+      beforeRevision: 3,
+    })
+    expect(out.status).toBe('not-submitted')
+    expect(out.retryAllowed).toBe(true)
+    expect(out.outcomes[0]).toMatchObject({ outcome: 'not-submitted', message: 'refused' })
+    expect(readOwnerMoney).not.toHaveBeenCalled()
+  })
+
   test('an unknown submission renders "Checking status" and forbids automatic retry', async () => {
     const err = new OwnerActionSubmissionError('lost contact', 'VF_SUBMISSION_UNKNOWN', 'unknown')
     const readOwnerMoney = vi.fn(async () => ({ checkedAt: 1, agents: [] }))
@@ -867,5 +881,33 @@ describe('friendlyOwnerActionError', () => {
   test('no usable message at all -> the generic fallback, never undefined/empty', () => {
     expect(friendlyOwnerActionError({})).toBe('Withdraw failed. Please try again.')
     expect(friendlyOwnerActionError(undefined)).toBe('Withdraw failed. Please try again.')
+  })
+  test.each(['full-exit', 'partial-exit'])(
+    'unknown submission during %s states the result is uncertain without retry copy',
+    (actionKind) => {
+      const err = Object.assign(new Error('response lost'), {
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+      })
+      const message = friendlyOwnerActionError(err, actionKind)
+      expect(message).toMatch(/uncertain/i)
+      expect(message).toMatch(/balance is being checked/i)
+      expect(message).not.toMatch(/try again|retry/i)
+    }
+  )
+  test('unknown submission during revoke states the result is uncertain without withdrawal/retry copy', () => {
+    const err = Object.assign(new Error('response lost'), {
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+    })
+    const message = friendlyOwnerActionError(err, 'revoke')
+    expect(message).toMatch(/uncertain/i)
+    expect(message).toMatch(/access is being checked/i)
+    expect(message).not.toMatch(/try again|retry|withdraw/i)
+  })
+  test('ordinary revoke failure does not use the withdrawal default copy', () => {
+    expect(friendlyOwnerActionError(new Error('simulated chain failure'), 'revoke')).toBe(
+      'Revocation failed. Please try again.'
+    )
   })
 })

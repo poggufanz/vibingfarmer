@@ -96,6 +96,24 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('SettingsPage route tab handoff', () => {
+  it('exposes the partial emergency-withdraw choice as a real keyboard-selectable button', () => {
+    window.history.replaceState({}, '', '/settings?tab=agent')
+    const setAgentSettings = vi.fn()
+    renderSettings({
+      agentSettings: { emergencyFull: true, emergencyPct: 50 },
+      setAgentSettings,
+    })
+    const partial = screen.getByRole('button', { name: /partial/i })
+    expect(partial.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(partial)
+    expect(setAgentSettings).toHaveBeenCalled()
+    const updater = setAgentSettings.mock.calls.at(-1)[0]
+    expect(updater({ emergencyFull: true, emergencyPct: 50 })).toMatchObject({
+      emergencyFull: false,
+    })
+    expect(screen.getByRole('spinbutton', { name: /partial/i })).toBeTruthy()
+  })
+
   it('shows the canonical Stellar testnet badge in the real Wallet & Network section', () => {
     window.history.replaceState({}, '', '/settings?tab=wallet#base-mandate')
 
@@ -400,6 +418,37 @@ describe('SettingsPage route tab handoff', () => {
     expect(onResetAgentSettings).toHaveBeenCalledOnce()
     expect(localStorage.getItem('yv_agent_settings')).toBeNull()
     expect(screen.queryByRole('dialog', { name: 'Clear all data?' })).toBeNull()
+  })
+
+  it('clears sessionStorage API secrets and resets custom skill and connection test state', async () => {
+    window.history.replaceState({}, '', '/settings?tab=strategy')
+    sessionStorage.setItem('yv_venice_api_key', 'secret-venice')
+    sessionStorage.setItem('yv_deepseek_api_key', 'secret-deepseek')
+    localStorage.setItem('yv_user_skill', 'custom')
+    const onResetSkill = vi.fn()
+    const onResetAgentSettings = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    )
+    try {
+      renderSettings({ onResetSkill, onResetAgentSettings, skillSource: 'user-local' })
+      fireEvent.click(screen.getAllByRole('button', { name: 'Test connection' })[0])
+      await waitFor(() => expect(screen.getByText('Connected')).toBeTruthy())
+      fireEvent.click(screen.getAllByRole('tab', { name: /Data & Privacy/i })[0])
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all data' }))
+      const dialog = screen.getByRole('dialog', { name: 'Clear all data?' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Yes, clear all' }))
+      expect(sessionStorage.getItem('yv_venice_api_key')).toBeNull()
+      expect(sessionStorage.getItem('yv_deepseek_api_key')).toBeNull()
+      expect(localStorage.getItem('yv_user_skill')).toBeNull()
+      expect(onResetSkill).toHaveBeenCalledOnce()
+      expect(onResetAgentSettings).toHaveBeenCalledOnce()
+      fireEvent.click(screen.getAllByRole('tab', { name: /Strategy/i })[0])
+      expect(screen.queryByText('Connected')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('closes the clear-all confirmation through the declared backdrop and keeps the exact copy', () => {

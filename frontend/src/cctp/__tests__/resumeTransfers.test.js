@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest'
 import { checkpointCctpTransfer, createCctpTransfer, readCctpTransfer } from '../transferJournal.js'
 import { resumePendingCctpTransfers } from '../resumeTransfers.js'
-import { postFarm } from '../../base/relayerClient.js'
+import { postFarm, postFarmPersistedIntent } from '../../base/relayerClient.js'
 
 const OWNER = 'GDVEU3DD4KOFECV66VIHWEZOYX4ZKR3WV27L464SIIPOU2IUI3JCZA57'
 const REQUEST_ID = '11'.repeat(16)
@@ -215,7 +215,7 @@ describe('CCTP reload resume', () => {
     expect(trap).not.toHaveBeenCalled()
   })
 
-  test('replays a persisted canonical wire allocation through the production postFarm contract without legacy allocation conversion', async () => {
+  test('gate rejects a persisted canonical wire allocation through postFarm while Base deployment facts are unavailable', async () => {
     const local = storage()
     writeForward(local, 'intent_creating')
     const fetchImpl = vi.fn(async () => ({
@@ -225,14 +225,34 @@ describe('CCTP reload resume', () => {
     }))
     const postFarmIntent = (body) => postFarm({ ...body, deps: { fetchImpl } })
 
-    await resumePendingCctpTransfers(OWNER, { storage: local, postFarmIntent })
+    const result = await resumePendingCctpTransfers(OWNER, { storage: local, postFarmIntent })
 
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
-    const wire = JSON.parse(fetchImpl.mock.calls[0][1].body)
-    expect(wire.allocations).toEqual(forward().transfer.allocations)
+    expect(result.held).toEqual([REQUEST_ID])
+    expect(result.resumed).toEqual([])
+    expect(fetchImpl).not.toHaveBeenCalled()
     expect(
-      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
-    ).toMatchObject({ state: 'intent_acked', transfer: { jobId: JOB_ID } })
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
+    ).toBe('intent_creating')
+  })
+
+  test('gate rejects a persisted intent through postFarmPersistedIntent while Base deployment facts are unavailable', async () => {
+    const local = storage()
+    writeForward(local, 'intent_creating')
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      json: async () => ({ acknowledged: true, schemaVersion: 1, jobId: JOB_ID }),
+    }))
+    const postFarmIntent = (body) => postFarmPersistedIntent(body, { deps: { fetchImpl } })
+
+    const result = await resumePendingCctpTransfers(OWNER, { storage: local, postFarmIntent })
+
+    expect(result.held).toEqual([REQUEST_ID])
+    expect(result.resumed).toEqual([])
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
+    ).toBe('intent_creating')
   })
 
   test('keeps intent_creating retryable after a lost response and repeats the exact durable request on the next resume', async () => {
@@ -303,7 +323,7 @@ describe('CCTP reload resume', () => {
           readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
         ).toBe('attach_pending')
         expect(body).toEqual({ mandateId: MANDATE_ID, jobId: JOB_ID, burnTxHash: BURN_TX_HASH })
-        return { jobId: JOB_ID }
+        return { jobId: JOB_ID, attached: true, status: 'relay_pending' }
       })
       await resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach, ...unsafe })
       expect(
@@ -320,7 +340,7 @@ describe('CCTP reload resume', () => {
     const postFarmAttach = vi.fn(async (body) => {
       calls.push(body)
       if (calls.length === 1) throw new Error('attach response lost')
-      return { jobId: JOB_ID, burnTxHash: BURN_TX_HASH }
+      return { jobId: JOB_ID, attached: true, status: 'relay_pending' }
     })
 
     await resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach })
@@ -352,6 +372,19 @@ describe('CCTP reload resume', () => {
       expect(trap).not.toHaveBeenCalled()
     }
   )
+
+  test('holds attach_pending when the attach response does not verify attached/status', async () => {
+    const local = storage()
+    writeForward(local, 'attach_pending')
+    const result = await resumePendingCctpTransfers(OWNER, {
+      storage: local,
+      postFarmAttach: async () => ({ jobId: JOB_ID }),
+    })
+    expect(result.held).toEqual([REQUEST_ID])
+    expect(
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
+    ).toBe('attach_pending')
+  })
 
   test('keeps forward settling retryable after a transport error and repeats only the same authenticated status read', async () => {
     const local = storage()
@@ -732,7 +765,7 @@ describe('CCTP reload resume', () => {
     })
     const postFarmAttach = vi.fn(async () => {
       await gate
-      return { jobId: JOB_ID }
+      return { jobId: JOB_ID, attached: true, status: 'relay_pending' }
     })
     const first = resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach })
     const second = resumePendingCctpTransfers(OWNER, { storage: local, postFarmAttach })
@@ -775,6 +808,29 @@ describe('CCTP reload resume', () => {
       await pending
     }
   })
+
+  test.each([
+    ['burn_confirmed checkpoint', 'burn_confirmed'],
+    ['terminal checkpoint', 'burn_submitting'],
+  ])(
+    'surfaces a journal write failure during %s instead of silently dropping the requestId',
+    async (_label, state) => {
+      const base = storage()
+      writeForward(base, state)
+      const local = {
+        ...base,
+        setItem() {
+          throw new Error('quota')
+        },
+      }
+      await expect(resumePendingCctpTransfers(OWNER, { storage: local })).rejects.toMatchObject({
+        code: 'journal_unavailable',
+      })
+      expect(
+        readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: base })?.state
+      ).toBe(state)
+    }
+  )
 
   test('aborting before a later record stops new work and leaves it nonterminal', async () => {
     const local = storage()

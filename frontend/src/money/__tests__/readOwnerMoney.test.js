@@ -437,6 +437,63 @@ describe('readOwnerMoney', () => {
     expect(a.amount).toEqual({ token: 'USDC', units: '4000000', decimals: 7 })
   })
 
+  it.each([
+    ['non-numeric units', { token: 'USDC', units: 'not-a-number', decimals: 6 }],
+    ['missing decimals', { token: 'USDC', units: '400000' }],
+    ['non-integer decimals', { token: 'USDC', units: '400000', decimals: 6.5 }],
+    ['negative decimals', { token: 'USDC', units: '400000', decimals: -1 }],
+    ['negative units', { token: 'USDC', units: '-400000', decimals: 6 }],
+  ])(
+    'rejects a relayer-attested Base amount with %s without rejecting the whole owner read',
+    async (_label, amount) => {
+      const rows = [
+        agentRow({
+          address: 'CBADAMOUNT',
+          association: 'known',
+          baseChildren: [
+            baseChild({
+              executionStatus: 'burn-confirmed',
+              amount,
+            }),
+          ],
+        }),
+      ]
+      const result = await readOwnerMoney({
+        owner: OWNER,
+        discovery: discoveryOf(rows),
+        stellar: stellarDeps(),
+        base: baseDeps(),
+        now: NOW,
+      })
+      const a = result.agents[0]
+      expect(a.amount).toBeNull()
+      expect(a.problems).toContain('base-reported-amount-rejected')
+      expect(result.baseSubtotalUnits).toBe(0n)
+      expect(result.baseGroups[0].amount).toBeNull()
+    }
+  )
+
+  it('guards non-array baseChildren and null entries without rejecting the whole owner read', async () => {
+    const rows = [
+      agentRow({ address: 'COBJECT', baseChildren: { not: 'an array' } }),
+      agentRow({
+        address: 'CNULLENTRY',
+        association: 'known',
+        baseChildren: [null, baseChild({ executionStatus: 'burn-confirmed' })],
+      }),
+    ]
+    const result = await readOwnerMoney({
+      owner: OWNER,
+      discovery: discoveryOf(rows),
+      stellar: stellarDeps(),
+      base: baseDeps(),
+      now: NOW,
+    })
+    expect(result.agents).toHaveLength(2)
+    const withChild = result.agents.find((a) => a.address === 'CNULLENTRY')
+    expect(withChild.amount).toEqual({ token: 'USDC', units: '4000000', decimals: 7 })
+  })
+
   // Fix loop 1, Fix 8 (bullet 1): a reported amount at finer precision than the canonical scale
   // used to be silently truncated via integer BigInt division — decided: reject (unavailable),
   // never truncate, since truncation is silent money loss with no signal to the caller.

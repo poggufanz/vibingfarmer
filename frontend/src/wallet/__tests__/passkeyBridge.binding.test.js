@@ -80,6 +80,37 @@ describe('ensureBaseOwner — owner-scoped v2 dual-write (VF Wallet Task 6)', ()
     expect(readBaseOwner('GOWNERB').kernelAddress).toBe('0xBBB')
   })
 
+  it('owner B does not inherit owner A passkey hint or login mode', async () => {
+    const createA = vi.fn().mockResolvedValue({ ...fakeAccount, address: '0xAAA' })
+    const createB = vi.fn().mockResolvedValue({ ...fakeAccount, address: '0xBBB' })
+    await ensureBaseOwner({
+      connectedAddress: 'GOWNERA',
+      deps: { createBaseSmartAccount: createA },
+    })
+    await ensureBaseOwner({
+      connectedAddress: 'GOWNERB',
+      deps: { createBaseSmartAccount: createB },
+    })
+    expect(createA).toHaveBeenCalledWith(expect.objectContaining({ mode: 'register' }))
+    expect(createB).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'register',
+        passkeyName: 'vibing-farmer-base-GOWNERB',
+      })
+    )
+
+    await ensureBaseOwner({
+      connectedAddress: 'GOWNERA',
+      deps: { createBaseSmartAccount: createA },
+    })
+    expect(createA).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mode: 'login',
+        passkeyName: 'vibing-farmer-base-GOWNERA',
+      })
+    )
+  })
+
   it('a corrupt existing v2 record does not crash resolution — createdAt just defaults fresh', async () => {
     localStorage.setItem(baseOwnerStorageKey('GFREIGHTER'), '{not valid json')
     const createBase = vi.fn().mockResolvedValue(fakeAccount)
@@ -104,5 +135,53 @@ describe('ensureBaseOwner — owner-scoped v2 dual-write (VF Wallet Task 6)', ()
     ).rejects.toThrow('original register failure')
     expect(localStorage.getItem('vf_base_owner_address')).toBeNull()
     expect(readBaseOwner('GFREIGHTER')).toBeNull()
+  })
+})
+
+describe('ensureBaseOwner — legacy vf_base_owner ownership handling (A21-B11 revision)', () => {
+  it('starts login for an ownerless legacy record but uses the default owner-scoped passkeyName', async () => {
+    const owner = 'GOWNERLEGACY'
+    const createBase = vi.fn().mockResolvedValue(fakeAccount)
+    localStorage.setItem(
+      'vf_base_owner',
+      JSON.stringify({ mode: 'ceremony', passkeyName: 'old-unproven-name' })
+    )
+    await ensureBaseOwner({ connectedAddress: owner, deps: { createBaseSmartAccount: createBase } })
+    expect(createBase).toHaveBeenCalledWith({
+      mode: 'login',
+      passkeyName: `vibing-farmer-base-${owner.slice(0, 8)}`,
+    })
+  })
+
+  it('starts register for a legacy record clearly owned by another Stellar owner', async () => {
+    const owner = 'GOWNERME'
+    const createBase = vi.fn().mockResolvedValue(fakeAccount)
+    localStorage.setItem(
+      'vf_base_owner',
+      JSON.stringify({ mode: 'ceremony', passkeyName: 'other-owner-name', stellarOwner: 'GOTHER' })
+    )
+    await ensureBaseOwner({ connectedAddress: owner, deps: { createBaseSmartAccount: createBase } })
+    expect(createBase).toHaveBeenCalledWith({
+      mode: 'register',
+      passkeyName: `vibing-farmer-base-${owner.slice(0, 8)}`,
+    })
+  })
+
+  it('keeps login and the recorded name when the legacy record proves the same owner', async () => {
+    const owner = 'GOWNERMATCH'
+    const createBase = vi.fn().mockResolvedValue(fakeAccount)
+    localStorage.setItem(
+      'vf_base_owner',
+      JSON.stringify({
+        mode: 'ceremony',
+        passkeyName: 'proven-owner-name',
+        stellarOwner: owner,
+      })
+    )
+    await ensureBaseOwner({ connectedAddress: owner, deps: { createBaseSmartAccount: createBase } })
+    expect(createBase).toHaveBeenCalledWith({
+      mode: 'login',
+      passkeyName: 'proven-owner-name',
+    })
   })
 })

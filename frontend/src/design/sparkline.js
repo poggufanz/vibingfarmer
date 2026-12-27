@@ -21,25 +21,31 @@ const TREND_EPS = 0.1 // pp threshold for up/down vs flat
  * @param {number} [opts.strokeWidth=1.5]
  * @returns {string} SVG markup
  */
+function finiteValues(values) {
+  if (!Array.isArray(values)) return []
+  return values.filter((value) => typeof value === 'number' && Number.isFinite(value))
+}
+
 export function generateSparkline(values, opts = {}) {
   const { width = 80, height = 28, color, strokeWidth = 1.5 } = opts
+  const pointsData = finiteValues(values)
 
-  if (!values || values.length < 2) {
+  if (pointsData.length < 2) {
     return `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"></svg>`
   }
 
-  const min = Math.min(...values)
-  const max = Math.max(...values)
+  const min = Math.min(...pointsData)
+  const max = Math.max(...pointsData)
   const range = max - min || 1
 
-  const points = values.map((v, i) => {
-    const x = (i / (values.length - 1)) * width
+  const points = pointsData.map((v, i) => {
+    const x = (i / (pointsData.length - 1)) * width
     const y = height - ((v - min) / range) * (height - 4) - 2
     return `${x.toFixed(1)},${y.toFixed(1)}`
   })
 
   // Trend-based color unless explicitly overridden
-  const trend = values[values.length - 1] - values[0]
+  const trend = pointsData[pointsData.length - 1] - pointsData[0]
   const lineColor =
     color || (trend > TREND_EPS ? ACCENT_UP : trend < -TREND_EPS ? ACCENT_DOWN : ACCENT_FLAT)
 
@@ -71,11 +77,13 @@ export function generateSparkline(values, opts = {}) {
  * @returns {{ current: string|null, change1d: string|null, change7d: string|null, avg7d: string|null, values?: number[] }}
  */
 export function calcApyStats(apyHistory) {
-  if (!apyHistory || apyHistory.length < 2) {
+  const values = finiteValues(
+    Array.isArray(apyHistory) ? apyHistory.map((d) => d?.apy) : apyHistory
+  )
+  if (values.length < 2) {
     return { current: null, change1d: null, change7d: null, avg7d: null }
   }
 
-  const values = apyHistory.map((d) => d.apy)
   const current = values[values.length - 1]
   const yesterday = values[values.length - 2] ?? current
   const weekAgo = values[0]

@@ -57,9 +57,9 @@ export default function SettingsScreen({ onLock, onExport, onReset, autoLockMin,
           type="button"
           className="pc-button pc-button--secondary"
           onClick={() => {
-            setVfApiKey(vfKey)
+            const saved = setVfApiKey(vfKey)
             setVfKeyInput(getVfApiKey())
-            setVfKeySaved(true)
+            setVfKeySaved(saved)
           }}
         >
           Save

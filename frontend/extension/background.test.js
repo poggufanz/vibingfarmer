@@ -846,3 +846,91 @@ describe('isInternalSender', () => {
     expect(isInternalSender({ url: `${base}popup.html` }, '')).toBe(false) // no base → fail closed
   })
 })
+
+describe('CEREMONY_RESULT dapp-path snapshot fail-closed guards', () => {
+  it('rejects ok:true when the stashed request snapshot is missing', async () => {
+    const { env, local, session } = fakeEnv({ address: 'CACCT' })
+    const reply = vi.fn()
+    await handleProviderMessage(
+      { type: 'PROVIDER_REQUEST', method: 'getAddress' },
+      SENDER,
+      env,
+      reply
+    )
+    await flush()
+    delete session['vf_req_rid-1']
+    await handleMessage(
+      { type: 'CEREMONY_RESULT', rid: 'rid-1', ok: true, address: 'CACCT' },
+      env,
+      vi.fn()
+    )
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: -3, error: expect.stringMatching(/request/i) })
+    )
+    expect(local[CONSENT_KEY]).toBeUndefined()
+    expect(env.dappPending.size).toBe(0)
+  })
+
+  it('rejects ok:true when local storage is unavailable to revalidate the snapshot', async () => {
+    const { env, local } = fakeEnv({ address: 'CACCT' })
+    const reply = vi.fn()
+    await handleProviderMessage(
+      { type: 'PROVIDER_REQUEST', method: 'getAddress' },
+      SENDER,
+      env,
+      reply
+    )
+    await flush()
+    env.storageLocal = null
+    await handleMessage(
+      { type: 'CEREMONY_RESULT', rid: 'rid-1', ok: true, address: 'CACCT' },
+      env,
+      vi.fn()
+    )
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: -3 })
+    )
+    expect(local[CONSENT_KEY]).toBeUndefined()
+    expect(env.dappPending.size).toBe(0)
+  })
+})
+
+describe('PROVIDER_REQUEST storage failure handling', () => {
+  it('replies with an error instead of rejecting when local storage read/migrate fails', async () => {
+    const { env } = fakeEnv({ address: 'CACCT' })
+    env.storageLocal.get = vi.fn(async () => {
+      throw new Error('storage down')
+    })
+    const reply = vi.fn()
+    await expect(
+      handleProviderMessage(
+        { type: 'PROVIDER_REQUEST', method: 'getAddress' },
+        SENDER,
+        env,
+        reply
+      )
+    ).resolves.toBeUndefined()
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: -1, error: expect.stringMatching(/storage down/i) })
+    )
+  })
+
+  it('replies with an error when session snapshot storage write fails', async () => {
+    const { env } = fakeEnv({ address: 'CACCT' })
+    env.storageSession.set = vi.fn(async () => {
+      throw new Error('session quota')
+    })
+    const reply = vi.fn()
+    await expect(
+      handleProviderMessage(
+        { type: 'PROVIDER_REQUEST', method: 'getAddress' },
+        SENDER,
+        env,
+        reply
+      )
+    ).resolves.toBeUndefined()
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: -1, error: expect.stringMatching(/session quota/i) })
+    )
+  })
+})

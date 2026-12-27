@@ -54,10 +54,32 @@ describe('memoryStore', () => {
 })
 
 describe('storeFrom', () => {
-  it('falls back to a shared memory store without VF_DB', () => {
-    const a = storeFrom({ env: {} })
+  it('falls back to a shared memory store only for legacy non-Pages dev requests', () => {
+    const a = storeFrom({})
     const b = storeFrom({})
     expect(a).toBe(b) // singleton so dev-issued keys survive across requests
+  })
+
+  it('fails closed when a Pages request env lacks VF_DB', () => {
+    expect(() => storeFrom({ env: {} })).toThrow(/store unavailable/i)
+    expect(() => storeFrom({ env: { VF_DB: null } })).toThrow(/store unavailable/i)
+  })
+
+  it('fails closed in production/staging runtime without VF_DB', () => {
+    const oldNodeEnv = process.env.NODE_ENV
+    const oldVercelEnv = process.env.VERCEL_ENV
+    try {
+      process.env.NODE_ENV = 'production'
+      expect(() => storeFrom({})).toThrow(/store unavailable/i)
+      process.env.NODE_ENV = 'test'
+      process.env.VERCEL_ENV = 'production'
+      expect(() => storeFrom({})).toThrow(/store unavailable/i)
+    } finally {
+      if (oldNodeEnv === undefined) delete process.env.NODE_ENV
+      else process.env.NODE_ENV = oldNodeEnv
+      if (oldVercelEnv === undefined) delete process.env.VERCEL_ENV
+      else process.env.VERCEL_ENV = oldVercelEnv
+    }
   })
 })
 

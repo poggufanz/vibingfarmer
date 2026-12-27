@@ -81,7 +81,7 @@ describe('event indexer', () => {
   it('decodes a vault_deposit record into a typed event', () => {
     const rec = fakeRecord({
       type: 'vault_deposit',
-      fields: { from: agent, amount: 100_0000000n, shares: 100_0000000n },
+      fields: { holder: agent, amount: 100_0000000n, shares: 100_0000000n },
       contractId: VAULT,
       pagingToken: '0001',
       ledger: 42,
@@ -98,7 +98,7 @@ describe('event indexer', () => {
     const e = decodeEvent(
       fakeRecord({
         type: 'vault_deposit',
-        fields: { from: agent, amount: 5n, shares: 5n },
+        fields: { holder: agent, amount: 5n, shares: 5n },
         contractId: VAULT,
         pagingToken: '0002',
         ledger: 43,
@@ -106,6 +106,20 @@ describe('event indexer', () => {
     )
     const delta = eventToGraphDelta(e)
     expect(delta.edge).toEqual({ source: agent, target: VAULT, kind: 'deposit' })
+  })
+
+  it('maps a vault_redeem to a graph delta edge vault→holder', () => {
+    const e = decodeEvent(
+      fakeRecord({
+        type: 'vault_redeem',
+        fields: { holder: agent, shares: 5n, assets: 7n },
+        contractId: VAULT,
+        pagingToken: '0002b',
+        ledger: 43,
+      })
+    )
+    const delta = eventToGraphDelta(e)
+    expect(delta.edge).toEqual({ source: VAULT, target: agent, kind: 'redeem' })
   })
 
   it('decodes a strategy_attested event', () => {

@@ -716,6 +716,46 @@ describe('StrategyReceipt -- optional attestation is separate and counts its own
     expect(screen.queryByText('Attestation')).toBeNull()
   })
 
+  it.each(['rejected', 'pending'])(
+    'renders the actual attestation status %s instead of claiming confirmation',
+    (status) => {
+      const allocations = [
+        receiptProvenAlloc({
+          allocationId: 'a',
+          executionStatus: 'failed',
+          evidence: { attestation: { status } },
+        }),
+      ]
+      render(
+        <StrategyReceipt
+          receipt={receipt(allocations)}
+          runId="run-1"
+          onViewMoney={() => {}}
+          onMakeAnotherDeposit={() => {}}
+        />
+      )
+      expect(screen.getByText('Attestation')).toBeTruthy()
+      expect(screen.queryByText(/Confirmed for allocation/)).toBeNull()
+      expect(screen.getByText(new RegExp(`${status}`, 'i'))).toBeTruthy()
+    }
+  )
+
+  it('does not claim attestation confirmation from a mismatched run receipt', () => {
+    const allocations = [
+      receiptProvenAlloc({ allocationId: 'a', evidence: { attestation: { status: 'complete' } } }),
+    ]
+    render(
+      <StrategyReceipt
+        receipt={receipt(allocations)}
+        runId="other-run"
+        onViewMoney={() => {}}
+        onMakeAnotherDeposit={() => {}}
+      />
+    )
+    expect(screen.queryByText('Attestation')).toBeNull()
+    expect(screen.queryByText(/Confirmed for allocation/)).toBeNull()
+  })
+
   it('shows its own distinct confirmation, never folded into the deposit summary, when attestation evidence exists', () => {
     const allocations = [
       receiptProvenAlloc({ allocationId: 'a', evidence: { attestation: { status: 'complete' } } }),

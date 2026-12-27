@@ -49,6 +49,12 @@ function capView(cap) {
   return { token: cap.token, units: String(cap.units), decimals: cap.decimals }
 }
 
+function parseUnits(value) {
+  if (typeof value === 'bigint') return value >= 0n ? value : null
+  if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value)) return null
+  return BigInt(value)
+}
+
 function hexToBytes(hex) {
   if (!hex) return null
   const bytes = new Uint8Array(hex.length / 2)
@@ -287,13 +293,17 @@ function signerMatches(entrySignerPub, onChainSigner) {
  * itself asserts before a deposit would succeed, plus the signer-possession check above. */
 function scopeStructurallyValid(row, agentInit, { owner, nowSec }) {
   const s = row.scope
+  const scopeCap = parseUnits(s.cap_per_period ?? 0)
+  const reviewedCap = parseUnits(agentInit?.cap?.units)
   return (
     String(s.owner) === String(owner) &&
     String(s.target ?? s.vault) === String(agentInit.target) &&
     String(s.token) === String(agentInit.token) &&
     Number(s.kind) === Number(agentInit.kind) &&
     Number(s.period_duration) === Number(agentInit.periodSeconds) &&
-    BigInt(s.cap_per_period ?? 0) >= BigInt(agentInit.cap.units) &&
+    scopeCap !== null &&
+    reviewedCap !== null &&
+    scopeCap >= reviewedCap &&
     !s.revoked &&
     Number(s.expiry ?? 0) > nowSec + EXPIRY_MARGIN_SECONDS &&
     signerMatches(row.entry?.signerPub, row.signer)
@@ -328,7 +338,8 @@ function selectAgents(agentInits, candidatesByTarget, { owner, nowSec }) {
     if (candidates.some((c) => c.scope == null)) return { ok: false, reason: 'scope-unavailable' }
     const structural = candidates.filter((c) => scopeStructurallyValid(c, a, { owner, nowSec }))
     if (structural.length === 0) return { ok: false, reason: 'scope-invalid' }
-    const required = BigInt(a.cap.units)
+    const required = parseUnits(a?.cap?.units)
+    if (required === null) return { ok: false, reason: 'scope-invalid' }
     const withHeadroom = structural.filter((c) => scopeHeadroom(c.scope, nowSec) >= required)
     if (withHeadroom.length === 0) return { ok: false, reason: 'headroom-insufficient' }
     const withAllowance = withHeadroom.find(
@@ -509,11 +520,14 @@ export async function preflightPermission({
   // now needs, and the receipt's own expiry must still clear the ledger-space safety margin.
   const requiredByToken = new Map()
   for (const a of resolvedAgentInits) {
-    requiredByToken.set(a.token, (requiredByToken.get(a.token) ?? 0n) + BigInt(a.cap.units))
+    const units = parseUnits(a?.cap?.units)
+    if (units === null) return freshDecision(base, 'scope-invalid')
+    requiredByToken.set(a.token, (requiredByToken.get(a.token) ?? 0n) + units)
   }
   for (const [token, required] of requiredByToken) {
     const approval = proof.approvals.find((ap) => ap.amount.token === token)
-    if (!approval || BigInt(approval.amount.units) < required) {
+    const approvalUnits = parseUnits(approval?.amount?.units)
+    if (!approval || approvalUnits === null || approvalUnits < required) {
       return freshDecision(base, 'allowance-insufficient')
     }
   }

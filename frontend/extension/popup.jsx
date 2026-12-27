@@ -30,6 +30,7 @@ import {
   resolveActiveAccount,
   selectActiveAccount,
 } from '../src/wallet/activeAccount.js'
+import { normalizeDepositAmount } from '../src/wallet/depositAmount.js'
 
 // VF Wallet Task 10 -- the Passkey (C) account has no portfolio adapter of its own (account.js's
 // readBalance returns a single raw USDC amount, not the {total, complete, rows} shape
@@ -330,16 +331,18 @@ function Popup() {
   async function handleDepositCheck() {
     clear()
     setDepositVerdict(null)
-    const amt = parseFloat(depositAmount)
-    if (isNaN(amt) || amt <= 0) {
-      setError('Amount must be greater than 0')
+    let amount
+    try {
+      amount = normalizeDepositAmount(depositAmount)
+    } catch (e) {
+      setError(e.message)
       return
     }
     try {
       const v = await eligibility({
         vault: SOROBAN_VAULT_ADDRESS,
         protocol: ACTIVE_VAULT_PROTOCOL,
-        amount: BigInt(Math.round(amt * 1e7)),
+        amount,
       })
       setDepositVerdict(v)
     } catch (e) {
@@ -356,9 +359,11 @@ function Popup() {
 
   async function handleDepositApprove() {
     clear()
-    const amt = parseFloat(depositAmount)
-    if (isNaN(amt) || amt <= 0) {
-      setError('Amount must be greater than 0')
+    let amount
+    try {
+      amount = normalizeDepositAmount(depositAmount)
+    } catch (e) {
+      setError(e.message)
       return
     }
     try {
@@ -367,7 +372,7 @@ function Popup() {
       // slug so the gate resolves real facts (a bare C-address has none → would fail closed).
       await depositToVault({
         contractId: wallet.contractId,
-        amount: BigInt(Math.round(amt * 1e7)),
+        amount,
         eligibility: (q) => eligibility({ ...q, protocol: ACTIVE_VAULT_PROTOCOL }),
       })
       postSignRequest('deposit', {

@@ -281,10 +281,30 @@ export function d1Store(db) {
   }
 }
 
+export class VfStoreUnavailableError extends Error {
+  constructor() {
+    super('VF store unavailable')
+    this.name = 'VfStoreUnavailableError'
+    this.code = 'VF_STORE_UNAVAILABLE'
+  }
+}
+
+function hasPagesEnv(req) {
+  return req?.env !== undefined && req?.env !== null && typeof req.env === 'object'
+}
+
+function productionRuntime(req) {
+  const env = hasPagesEnv(req) ? req.env : process.env
+  const nodeEnv = String(env?.NODE_ENV ?? '').toLowerCase()
+  const vercelEnv = String(env?.VERCEL_ENV ?? '').toLowerCase()
+  return nodeEnv === 'production' || nodeEnv === 'staging' || vercelEnv === 'production'
+}
+
 let _devStore = null
 export function storeFrom(req) {
-  const db = req?.env?.VF_DB
+  const db = hasPagesEnv(req) ? req.env?.VF_DB : process.env.VF_DB
   if (db) return d1Store(db)
+  if (hasPagesEnv(req) || productionRuntime(req)) throw new VfStoreUnavailableError()
   if (!_devStore) _devStore = memoryStore()
   return _devStore
 }

@@ -35,6 +35,20 @@ describe('attestStrategyOnChain', () => {
     expect(r.strategyHash).toMatch(/^0x[0-9a-f]{64}$/)
   })
 
+  it('ignores a stale or forged plan.strategyHash and anchors the computed plan hash', async () => {
+    attestOnChain.mockResolvedValue({ hash: 'TX123', status: 'SUCCESS' })
+    const forged = { ...strategy, strategyHash: '0x' + 'ff'.repeat(32) }
+    const expected = hashStrategy(forged)
+
+    const r = await attestStrategyOnChain(forged, { attester: 'GUSER' })
+
+    expect(expected).not.toBe(forged.strategyHash)
+    expect(attestOnChain).toHaveBeenCalledWith(
+      expect.objectContaining({ attester: 'GUSER', strategyHash: expected })
+    )
+    expect(r.strategyHash).toBe(expected)
+  })
+
   it('falls back when the relay returns null (non-blocking)', async () => {
     attestOnChain.mockResolvedValue(null)
     const r = await attestStrategyOnChain(strategy, { attester: 'GUSER' })

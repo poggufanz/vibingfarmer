@@ -525,7 +525,13 @@ export function validateBaseChildPhaseEvidence({ phase, state, evidence }) {
     requireAll: true,
     requiredFields: required,
   })
-  for (const field of ['yieldRouterAddress', 'caller', 'poolAddress', 'kernelAddress']) {
+  for (const field of [
+    'yieldRouterAddress',
+    'yieldRouter',
+    'caller',
+    'poolAddress',
+    'kernelAddress',
+  ]) {
     if (
       Object.prototype.hasOwnProperty.call(evidence, field) &&
       !LOWER_ADDRESS_RE.test(evidence[field])
@@ -547,13 +553,44 @@ export function validateBaseChildPhaseEvidence({ phase, state, evidence }) {
       throw new Error('event.evidence.reconcileHandle is invalid')
     }
   }
-  for (const field of ['userOpHash', 'transactionHash', 'mintTxHash']) {
+  for (const field of [
+    'messageHash',
+    'attestationHash',
+    'blockHash',
+    'userOpHash',
+    'transactionHash',
+    'mintTxHash',
+  ]) {
     if (
-      evidence[field] !== null &&
       Object.prototype.hasOwnProperty.call(evidence, field) &&
+      evidence[field] !== null &&
       !LOWER_EVM_HASH_RE.test(evidence[field])
     ) {
       throw new Error(`event.evidence.${field} must be a canonical hash`)
+    }
+  }
+  const requiredNonNullHashes = new Map([
+    ['cctp_mint:confirmed', ['mintTxHash']],
+    ['base_deposit:submitted', ['userOpHash']],
+    ['base_deposit:confirmed', ['userOpHash', 'transactionHash']],
+  ])
+  for (const field of requiredNonNullHashes.get(`${phase}:${state}`) ?? []) {
+    if (!LOWER_EVM_HASH_RE.test(evidence[field])) {
+      throw new Error(`event.evidence.${field} must be a canonical hash`)
+    }
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(evidence, 'kernelCustodyConfirmed') &&
+    typeof evidence.kernelCustodyConfirmed !== 'boolean'
+  ) {
+    throw new Error('event.evidence.kernelCustodyConfirmed must be boolean')
+  }
+  for (const field of ['custodyLocation', 'reasonCode']) {
+    if (
+      Object.prototype.hasOwnProperty.call(evidence, field) &&
+      (typeof evidence[field] !== 'string' || evidence[field].length === 0)
+    ) {
+      throw new Error(`event.evidence.${field} must be a non-empty string`)
     }
   }
   for (const field of ['burnTxHash', 'expectationDigest']) {
@@ -589,6 +626,7 @@ export function validateBaseChildPhaseEvidence({ phase, state, evidence }) {
       Array.isArray(evidence.custody) ||
       Object.keys(evidence.custody).some((key) => !['location', 'confirmed'].includes(key)) ||
       typeof evidence.custody.location !== 'string' ||
+      evidence.custody.location.length === 0 ||
       typeof evidence.custody.confirmed !== 'boolean'
     ) {
       throw new Error('event.evidence.custody is invalid')

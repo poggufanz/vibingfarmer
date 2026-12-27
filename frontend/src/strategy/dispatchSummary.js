@@ -246,15 +246,26 @@ function isEmptyContainer(value) {
   return value != null && typeof value === 'object' && Object.keys(value).length === 0
 }
 
+const SENSITIVE_RECEIPT_KEY_FIELDS = Object.freeze([
+  'secret',
+  'private',
+  'capability',
+  'bearer',
+  'authorization',
+  'cookie',
+  'wallet',
+  'passkey',
+  'signedxdr',
+  'approval',
+  'sessionkey',
+  'leasetoken',
+])
+
 function isSensitiveProperty(key) {
   const normalized = String(key)
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '')
-  return (
-    normalized.includes('secret') ||
-    normalized.includes('privatekey') ||
-    normalized.includes('sessionkey')
-  )
+  return SENSITIVE_RECEIPT_KEY_FIELDS.some((field) => normalized.includes(field))
 }
 
 /** Recursively keep receipt-safe JSON evidence while dropping all key material by property name.

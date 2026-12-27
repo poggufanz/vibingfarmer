@@ -322,13 +322,18 @@ describe('toDispatchStrategy', () => {
     })
   })
 
-  it('keeps an agent whose verdict is missing (defaults eligible)', () => {
+  it('drops an agent whose verdict is missing (fail-closed like filterBasket)', () => {
     const plan = normalizeStrategyPlan({
       runId: 'run-dispatch-2',
       risk: 'low',
       stellarUnits: U(10),
     })
     const dispatch = toDispatchStrategy(plan, {})
-    expect(dispatch.agents).toHaveLength(1)
+    expect(dispatch.agents).toHaveLength(0)
+    expect(dispatch.truth).toEqual({
+      agentIsolationCount: 0,
+      stellarVenueCount: 0,
+      baseUsesProxyVaults: false,
+    })
   })
 })

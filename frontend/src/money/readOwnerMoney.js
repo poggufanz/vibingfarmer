@@ -51,15 +51,28 @@ function amountOf(units) {
 // canonical 7dp — the association's own decimals field is trusted over a hardcoded assumption,
 // in case a future report ever reviews at a different precision.
 function canonicalizeReportedAmount(amount) {
-  if (!amount) return null
-  const decimals = Number(amount.decimals)
+  if (!amount || typeof amount !== 'object') return null
+  const decimals = amount.decimals
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > SOROBAN_DECIMALS) return null
+  let units
+  try {
+    if (typeof amount.units === 'bigint') {
+      if (amount.units < 0n) return null
+      units = amount.units
+    } else if (typeof amount.units === 'string' && /^\d+$/.test(amount.units)) {
+      units = BigInt(amount.units)
+    } else {
+      return null
+    }
+  } catch {
+    return null
+  }
   const delta = SOROBAN_DECIMALS - decimals
   // Fix loop 1, Fix 8: a report finer than the canonical scale would need integer division to
   // rescale down, silently truncating (rounding money away) with no signal to the caller. Decided:
   // reject (treat as unavailable) rather than truncate — money must never be silently lost.
   if (delta < 0) return null
-  const units = BigInt(amount.units) * 10n ** BigInt(delta)
-  return amountOf(units)
+  return amountOf(units * 10n ** BigInt(delta))
 }
 
 function buildSharesRead(rawShares, pps, now) {
@@ -556,8 +569,10 @@ export async function readOwnerMoney({
   const indexedBaseAccounts = [
     ...new Set(
       rows.flatMap((row) =>
-        (row.baseChildren ?? [])
-          .filter((c) => TERMINAL_BASE_STATUSES.has(c.executionStatus))
+        (Array.isArray(row?.baseChildren) ? row.baseChildren : [])
+          .filter(
+            (c) => c && typeof c === 'object' && TERMINAL_BASE_STATUSES.has(c.executionStatus)
+          )
           .map((c) => c.kernelAddress)
       )
     ),
@@ -656,7 +671,9 @@ export async function readOwnerMoney({
   // OWNER-WIDE normalized group set (not summed per-agent) so a kernel+vault shared by more than
   // one agent is valued exactly once, never double-counted, the same way baseIdle already avoids
   // double-counting shared kernel idle balances above. ---
-  const allBaseChildren = rows.flatMap((row) => row.baseChildren ?? [])
+  const allBaseChildren = rows.flatMap((row) =>
+    Array.isArray(row?.baseChildren) ? row.baseChildren : []
+  )
   const ownerNormalized = normalizeBaseChildren(allBaseChildren)
   // Review round 1, finding 2 (Critical, fixed): no producer in this tree ever emits
   // `baseChildren` as null/missing — `joinBaseAssociations` (associations.js) and

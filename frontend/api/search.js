@@ -1,7 +1,7 @@
 // Server-side Tavily proxy. Keeps TAVILY_API_KEY off the client bundle.
 // Mirrors api/ai.js: POST-only, origin allowlist, key server-side, input caps.
 // Used by both the Vite dev/preview middleware and serverless deploys.
-import { applyCors, rateLimit } from './_guard.js'
+import { applyCors, rateLimit, runtimeValue } from './_guard.js'
 
 const TAVILY_URL = 'https://api.tavily.com/search'
 
@@ -23,7 +23,7 @@ export default async function handler(req, res) {
   if (!applyCors(req, res)) return
   if (!rateLimit(req, res, { max: 30, windowMs: 60_000, bucket: 'search' })) return
 
-  const key = process.env.TAVILY_API_KEY
+  const key = runtimeValue(req, 'TAVILY_API_KEY')
   if (!key) {
     res.statusCode = 503
     return res.end(JSON.stringify({ error: 'Search proxy not configured' }))

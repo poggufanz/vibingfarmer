@@ -443,6 +443,59 @@ describe('projectBaseRecoveryBundle', () => {
     expect(projected.phases.base_deposit.evidence.event).toEqual(event)
   })
 
+  it('retains server-emitted public Base evidence including nested reconcileHandle', () => {
+    const reconcileHandle = {
+      entryPoint: '0x0000000071727de22e5e9d8baf0edac6f37da032',
+      sender: BASE_KERNEL,
+      nonce: '7',
+      startBlock: '123',
+    }
+    const projected = projectBaseRecoveryBundle(
+      baseBundle([
+        [
+          'cctp_burn',
+          'confirmed',
+          baseEvidence('cctp_burn', {
+            token: 'USDC',
+            units: '1000000',
+            decimals: 6,
+            destinationDomain: 6,
+            messageHash: `0x${'ab'.repeat(32)}`,
+            mintRecipient: `0x${'cd'.repeat(32)}`,
+            logIndex: '0',
+          }),
+        ],
+        [
+          'cctp_attestation',
+          'confirmed',
+          baseEvidence('cctp_attestation', {
+            attestationHash: `0x${'ef'.repeat(32)}`,
+            evidenceVersion: 2,
+          }),
+        ],
+        ['cctp_mint', 'confirmed', baseEvidence('cctp_mint', { mintTxHash: BASE_MINT })],
+        ['base_deposit', 'submitting', baseEvidence('base_deposit', { reconcileHandle })],
+      ])
+    )
+
+    const burn = projected.phases.cctp_burn.evidence
+    expect(burn).toMatchObject({
+      token: 'USDC',
+      units: '1000000',
+      decimals: 6,
+      destinationDomain: 6,
+      messageHash: `0x${'ab'.repeat(32)}`,
+      mintRecipient: `0x${'cd'.repeat(32)}`,
+      logIndex: '0',
+    })
+    expect(projected.phases.cctp_attestation.evidence.attestationHash).toBe(`0x${'ef'.repeat(32)}`)
+    const deposit = projected.phases.base_deposit.evidence
+    expect(deposit.reconcileHandle).toEqual(reconcileHandle)
+    expect(deposit).not.toHaveProperty('entryPoint')
+    expect(deposit).not.toHaveProperty('sender')
+    expect(deposit).not.toHaveProperty('startBlock')
+  })
+
   it('fails a poisoned or contradictory bundle closed without copying sensitive fields', () => {
     const projected = projectBaseRecoveryBundle(
       baseBundle([], { leaseToken: 'TOP_SECRET', capability: 'TOP_SECRET' })

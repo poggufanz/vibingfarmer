@@ -280,6 +280,29 @@ describe('StopAccessDialog — Task 6 handoff and copy contract', () => {
   })
 })
 
+describe('StopAccessDialog — action error feedback', () => {
+  it('shows the friendly error and safely swallows a rejected confirm callback', () => {
+    const onConfirmRevoke = vi.fn(() => Promise.reject(new Error('rejected')))
+    render(
+      <StopAccessDialog
+        open
+        agent={plainAgent()}
+        shareRead={knownZero}
+        idleBalanceRead={knownZero}
+        account={account}
+        error="You rejected the transaction in your wallet."
+        onClose={() => {}}
+        onConfirmRevoke={onConfirmRevoke}
+      />
+    )
+    expect(screen.getByRole('alert').textContent).toContain(
+      'You rejected the transaction in your wallet.'
+    )
+    fireEvent.click(screen.getByRole('button', { name: /stop access/i }))
+    expect(onConfirmRevoke).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('StopAccessDialog — accessibility', () => {
   it('has no axe violations in the warning state', async () => {
     const { container } = render(

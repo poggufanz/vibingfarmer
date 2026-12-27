@@ -152,6 +152,20 @@ describe('CrewGuard', () => {
     )
     expect(screen.queryByText('ARMED')).toBeNull()
     expect(screen.getByText('ALARM ONLY')).toBeTruthy()
+    expect(screen.getByText('00:00:00')).toBeTruthy()
+  })
+
+  it('shows 00:00:00 for an expired guard even when the stale expiry is in the future', () => {
+    render(
+      <CrewGuard
+        protection={{ state: 'expired', mandateExpiry: Math.floor(FIXTURE_NOW_MS / 1000) + 3600 }}
+        onRenew={vi.fn()}
+        pending={false}
+        nowMs={FIXTURE_NOW_MS}
+      />
+    )
+    expect(screen.getByText('ALARM ONLY')).toBeTruthy()
+    expect(screen.getByText('00:00:00')).toBeTruthy()
   })
 
   it('keeps a confirmed engaged or stale guard out of ARMED and shows a static watch frame', () => {
@@ -168,6 +182,7 @@ describe('CrewGuard', () => {
     )
     expect(container.querySelector('[data-guard-phase="armed"]')).toBeNull()
     expect(screen.getByText('ALARM ONLY')).toBeTruthy()
+    expect(screen.getByText('Unavailable')).toBeTruthy()
     expect(container.querySelector('.pc-crew-radar-sweep--active')).toBeNull()
 
     rerender(

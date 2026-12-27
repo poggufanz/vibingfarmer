@@ -197,10 +197,22 @@ function ValueScreen({ vaults, presentation, onConnect }) {
           </section>
           <div className="onb-vaults" aria-label="Vault catalog">
             {vaults.map((v, i) => {
+              const rowState =
+                v?.source === 'fallback'
+                  ? 'Source unavailable'
+                  : v?.source === DEFI_LLAMA_SOURCE
+                    ? typeof v?.dataFetchedAt === 'string' && v.dataFetchedAt.trim().length > 0
+                      ? 'Source-backed read'
+                      : 'Source unavailable'
+                    : ['current', 'confirmed', 'stale', 'partial'].includes(fact.state)
+                      ? 'Source-backed read'
+                      : fact.state === 'loading'
+                        ? 'Loading source read'
+                        : 'Source unavailable'
               return (
                 <div key={v.name || i} className="onb-vault-row">
                   <span>{v.name}</span>
-                  <span className="onb-vault-row-state">Source-backed read</span>
+                  <span className="onb-vault-row-state">{rowState}</span>
                 </div>
               )
             })}

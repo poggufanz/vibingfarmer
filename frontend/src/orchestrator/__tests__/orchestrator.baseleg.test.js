@@ -1348,6 +1348,23 @@ describe('Task 6 chunk C1 — allocation receipt evidence (dispatchPermissioned 
     expect(result.receipt.custody.reason).toMatch(/active account changed/)
   })
 
+  it('[Receipt] a submit-gate skip keeps its reason as string evidence instead of undefined', async () => {
+    const fixture = permissionedStellarOnlyFixture('run-receipt-skipped')
+    runAgentPullMock.mockResolvedValue({ hash: 'PULLHASH-SKIP', status: 'SUCCESS' })
+    const reason = 'Too many deposit attempts. Try again in one minute.'
+    workerExecuteMock.mockResolvedValue({ success: false, status: 'skipped', reason })
+
+    const summary = await permissionedOrchestrator().dispatch(fixture.plan, {
+      permissionDecision: fixture.permissionDecision,
+    })
+
+    expect(summary.results[0].error).toBe(reason)
+    const depositFailed = postReceiptEvidenceMock.mock.calls
+      .map(([args]) => args.body.attempt)
+      .find((attempt) => attempt.phase === 'stellar_deposit' && attempt.status === 'failed')
+    expect(depositFailed.evidence.reason).toBe(reason)
+  })
+
   it('[Receipt] a deposit tx success without a matching mint event keeps custody at stellar-agent, never advances to stellar-vault', async () => {
     const fixture = permissionedStellarOnlyFixture('run-receipt-no-matching-event')
     runAgentPullMock.mockResolvedValue({ hash: 'PULLHASH3', status: 'SUCCESS' })

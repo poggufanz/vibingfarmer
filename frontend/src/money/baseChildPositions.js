@@ -87,9 +87,15 @@ const byString = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 export function normalizeBaseChildren(children) {
   const byAllocation = new Map()
   const invalid = []
+  if (!Array.isArray(children)) return { children: [], groups: [], conflicts: [], invalid }
 
-  for (const child of children ?? []) {
-    if (!child || typeof child.allocationId !== 'string' || !child.allocationId) {
+  for (const child of children) {
+    if (
+      !child ||
+      typeof child !== 'object' ||
+      typeof child.allocationId !== 'string' ||
+      !child.allocationId
+    ) {
       if (child) invalid.push(child)
       continue
     }

@@ -37,6 +37,7 @@ export const REQUIRED_FACTS = [
   'oracleType',
   'collateralLiquidityDepthUsd',
   'poolClass',
+  'supplierConcentrationPct',
 ]
 export function maxAgeFor(fieldName) {
   return CURATED_FACTS.has(fieldName) ? CURATED_FACT_AGE_MS : MAX_FACT_AGE_MS
@@ -151,7 +152,7 @@ export function evaluate(input, nowMs = Date.now()) {
 }
 
 function hashVerdict(verdict) {
-  const basis = `${verdict.protocol}|${verdict.yieldReality?.verdict}|${verdict.security?.score}|${verdict.security?.auditGate}`
+  const basis = `${verdict.protocol}|${verdict.eligible}|${verdict.yieldReality?.verdict}|${verdict.security?.score}|${verdict.security?.auditGate}`
   let h = 0
   for (let i = 0; i < basis.length; i++) h = (Math.imul(31, h) + basis.charCodeAt(i)) | 0
   return String(h >>> 0)
@@ -169,8 +170,12 @@ export function mintToken(verdict, planIndex, nowMs = Date.now()) {
   }
 }
 
-export function verifyToken(token, verdict, nowMs = Date.now()) {
-  if (!token || token.eligible !== true) return false
-  if (nowMs - token.asOf > MAX_TOKEN_AGE_MS) return false
+export function verifyToken(token, verdict, nowMs = Date.now(), expectedPlanIndex = undefined) {
+  if (!token || token.eligible !== true || !verdict || verdict.eligible !== true) return false
+  if (!Number.isSafeInteger(token.planIndex) || token.planIndex < 0) return false
+  if (expectedPlanIndex !== undefined && token.planIndex !== expectedPlanIndex) return false
+  if (typeof token.asOf !== 'number' || !Number.isFinite(token.asOf)) return false
+  const age = nowMs - token.asOf
+  if (!Number.isFinite(age) || age < -MAX_CLOCK_SKEW_MS || age > MAX_TOKEN_AGE_MS) return false
   return token.verdictHash === hashVerdict(verdict)
 }

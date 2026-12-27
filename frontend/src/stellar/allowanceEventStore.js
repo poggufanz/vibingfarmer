@@ -219,13 +219,22 @@ export async function syncApprovalEvents({
   })
 
   const priorApprovals = usable ? cached.approvals : []
-  const approvals = [...priorApprovals, ...fresh].sort(
-    (a, b) => a.ledger - b.ledger || a.eventIndex - b.eventIndex
-  )
   const indexedFromLedger = usable ? cached.indexedFromLedger : fromLedgerFloor
   const priorThrough = usable ? cached.indexedThroughLedger : fromLedgerFloor - 1
   // Never claim contiguous coverage past what this scan actually proved.
   const indexedThroughLedger = gapFree ? Math.max(reachedThroughLedger, priorThrough) : priorThrough
+  const provenFresh = gapFree
+    ? fresh
+    : fresh.filter((a) => Number.isFinite(a.ledger) && a.ledger <= indexedThroughLedger)
+  const seen = new Set()
+  const approvals = []
+  for (const row of [...priorApprovals, ...provenFresh]) {
+    const key = `${row.ledger}|${row.txHash}|${row.eventIndex}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    approvals.push(row)
+  }
+  approvals.sort((a, b) => a.ledger - b.ledger || a.eventIndex - b.eventIndex)
 
   const nextCache = { indexedFromLedger, indexedThroughLedger, approvals }
   saveEventCache({ owner, router, token, network, cache: nextCache, storage })

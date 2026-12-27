@@ -19,7 +19,7 @@ function mockReq(body, { origin = 'http://localhost:5173', method = 'POST' } = {
   return { method, headers: { origin, 'x-real-ip': '1.2.3.4' }, body }
 }
 
-const STELLAR_ADDR = 'GABC2W2NLWMOSVBUCDPI3TZAAWZFI5AV2GPQVKKD5FMDVJXENRJDBQVQ'
+const STELLAR_ADDR = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -87,6 +87,19 @@ describe('/api/onramp-session handler', () => {
     expect(res.statusCode).toBe(400)
   })
 
+  it('rejects a 56-char G address with an invalid StrKey checksum before calling Transak', async () => {
+    process.env.TRANSAK_API_KEY = 'k'
+    process.env.TRANSAK_ACCESS_TOKEN = 't'
+    global.fetch = vi.fn(async () => {
+      throw new Error('fetch must not be called')
+    })
+    const res = mockRes()
+    await handler(mockReq({ address: `G${'A'.repeat(55)}` }), res)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toMatchObject({ error: 'Invalid Stellar address' })
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+
   it('calls the Transak session API and returns { widgetUrl } on success', async () => {
     process.env.TRANSAK_API_KEY = 'k'
     process.env.TRANSAK_ACCESS_TOKEN = 't'
@@ -120,6 +133,39 @@ describe('/api/onramp-session handler', () => {
     const res = mockRes()
     await handler(mockReq({ address: STELLAR_ADDR }), res)
     expect(res.statusCode).toBe(502)
+  })
+
+  it('reads Transak config from req.env and ignores stale process.env values', async () => {
+    process.env.TRANSAK_API_KEY = 'stale-key'
+    process.env.TRANSAK_ACCESS_TOKEN = 'stale-token'
+    let sentBody
+    global.fetch = vi.fn(async (_url, opts) => {
+      sentBody = JSON.parse(opts.body)
+      expect(opts.headers['access-token']).toBe('fresh-token')
+      return {
+        ok: true,
+        json: async () => ({ response: { widgetUrl: 'https://widget.example' } }),
+      }
+    })
+    const res = mockRes()
+    const req = {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost:5173',
+        'cf-connecting-ip': '203.0.113.10',
+      },
+      body: { address: STELLAR_ADDR },
+      env: {
+        ALLOWED_ORIGIN: 'http://localhost:5173',
+        TRANSAK_API_KEY: 'fresh-key',
+        TRANSAK_ACCESS_TOKEN: 'fresh-token',
+        TRANSAK_REFERRER_DOMAIN: 'fresh.example',
+      },
+    }
+    await handler(req, res)
+    expect(res.statusCode).toBe(200)
+    expect(sentBody.widgetParams.apiKey).toBe('fresh-key')
+    expect(sentBody.widgetParams.referrerDomain).toBe('fresh.example')
   })
 
   it('501s for the documented-but-unwired coinbase-base fallback provider', async () => {

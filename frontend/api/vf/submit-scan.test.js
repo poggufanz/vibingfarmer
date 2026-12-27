@@ -4,7 +4,7 @@ import vfRouter, { routes } from './_router.js'
 import { handleSubmit } from './submit.js'
 import { storeFrom } from './_db.js'
 import { issueKey } from './_keystore.js'
-import { _clearSeen, feeBumpAndSubmit } from '../stellar-relay.js'
+import { _clearSeen, feeBumpAndSubmit, RelayError } from '../stellar-relay.js'
 import { RelaySubmissionUnknownError } from '../../src/stellar/relay.js'
 import { makeVfClient } from '../../src/vfapi/httpClient.js'
 
@@ -287,6 +287,22 @@ describe('/submit', () => {
     expect(producer.rpcServer.sendTransaction).toHaveBeenCalledOnce()
   })
 
+  it('maps a pre-submit RelayError to a safe 400 refusal, not unknown upstream 502', async () => {
+    process.env.STELLAR_RELAYER_SECRET = SECRET
+    const res = mockRes()
+    await handleSubmit(mk('POST', '/submit', { xdr: 'SIGNED_XDR' }, submitKey), res, {
+      relay: async () => {
+        throw new RelayError('inner tx does not target the vault')
+      },
+    })
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toEqual({
+      code: 'VF_RELAY_REFUSED',
+      error: 'Stellar relay refused the transaction',
+    })
+    expect(JSON.stringify(JSON.parse(res.body))).not.toContain('does not target')
+  })
+
   it('types a malformed resolved relay result as unknown instead of terminal success', async () => {
     process.env.STELLAR_RELAYER_SECRET = SECRET
     const client = installSubmitRoute(async () => ({ status: 'SUCCESS', relayer: RELAYER }))
@@ -300,6 +316,18 @@ describe('/submit', () => {
 })
 
 describe('/scan', () => {
+  it('preserves resolved protocol and fixture attribution for known vault facts', async () => {
+    const res = mockRes()
+    await vfRouter(mk('POST', '/scan', { target: VAULT, protocol: 'hyperfarm' }, scanKey), res)
+    expect(res.statusCode).toBe(200)
+    const out = JSON.parse(res.body)
+    expect(out.eligibility).toMatchObject({
+      protocol: 'hyperfarm',
+      isFixture: true,
+      eligible: false,
+    })
+  })
+
   it('classifies targets and flags the known vault', async () => {
     let res = mockRes()
     await vfRouter(mk('POST', '/scan', { target: VAULT }, scanKey), res)

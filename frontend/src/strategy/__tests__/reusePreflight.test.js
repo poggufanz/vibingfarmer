@@ -329,6 +329,52 @@ describe('fresh reasons - per-agent scope validation (ALL-OR-NOTHING)', () => {
     expect(out.freshReason).toBe('headroom-insufficient')
   })
 
+  test('malformed reviewed cap.units and malformed scope cap force fresh instead of throwing from BigInt', async () => {
+    const badInit = agentInit({ cap: { token: TOKEN, units: 'bad', decimals: 7 } })
+    const badReviewed = await preflightPermission(
+      baseDeps({
+        agentInits: [badInit],
+        loadReceipt: vi.fn(() =>
+          receipt({ agentInitFingerprint: fingerprintAgentInits([badInit]) })
+        ),
+      })
+    )
+    expect(badReviewed.mode).toBe('fresh')
+    expect(badReviewed.freshReason).toBe('scope-invalid')
+
+    const badScope = await preflightPermission(
+      baseDeps({
+        inspectAgents: vi.fn(async () => [
+          {
+            ...cachedRow({ scope: validScope({ cap_per_period: 'bad' }) }),
+            signer: signerBytesForPub(),
+          },
+        ]),
+      })
+    )
+    expect(badScope.mode).toBe('fresh')
+    expect(badScope.freshReason).toBe('scope-invalid')
+  })
+
+  test('a malformed proven allowance unit string forces fresh instead of throwing from BigInt', async () => {
+    const proof = provenProof({
+      approvals: [
+        {
+          amount: { token: TOKEN, units: 'bad', decimals: 7 },
+          expiryLedger: NOW + 7200,
+          ledger: 1000,
+          txHash: 'H',
+          eventIndex: 0,
+        },
+      ],
+    })
+    const out = await preflightPermission(
+      baseDeps({ proveAllowance: vi.fn(async () => ({ proven: true, reason: null, proof })) })
+    )
+    expect(out.mode).toBe('fresh')
+    expect(out.freshReason).toBe('allowance-insufficient')
+  })
+
   test('vault allowance below the reviewed amount forces fresh with no agents selected', async () => {
     const out = await preflightPermission(
       baseDeps({

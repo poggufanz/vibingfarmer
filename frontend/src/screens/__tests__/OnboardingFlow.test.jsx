@@ -88,6 +88,22 @@ describe('OnboardingFlow', () => {
     }
   )
 
+  it.each([
+    ['loading', 'Loading source read'],
+    ['unavailable', 'Source unavailable'],
+  ])('does not label seed catalog rows as source-backed during a %s read', (state, label) => {
+    render(
+      <OnboardingFlow
+        connected={false}
+        onConnect={() => {}}
+        onComplete={() => {}}
+        onboardingRead={readResult(state)}
+      />
+    )
+    expect(screen.queryByText('Source-backed read')).toBeNull()
+    expect(screen.getAllByText(label).length).toBeGreaterThan(0)
+  })
+
   it('keeps APY unavailable when the supplied fact is unavailable', () => {
     const unavailable = readResult('unavailable', {
       venue: {
@@ -183,6 +199,7 @@ describe('OnboardingFlow', () => {
     })
     expect(screen.queryByText(/Verified from/i)).toBeNull()
     expect(screen.queryByText(/Checked at:\s*\S+/i)).toBeNull()
+    expect(screen.queryByText('Source-backed read')).toBeNull()
   })
 
   it('renders APY only for a nested live execution-venue yield record', async () => {

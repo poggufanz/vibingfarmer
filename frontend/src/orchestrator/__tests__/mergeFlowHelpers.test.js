@@ -86,6 +86,11 @@ const okDeps = () => ({
   cryptoImpl: deterministicCrypto(),
 })
 
+const realRelayerActiveEvidence = ({ expiresAt = NOW + 7_200 } = {}) => {
+  const { mandateId: _mandateId, validUntilSeconds: _validUntilSeconds, ...rest } = activeEvidence()
+  return { ...rest, expiresAt }
+}
+
 const activeEvidence = (overrides = {}) => ({
   version: 3,
   mandateId: MANDATE_ID,
@@ -238,6 +243,32 @@ describe('setupBaseMandate v3 lifecycle', () => {
     expect(serialized).not.toMatch(
       /APPROVAL-SENTINEL|PRIVATE-KEY-SENTINEL|cdcdcdcd|Bearer|Cookie|serializedApproval|sessionPrivateKey|capability/i
     )
+  })
+
+  it('composes a complete stored record from known mandateId and real relayer expiresAt, then reads it back', async () => {
+    const deps = okDeps()
+    const storage = fakeStorage()
+    deps.waitForMandateActivation.mockResolvedValue(realRelayerActiveEvidence())
+
+    const out = await setupBaseMandate({ connectedAddress: OWNER, deps: { ...deps, storage } })
+
+    expect(out).toEqual(activeEvidence())
+    expect(readBaseMandate(OWNER, storage)).toEqual(activeEvidence())
+    expect(JSON.stringify(storage.dump())).not.toContain('expiresAt')
+  })
+
+  it('rejects a relayer expiresAt that conflicts with registration expiry', async () => {
+    const deps = okDeps()
+    const storage = fakeStorage()
+    deps.waitForMandateActivation.mockResolvedValue(
+      realRelayerActiveEvidence({ expiresAt: NOW + 9_999 })
+    )
+
+    await expect(
+      setupBaseMandate({ connectedAddress: OWNER, deps: { ...deps, storage } })
+    ).rejects.toThrow(/Base mandate/i)
+    const raw = JSON.parse(storage.dump()[`vf_base_mandate_v3:${OWNER}`])
+    expect(raw.status).toBe('pending_activation')
   })
 
   it('createMandate is asked for a future expiry and at least one pool', async () => {
@@ -603,14 +634,14 @@ describe('mapBaseLegEvent', () => {
 
     expect(mapBaseLegEvent('farm-relay-dispatched', { jobId: 'j1' }).memory.meta).toContain('j1')
 
-    const done = mapBaseLegEvent('farm-completed', { jobId: 'j1', finalStatus: 'done' })
+    const done = mapBaseLegEvent('farm-completed', { jobId: 'j1', status: 'done' })
     expect(done.status).toBe('completed')
     expect(done.step).toBe('deposit')
     expect(done.log).toBe('DepositExecuted')
   })
 
   it('completed-with-error and failure events mark the node failed, never lost-funds wording', () => {
-    const err = mapBaseLegEvent('farm-completed', { jobId: 'j2', finalStatus: 'error' })
+    const err = mapBaseLegEvent('farm-completed', { jobId: 'j2', status: 'error' })
     expect(err.status).toBe('failed')
     expect(err.memory.meta).toContain('recoverable')
 
@@ -623,7 +654,7 @@ describe('mapBaseLegEvent', () => {
   })
 
   it('pending farm-completed keeps the node running (memory only), unknown events return null', () => {
-    const pending = mapBaseLegEvent('farm-completed', { jobId: 'j3', finalStatus: 'pending' })
+    const pending = mapBaseLegEvent('farm-completed', { jobId: 'j3', status: 'pending' })
     expect(pending.status).toBeUndefined()
     expect(pending.memory.title).toContain('settling')
     expect(mapBaseLegEvent('orchestrator-step', {})).toBeNull()

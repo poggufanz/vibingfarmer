@@ -989,13 +989,15 @@ export function PlanStage({
         <div className="pc-plan-so-far">
           <h2 className="pc-aside-title">The plan so far</h2>
           <ul className="pc-fact-rows">
-            <li className="pc-fact-row">
-              <span className="pc-fact-dot pc-fact-dot--harvest" aria-hidden="true" />
-              <span>Planned for Autofarm Vault → Blend Capital v2</span>
-              <span className="pc-fact-value">
-                <PlannedAmount amount={plannedAmount} />
-              </span>
-            </li>
+            {(!plan || depositAgents.length > 0) && (
+              <li className="pc-fact-row">
+                <span className="pc-fact-dot pc-fact-dot--harvest" aria-hidden="true" />
+                <span>Planned for Autofarm Vault → Blend Capital v2</span>
+                <span className="pc-fact-value">
+                  <PlannedAmount amount={plannedAmount} />
+                </span>
+              </li>
+            )}
             {bridgeAgent && (
               <li className="pc-fact-row">
                 <span className="pc-fact-dot" aria-hidden="true" />

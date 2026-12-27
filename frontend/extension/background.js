@@ -260,6 +260,18 @@ function settleDappRequest(pending, rid, payload) {
 }
 
 export async function handleProviderMessage(msg, sender, env, reply) {
+  try {
+    await handleProviderMessageInner(msg, sender, env, reply)
+  } catch (e) {
+    try {
+      reply({ ok: false, code: -1, error: String(e?.message || e) })
+    } catch {
+      // reply channel already closed — nothing left to settle
+    }
+  }
+}
+
+async function handleProviderMessageInner(msg, sender, env, reply) {
   const storageLocal = env.storageLocal ?? globalThis.chrome?.storage?.local
   const storageSession = env.storageSession ?? globalThis.chrome?.storage?.session
   const windows = env.windows ?? globalThis.chrome?.windows
@@ -442,7 +454,15 @@ export async function handleMessage(msg, env, reply) {
     const snapshot = await readLocal(storageSession, `vf_req_${rid}`)
     await storageSession?.remove?.(`vf_req_${rid}`) // consume once, whatever happens next
 
-    if (rest.ok && snapshot && storageLocal) {
+    if (rest.ok) {
+      if (!snapshot || !storageLocal) {
+        settleDappRequest(dappPending, rid, {
+          ok: false,
+          code: INVALID,
+          error: 'VF Wallet: request snapshot missing — retry from the site',
+        })
+        return
+      }
       const activeResult = await resolveActiveAccountLocal(storageLocal)
       const activeAccount = activeResult.status === 'ready' ? activeResult.account : null
       const check = validateRequestSnapshotLocal(snapshot, { activeAccount, now: now() })
@@ -512,9 +532,9 @@ export function isInternalSender(sender, base = globalThis.chrome?.runtime?.getU
 if (globalThis.chrome?.runtime?.onMessage) {
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg?.type === 'PROVIDER_REQUEST') {
-      handleProviderMessage(msg, sender, {}, sendResponse)
+      void handleProviderMessage(msg, sender, {}, sendResponse)
     } else if (isInternalSender(sender)) {
-      handleMessage(msg, {}, sendResponse)
+      void handleMessage(msg, {}, sendResponse).catch(() => {})
     }
     return true // keep channel open for async reply
   })

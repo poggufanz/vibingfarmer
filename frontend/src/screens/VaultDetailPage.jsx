@@ -309,19 +309,32 @@ export default function VaultDetailPage({ positions = {}, vaultRead } = {}) {
   const [apyStats, setApyStats] = useState(null)
 
   useEffect(() => {
+    let alive = true
+    setLiveData(null)
+    setApyStats(null)
     fetchDeFiLlamaVaults()
       .then((vaults) => {
-        const match = vaults.find((vault) => vault.protocol === protocol)
+        if (!alive) return
+        const match = Array.isArray(vaults)
+          ? vaults.find((vault) => vault.protocol === protocol)
+          : null
         if (match) setLiveData(match)
       })
       .catch(() => {})
+    return () => {
+      alive = false
+    }
   }, [protocol])
 
   // APY 7d history — fetch once live pool ID is known. Non-blocking, cached.
   useEffect(() => {
     const poolId = liveData?.poolId
-    if (!poolId) return undefined
+    if (!poolId) {
+      setApyStats(null)
+      return undefined
+    }
     let alive = true
+    setApyStats(null)
     fetchApyHistory(poolId).then((history) => {
       if (alive && history) setApyStats(calcApyStats(history))
     })
@@ -360,7 +373,7 @@ export default function VaultDetailPage({ positions = {}, vaultRead } = {}) {
   const tvlFigureState = tvlAmount ? moneyState(tvlView) : 'unavailable'
   const yieldView = yieldEvidence(presentation)
   const yieldFact = factForPrimitive(yieldView.view || presentation)
-  const displayStats = source.apyStats || apyStats
+  const displayStats = apyStats || source.apyStats
   const routeContext = catalogAvailable ? STELLAR_ROUTE : UNKNOWN_ROUTE
   const positionEntry = catalogAvailable ? findPosition(positions, canonicalCatalog.address) : null
   const positionAmount = asCanonicalPositionAmount(positionEntry)

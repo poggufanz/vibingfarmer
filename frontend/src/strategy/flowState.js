@@ -258,7 +258,7 @@ export function strategyFlowReducer(state = initialStrategyFlowState, event) {
       // Task 6 residual fix: a stray or duplicate re-queue must never regress a lane that already
       // reached a terminal outcome (deposited/bridged) -- e.g. a late-arriving queue event from a
       // retried dispatch racing behind the deposit/bridge confirmation it was queued for.
-      if (state.moment !== 'start') return state
+      if (state.moment !== 'start' || !event.allocationId) return state
       if (CUSTODY_TERMINAL.has(state.custody[event.allocationId]?.status)) return state
       return { ...state, custody: applyCustodyEvent(state.custody, event) }
 
@@ -268,8 +268,10 @@ export function strategyFlowReducer(state = initialStrategyFlowState, event) {
     case 'DEPOSIT_FAILED':
     case 'BASE_JOB_UPDATED':
       // Worker/bridge events cannot run before permission confirmation -- moment only becomes
-      // 'start' via a confirmed grant or a revalidated reuse (above).
-      if (state.moment !== 'start') return state
+      // 'start' via a confirmed grant or a revalidated reuse (above). Terminal lanes are frozen:
+      // a late event for an already-completed lane must never regress it or un-complete receipt.
+      if (state.moment !== 'start' || !event.allocationId) return state
+      if (CUSTODY_TERMINAL.has(state.custody[event.allocationId]?.status)) return state
       return { ...state, custody: applyCustodyEvent(state.custody, event) }
 
     case 'ATTESTATION_RECEIVED':
