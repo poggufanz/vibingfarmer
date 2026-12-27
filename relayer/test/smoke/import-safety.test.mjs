@@ -14,7 +14,7 @@ function importInFreshProcess(moduleUrl) {
 }
 
 describe('smoke CLI module import safety', () => {
-  for (const filename of ['mint-mandate.mjs', 'grant-burn-e2e.mjs']) {
+  for (const filename of ['mint-mandate.mjs', 'grant-burn-e2e.mjs', 'smoke-farm.mjs']) {
     it(`imports smoke/${filename} without running its live main function`, () => {
       const result = importInFreshProcess(new URL(`../../smoke/${filename}`, import.meta.url));
 
