@@ -1,7 +1,6 @@
 import { SOROBAN_DECIMALS } from './config.js'
 
 export const BASE_UNIT = 10 ** SOROBAN_DECIMALS // 1e7 — 7-dp token base unit
-const CCTP_UNIT = BASE_UNIT / 10 // CCTP messages use 6dp
 
 const DECIMAL_STR_RE = /^-?\d+(\.\d+)?$/
 
@@ -59,22 +58,44 @@ export function toBaseUnits(amount) {
  * seventh-decimal remainder stays in the user's wallet instead of being burned as unusable dust.
  * https://developers.circle.com/cctp/references/stellar
  */
+function exactDecimalString(amount) {
+  const raw = typeof amount === 'string' ? amount.trim() : String(amount)
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw)
+  if (!match) return null
+  const whole = match[1]
+  const frac = match[2] ?? ''
+  const exponent = Number(match[3] ?? 0)
+  if (!Number.isSafeInteger(exponent)) return null
+  const digits = whole + frac
+  const point = whole.length + exponent
+  if (point <= 0) return `0.${'0'.repeat(-point)}${digits}`
+  if (point >= digits.length) return `${digits}${'0'.repeat(point - digits.length)}`
+  return `${digits.slice(0, point)}.${digits.slice(point)}`
+}
+
+function floorDecimalUnits(decimal, decimals) {
+  const [whole, frac = ''] = decimal.split('.')
+  const kept = frac.slice(0, decimals).padEnd(decimals, '0')
+  return BigInt(whole) * 10n ** BigInt(decimals) + BigInt(kept)
+}
+
 export function deriveCctpTransferUnits(amount) {
   const numericAmount = Number(amount)
   if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
     throw new Error('CCTP amount must be a finite positive safe number')
   }
-  const flooredTargetUnits6 = Math.floor(numericAmount * CCTP_UNIT)
-  const flooredRequestedUnits7 = Math.floor(numericAmount * BASE_UNIT)
-  if (!Number.isSafeInteger(flooredTargetUnits6) || !Number.isSafeInteger(flooredRequestedUnits7)) {
-    throw new Error('CCTP amount must be a finite positive safe number')
-  }
-  const baseTargetUnits6 = BigInt(flooredTargetUnits6)
+  const decimal = exactDecimalString(amount)
+  if (!decimal) throw new Error('CCTP amount must be a finite positive safe number')
+  const baseTargetUnits6 = floorDecimalUnits(decimal, 6)
   if (baseTargetUnits6 <= 0n) {
     throw new Error('Amount must contain at least one six-decimal CCTP unit')
   }
+  const requestedUnits7 = floorDecimalUnits(decimal, 7)
+  const maxSafe = BigInt(Number.MAX_SAFE_INTEGER)
+  if (requestedUnits7 > maxSafe || baseTargetUnits6 > maxSafe) {
+    throw new Error('CCTP amount must be a finite positive safe number')
+  }
   const burnUnits7 = baseTargetUnits6 * 10n
-  const requestedUnits7 = BigInt(flooredRequestedUnits7)
   return {
     requestedUnits7,
     baseTargetUnits6,
