@@ -5,8 +5,10 @@ import { runtimeEnv, runtimeValue } from '../_guard.js'
 import { storeFrom } from './_db.js'
 import { requireVfKey } from './_vfauth.js'
 import {
+  RelayError,
   RelaySubmissionUnknownError,
   feeBumpAndSubmit,
+  relayRefusalHttpResponse,
   relayResultHttpResponse,
   relayUnknownHttpResponse,
 } from '../stellar-relay.js'
@@ -45,6 +47,10 @@ export async function handleSubmit(req, res, { relay } = {}) {
   } catch (error) {
     if (error instanceof RelaySubmissionUnknownError || error?.code === 'VF_SUBMISSION_UNKNOWN') {
       const response = relayUnknownHttpResponse(error)
+      return json(res, response.status, response.body)
+    }
+    if (error instanceof RelayError) {
+      const response = relayRefusalHttpResponse(error)
       return json(res, response.status, response.body)
     }
     json(res, 502, { error: 'upstream' })

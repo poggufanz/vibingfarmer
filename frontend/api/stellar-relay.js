@@ -76,6 +76,17 @@ function safeRelayResult(result) {
   return out
 }
 
+/** A proved pre-submit refusal (bad shape, guard, failed simulation) is a safe 4xx, not unknown. */
+export function relayRefusalHttpResponse() {
+  return {
+    status: 400,
+    body: {
+      code: 'VF_RELAY_REFUSED',
+      error: 'Stellar relay refused the transaction',
+    },
+  }
+}
+
 /** Serialize typed ambiguity with only producer-known, allowlisted evidence. */
 export function relayUnknownHttpResponse(error) {
   const result = safeRelayResult(error?.result)
@@ -1036,6 +1047,11 @@ export default async function handler(req, res) {
         if (e instanceof RelaySponsorLimitError) return
         if (e instanceof RelaySubmissionUnknownError) {
           const response = relayUnknownHttpResponse(e)
+          res.statusCode = response.status
+          return res.end(JSON.stringify(response.body))
+        }
+        if (e instanceof RelayError) {
+          const response = relayRefusalHttpResponse(e)
           res.statusCode = response.status
           return res.end(JSON.stringify(response.body))
         }

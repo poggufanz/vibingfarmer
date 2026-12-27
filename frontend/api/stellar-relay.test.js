@@ -534,6 +534,20 @@ describe('feeBumpAndSubmit', () => {
     })
   })
 
+  it('maps pre-submit RelayError refusals to a safe 400 response', () => {
+    const response = relayApi.relayRefusalHttpResponse(
+      new relayApi.RelayError('T16_SECRET_INTERNAL_DETAIL')
+    )
+    expect(response).toEqual({
+      status: 400,
+      body: {
+        code: 'VF_RELAY_REFUSED',
+        error: 'Stellar relay refused the transaction',
+      },
+    })
+    expect(JSON.stringify(response)).not.toContain('T16_SECRET')
+  })
+
   it('does not expose provider text or arbitrary result fields in unknown responses', () => {
     const poison = 'T16_PROVIDER_SECRET_RPC_BODY_COOKIE'
     const response = relayApi.relayUnknownHttpResponse(
