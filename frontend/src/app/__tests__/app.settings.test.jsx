@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Profiler } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -423,6 +424,37 @@ describe('App Settings composition seam', () => {
     await waitFor(() => expect(screen.queryByTestId('settings-seam')).toBeNull())
     expect(screen.queryByText('Base Mandate')).toBeNull()
     strategy.unmount()
+  })
+})
+
+describe('App presentation clock route scope (Stitch 15)', () => {
+  it('does not rerender the app shell every second on a non-money route', async () => {
+    let renders = 0
+    const view = render(
+      <MemoryRouter
+        initialEntries={['/settings']}
+        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+      >
+        <Profiler
+          id="app-shell"
+          onRender={() => {
+            renders += 1
+          }}
+        >
+          <App />
+        </Profiler>
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(harness.settingsProps).not.toBeNull())
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    renders = 0
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1150))
+    })
+    expect(renders).toBe(0)
+    view.unmount()
   })
 })
 

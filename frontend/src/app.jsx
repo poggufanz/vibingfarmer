@@ -1233,6 +1233,16 @@ export function startPresentationClock({
   }
 }
 
+// The wall-clock presentation tick lives INSIDE the /home route subtree, not in App's root
+// state: otherwise every second re-renders the whole shell on unrelated routes (Stitch 15).
+// It starts from a fresh Date.now() whenever /home mounts, so stale-data / status ages stay
+// correct when navigating back to the route.
+export function MyMoneyRouteWithPresentationClock(props) {
+  const [presentationNowMs, setPresentationNowMs] = useS(() => Date.now())
+  useE(() => startPresentationClock({ setNow: setPresentationNowMs }), [])
+  return <MyMoneyRoute {...props} nowMs={presentationNowMs} />
+}
+
 /* ---------- App ---------- */
 const App = () => {
   const devMode = isDevMode()
@@ -2565,8 +2575,6 @@ const App = () => {
   // signing itself stays inside stellar/exit.js, stellar/revoke.js, stellar/partialWithdraw.js
   // (wallet-kit popup / relayer ceremony), which this controller only calls, never inspects.
   const [moneyModel, setMoneyModel] = useS(() => buildMyMoneyModel({ owner: null }))
-  const [presentationNowMs, setPresentationNowMs] = useS(() => Date.now())
-  useE(() => startPresentationClock({ setNow: setPresentationNowMs }), [])
   // moneyDiscovery is declared earlier in this component now (My Money Task 13 Part B item 5's
   // positionsAgents needs it before this block runs) -- see that declaration's own comment.
   const [moneyRead, setMoneyRead] = useS(null) // readOwnerMoney-derived MoneySnapshot (buildMoneySnapshot)
@@ -4925,7 +4933,7 @@ const App = () => {
                     </button>
                   </div>
                 )}
-                <MyMoneyRoute
+                <MyMoneyRouteWithPresentationClock
                   model={moneyModel}
                   agents={moneyRead?.agents ?? []}
                   personaByAddress={personaByAddress}
@@ -4947,7 +4955,6 @@ const App = () => {
                   revokePending={moneyGrantPending}
                   revokeError={moneyGrantError}
                   liveYield={moneyLiveYield}
-                  nowMs={presentationNowMs}
                 />
               </>
             }
