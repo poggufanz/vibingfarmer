@@ -693,7 +693,7 @@ describe('ingestAgentIndexPage — canonical router deployment order', () => {
 })
 
 describe('ingestAgentIndexPage — duplicate/replay safety', () => {
-  it('a later duplicate Deployed event for an already-decoded agent cannot change its owner', async () => {
+  it('rejects a conflicting same-agent Deployed event in the same page instead of silently dropping it', async () => {
     const store = freshStore()
     const start = ROUTER_V1.coverageStartLedger
     const first = deployedRecord({
@@ -710,12 +710,14 @@ describe('ingestAgentIndexPage — duplicate/replay safety', () => {
       pagingToken: 'different-token',
     })
     const es = fakeEventSource({ events: [first, spoof], oldestAvailableLedger: start })
-    await ingestAgentIndexPage({
-      source: ROUTER_V1,
-      store,
-      eventSource: es,
-      finalizedLedger: start + 10,
-    })
+    await expect(
+      ingestAgentIndexPage({
+        source: ROUTER_V1,
+        store,
+        eventSource: es,
+        finalizedLedger: start + 10,
+      })
+    ).rejects.toThrow(/immutable agent membership identity conflict/)
     const ownedByA = await store.readOwnerMemberships({
       networkId: ROUTER_V1.networkId,
       owner: OWNER_A,
@@ -724,8 +726,12 @@ describe('ingestAgentIndexPage — duplicate/replay safety', () => {
       networkId: ROUTER_V1.networkId,
       owner: OWNER_B,
     })
-    expect(ownedByA.map((r) => r.address)).toEqual([AGENT_A])
+    expect(ownedByA).toEqual([])
     expect(ownedByB).toEqual([])
+    const { sources } = await store.readCoverage({ networkId: ROUTER_V1.networkId })
+    expect(sources).toMatchObject([
+      { status: 'error', lastErrorMessage: 'AGENT_INDEX_MEMBERSHIP_CONFLICT' },
+    ])
   })
 
   it('cursor replay across two calls never corrupts an already-recorded agent (idempotent overlap)', async () => {

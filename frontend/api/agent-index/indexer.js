@@ -513,7 +513,32 @@ export async function ingestAgentIndexPage({
       if (seenPagingToken.has(decoded.pagingToken)) continue
       seenPagingToken.add(decoded.pagingToken)
     }
-    if (!byAgent.has(decoded.agentAddress)) byAgent.set(decoded.agentAddress, decoded)
+    const priorSamePage = byAgent.get(decoded.agentAddress)
+    if (!priorSamePage) {
+      byAgent.set(decoded.agentAddress, decoded)
+      continue
+    }
+    const priorIdentity = immutableMembershipIdentity(source, priorSamePage)
+    const nextIdentity = immutableMembershipIdentity(source, decoded)
+    const sameIdentity =
+      priorIdentity.ownerAddress === nextIdentity.ownerAddress &&
+      priorIdentity.creatorAddress === nextIdentity.creatorAddress &&
+      priorIdentity.creationLedger === nextIdentity.creationLedger &&
+      priorIdentity.creationTx === nextIdentity.creationTx &&
+      priorIdentity.grantTxHash === nextIdentity.grantTxHash &&
+      priorIdentity.runId === nextIdentity.runId
+    if (sameIdentity) continue
+    const error = new AgentIndexConflictError(
+      `immutable agent membership identity conflict for ${decoded.agentAddress}`
+    )
+    await store.recordSourceError({
+      sourceId,
+      networkId: source.networkId,
+      creatorAddress: source.address,
+      fromLedger,
+      message: sourceErrorCode(error),
+    })
+    throw error
   }
   const ordinalByTx = new Map()
   if (source.kind === 'funding-router') {
