@@ -273,7 +273,7 @@ async function main() {
 
   const recSim = await server.simulateTransaction(callRaw)
   if (rpc.Api.isSimulationError(recSim)) {
-    const { auth, label } = classifyError(recSim.error)
+    const { label } = classifyError(recSim.error)
     console.log(`\nrecording sim failed${label} (no auth attached yet) — vault path, not the passkey gate.`)
     console.log('  error:', recSim.error)
     console.log('  (Fund + approve the smart account, or use the pre-seeded demo agent, then re-run.)')
