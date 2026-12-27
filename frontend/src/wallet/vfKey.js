@@ -22,10 +22,13 @@ export function getVfApiKey(storage = defaultStorage()) {
 
 export function setVfApiKey(value, storage = defaultStorage()) {
   try {
+    if (!storage) return false
     const v = (value || '').trim()
-    if (v) storage?.setItem(STORAGE_KEY, v)
-    else storage?.removeItem(STORAGE_KEY)
+    if (v) storage.setItem(STORAGE_KEY, v)
+    else storage.removeItem(STORAGE_KEY)
+    return true
   } catch {
     /* quota/private mode — key just won't persist */
+    return false
   }
 }
