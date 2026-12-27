@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import handler, {
   dispenseToken,
+  FaucetError,
+  isMissingTrustlineSimError,
   CAP_BASE_UNITS,
   effectiveAmount,
   reserveDaily,
@@ -51,11 +53,16 @@ beforeEach(() => {
 })
 
 describe('/api/faucet handler', () => {
-  it('returns 503 configured:false when VF_FAUCET_SECRET is unset', async () => {
+  it('returns 503 configured:false with structured code and retryAfterSeconds when VF_FAUCET_SECRET is unset', async () => {
     const res = mockRes()
     await handler(mockReq({ action: 'dispense', to: 'CACCT' }), res)
     expect(res.statusCode).toBe(503)
-    expect(JSON.parse(res.body)).toMatchObject({ configured: false })
+    expect(Number(res.headers['Retry-After'])).toBeGreaterThanOrEqual(1)
+    expect(JSON.parse(res.body)).toMatchObject({
+      configured: false,
+      code: 'FAUCET_NOT_CONFIGURED',
+      retryAfterSeconds: 60,
+    })
   })
 
   it('rejects a disallowed origin (403)', async () => {
@@ -430,7 +437,7 @@ describe('faucet handler durable gating', () => {
     }
   }
 
-  it('429 + Retry-After when the durable daily cap is reached (no dispense attempted)', async () => {
+  it('429 + Retry-After + structured code/retryAfterSeconds when the durable recipient daily cap is reached (no dispense attempted)', async () => {
     process.env.VF_FAUCET_SECRET = 'SSECRET'
     process.env.SOROBAN_TOKEN_ADDRESS = 'CTOKEN'
     const db = faucetD1WithSqlite()
@@ -443,8 +450,43 @@ describe('faucet handler durable gating', () => {
     const res = pagesRes()
     await handler(pagesReq(db, { body: { action: 'dispense', to } }), res)
     expect(res.statusCode).toBe(429)
-    expect(Number(res.headers['Retry-After'])).toBeGreaterThanOrEqual(1)
-    expect(JSON.parse(res.body)).toMatchObject({ error: 'Daily faucet cap reached' })
+    const retryAfter = Number(res.headers['Retry-After'])
+    expect(retryAfter).toBeGreaterThanOrEqual(1)
+    expect(JSON.parse(res.body)).toMatchObject({
+      error: 'Daily faucet cap reached',
+      code: 'FAUCET_RECIPIENT_DAILY_CAP',
+      retryAfterSeconds: retryAfter,
+    })
+  })
+
+  it('503 + Retry-After + structured code/retryAfterSeconds when the durable global daily cap is reached', async () => {
+    process.env.VF_FAUCET_SECRET = 'SSECRET'
+    process.env.SOROBAN_TOKEN_ADDRESS = 'CTOKEN'
+    const db = faucetD1WithSqlite()
+    const now = Date.now()
+    // Fill global cap to 4950 (16 × 300 + 150) so a fresh recipient asking for 100 hits the global cap.
+    for (let i = 0; i < 16; i++) {
+      expect(await reserveSpendDurable(`gFill${i}`, PER_RECIPIENT_DAILY_CAP, { db, now })).toEqual({
+        ok: true,
+      })
+    }
+    expect(await reserveSpendDurable('gFillExtra', tok(150), { db, now })).toEqual({ ok: true })
+    const freshRecipient = 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU'
+    const res = pagesRes()
+    await handler(
+      pagesReq(db, {
+        body: { action: 'dispense', to: freshRecipient, amount: tok(100).toString() },
+      }),
+      res
+    )
+    expect(res.statusCode).toBe(503)
+    const retryAfter = Number(res.headers['Retry-After'])
+    expect(retryAfter).toBeGreaterThanOrEqual(1)
+    expect(JSON.parse(res.body)).toMatchObject({
+      error: 'Global daily faucet cap reached',
+      code: 'FAUCET_GLOBAL_DAILY_CAP',
+      retryAfterSeconds: retryAfter,
+    })
   })
 
   it('503 + Retry-After fail-closed without D1 in production (no memory fallback)', async () => {
@@ -507,4 +549,84 @@ describe('/api/faucet amount validation', () => {
       log.mockRestore()
     }
   )
+})
+
+describe('NO_USDC_TRUSTLINE detection', () => {
+  const G_ADDR = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+  const C_ADDR = 'CAQCFVLOBK5GIULPNZRGATJJMIZL5BSP7X5YJVMGCPTUEPFM4AVSRCJU'
+
+  it('detects missing trustline from SAC simulation error text and G-account MissingValue', () => {
+    expect(
+      isMissingTrustlineSimError(
+        {
+          error: 'HostError: Error(Storage, MissingValue): trustline entry is missing for account',
+        },
+        G_ADDR
+      )
+    ).toBe(true)
+    expect(
+      isMissingTrustlineSimError({ error: 'HostError: Error(Storage, MissingValue)' }, G_ADDR)
+    ).toBe(true)
+    expect(isMissingTrustlineSimError({ error: 'op_no_trust' }, G_ADDR)).toBe(true)
+    // Generic MissingValue on a C-contract without trustline text is NOT misclassified as NO_USDC_TRUSTLINE.
+    expect(
+      isMissingTrustlineSimError({ error: 'HostError: Error(Storage, MissingValue)' }, C_ADDR)
+    ).toBe(false)
+  })
+
+  it('dispenseToken throws FaucetError with code NO_USDC_TRUSTLINE and statusCode 400 on missing trustline sim error', async () => {
+    const sdk = {
+      Keypair: { fromSecret: () => ({ publicKey: () => 'GDEPLOYER', sign: vi.fn() }) },
+      TransactionBuilder: vi.fn(function () {
+        return {
+          addOperation() {
+            return this
+          },
+          setTimeout() {
+            return this
+          },
+          build: () => ({ sign: vi.fn() }),
+        }
+      }),
+      Contract: vi.fn(function () {
+        return { call: vi.fn(() => ({})) }
+      }),
+      Address: { fromString: () => ({ toScVal: () => ({}) }) },
+      xdr: {
+        ScVal: { scvI128: () => ({}) },
+        Int128Parts: vi.fn(),
+        Int64: { fromString: () => 0n },
+        Uint64: { fromString: vi.fn(() => 0n) },
+      },
+      BASE_FEE: '100',
+      rpc: {
+        Api: { isSimulationError: () => true },
+        assembleTransaction: vi.fn(),
+      },
+    }
+    const rpcServer = {
+      getAccount: vi.fn(async () => ({})),
+      simulateTransaction: vi.fn(async () => ({
+        error: 'HostError: Error(Storage, MissingValue) trustline entry is missing for account',
+      })),
+    }
+
+    let caught
+    try {
+      await dispenseToken({
+        secret: 'SSECRET',
+        token: 'CTOKEN',
+        to: G_ADDR,
+        amount: tok(10),
+        passphrase: 'Test SDF Network ; September 2015',
+        sdk,
+        rpcServer,
+      })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(FaucetError)
+    expect(caught.code).toBe('NO_USDC_TRUSTLINE')
+    expect(caught.statusCode).toBe(400)
+  })
 })

@@ -10,6 +10,10 @@ import {
   planFullExit,
   planPartialExit,
   planRevoke,
+  planPresetWithdraw,
+  recordPartialWithdrawPnl,
+  executePresetPartialWithdraw,
+  WITHDRAW_PRESET_BPS,
   ownerActionOutcome,
   reconcileOwnerAction,
   confirmationsCopy,
@@ -18,6 +22,8 @@ import {
   signaturesForSweep,
   friendlyOwnerActionError,
 } from '../ownerActions.js'
+import { BASE_CROSS_CHAIN_AVAILABLE } from '../../base/config.js'
+import { loadDepositLedger, recordDepositLedger } from '../../store/positionsStore.js'
 import { MAX_AGENTS_PER_SWEEP } from '../../stellar/exit.js'
 import { OwnerActionSubmissionError } from '../../stellar/ownerAuthorization.js'
 
@@ -933,5 +939,281 @@ describe('reconcileOwnerAction — duplicate fresh rows', () => {
     })
     expect(out.complete).toBe(false)
     expect(out.status).toBe('partial')
+  })
+})
+
+describe('planPresetWithdraw (#36 — 25% / 50% / 75% / Max)', () => {
+  const NOW_SEC = 1_700_000_000
+
+  const activeAgent = (address, maxUnits) => ({
+    address,
+    scopeReadStatus: 'ok',
+    revoked: false,
+    expiry: NOW_SEC + 3600,
+    maxUnits,
+  })
+
+  test('exports canonical preset bps [2500, 5000, 7500, 10000] and preserves Base gating', () => {
+    expect(WITHDRAW_PRESET_BPS).toEqual([2500, 5000, 7500, 10000])
+    expect(BASE_CROSS_CHAIN_AVAILABLE).toBe(false)
+  })
+
+  test.each([
+    [2500, 25_000_000n, 12_500_000n, 37_500_000n],
+    [5000, 50_000_000n, 25_000_000n, 75_000_000n],
+    [7500, 75_000_000n, 37_500_000n, 112_500_000n],
+  ])(
+    'preset %i bps computes proportional legs for active agents only',
+    (pctBps, expectedA, expectedB, expectedTotal) => {
+      const plan = planPresetWithdraw({
+        agents: [activeAgent('CA1', 100_000_000n), activeAgent('CA2', 50_000_000n)],
+        pctBps,
+        nowSec: NOW_SEC,
+        relayAvailable: true,
+      })
+      expect(plan.ok).toBe(true)
+      expect(plan.mode).toBe('partial')
+      expect(plan.route).toBe('partialWithdrawMulti')
+      expect(plan.legs).toEqual([
+        { agentAddress: 'CA1', amountUnits: expectedA },
+        { agentAddress: 'CA2', amountUnits: expectedB },
+      ])
+      expect(plan.totalUnits).toBe(expectedTotal)
+      expect(plan.excludedAgents).toEqual([])
+      expect(plan.unknownScopeAgents).toEqual([])
+      expect(plan.baseFullUnwindOnly).toBe(true)
+      expect(plan.baseCrossChainAvailable).toBe(false)
+    }
+  )
+
+  test('separates revoked/expired into excludedAgents and scopeReadStatus !== ok into unknownScopeAgents', () => {
+    const plan = planPresetWithdraw({
+      agents: [
+        activeAgent('CA_ACTIVE', 100_000_000n),
+        {
+          address: 'CA_REVOKED',
+          scopeReadStatus: 'ok',
+          revoked: true,
+          expiry: NOW_SEC + 3600,
+          maxUnits: 80_000_000n,
+        },
+        {
+          address: 'CA_EXPIRED',
+          scopeReadStatus: 'ok',
+          revoked: false,
+          expiry: NOW_SEC - 10,
+          maxUnits: 60_000_000n,
+        },
+        {
+          address: 'CA_UNKNOWN',
+          scopeReadStatus: 'error',
+          revoked: false,
+          expiry: NOW_SEC + 3600,
+          maxUnits: 40_000_000n,
+        },
+      ],
+      pctBps: 5000,
+      nowSec: NOW_SEC,
+      relayAvailable: true,
+    })
+
+    expect(plan.ok).toBe(true)
+    expect(plan.legs).toEqual([{ agentAddress: 'CA_ACTIVE', amountUnits: 50_000_000n }])
+    expect(plan.excludedAgents).toEqual([
+      expect.objectContaining({
+        address: 'CA_REVOKED',
+        reason: 'revoked',
+        guidance: 'use-full-exit',
+      }),
+      expect.objectContaining({
+        address: 'CA_EXPIRED',
+        reason: 'expired',
+        guidance: 'use-full-exit',
+      }),
+    ])
+    expect(plan.unknownScopeAgents).toEqual([
+      expect.objectContaining({ address: 'CA_UNKNOWN', reason: 'scope-unknown' }),
+    ])
+  })
+
+  test('preset 10000 bps (Max) routes to full-exit (exit_router.sweep), NOT partialWithdrawMulti, and includes revoked/expired agents', () => {
+    const plan = planPresetWithdraw({
+      agents: [
+        activeAgent('CA_ACTIVE', 100_000_000n),
+        { address: 'CA_REVOKED', scopeReadStatus: 'ok', revoked: true, expiry: 0 },
+        { address: 'CA_EXPIRED', scopeReadStatus: 'ok', revoked: false, expiry: NOW_SEC - 5 },
+      ],
+      pctBps: 10000,
+      nowSec: NOW_SEC,
+      relayAvailable: false, // full-exit does not require relay for G owner
+    })
+    expect(plan.ok).toBe(true)
+    expect(plan.mode).toBe('full-exit')
+    expect(plan.route).toBe('exit_router.sweep')
+    expect(plan.legs).toEqual([])
+    expect(plan.targets.map((t) => t.address)).toEqual(['CA_ACTIVE', 'CA_REVOKED', 'CA_EXPIRED'])
+    expect(plan.batches).toEqual([['CA_ACTIVE', 'CA_REVOKED', 'CA_EXPIRED']])
+    expect(plan.baseFullUnwindOnly).toBe(true)
+    expect(plan.baseCrossChainAvailable).toBe(false)
+  })
+
+  test('rejects partial presets up front with relay-unavailable when relayAvailable is false', () => {
+    const plan = planPresetWithdraw({
+      agents: [activeAgent('CA1', 100_000_000n)],
+      pctBps: 2500,
+      nowSec: NOW_SEC,
+      relayAvailable: false,
+    })
+    expect(plan.ok).toBe(false)
+    expect(plan.reason).toBe('relay-unavailable')
+    expect(plan.legs).toEqual([])
+  })
+})
+
+describe('executePresetPartialWithdraw & PnL idempotency (#36 / #39 readiness)', () => {
+  const OWNER = 'GOWNER_PRESET'
+  const AGENT = 'CAGENT_PRESET'
+
+  function withMemoryLocalStorage(fn) {
+    const store = new Map()
+    const prev = globalThis.localStorage
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => void store.set(k, String(v)),
+      removeItem: (k) => void store.delete(k),
+    }
+    return Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        globalThis.localStorage = prev
+      })
+  }
+
+  test('rejects up front with relay-unavailable when getRelayerAddress returns null (submits zero legs)', async () => {
+    const plan = planPresetWithdraw({
+      agents: [
+        {
+          address: AGENT,
+          scopeReadStatus: 'ok',
+          revoked: false,
+          expiry: 2_000_000_000,
+          maxUnits: 100_000_000n,
+        },
+      ],
+      pctBps: 5000,
+      nowSec: 1_700_000_000,
+      relayAvailable: true,
+    })
+    const partialWithdrawMulti = vi.fn()
+    const out = await executePresetPartialWithdraw({
+      owner: OWNER,
+      plan,
+      deps: {
+        getRelayerAddress: async () => null,
+        partialWithdrawMulti,
+      },
+    })
+    expect(out.ok).toBe(false)
+    expect(out.reason).toBe('relay-unavailable')
+    expect(partialWithdrawMulti).not.toHaveBeenCalled()
+  })
+
+  test('redeem-succeeded + transfer-failed leg reduces principal once (idempotent by redeemHash) and invokes syncPnlTx', async () => {
+    await withMemoryLocalStorage(async () => {
+      // Seed 1000 principal units -> withdrawing 25% of shares (25 of 100) leaves ceil(1000 * 75 / 100) = 750.
+      recordDepositLedger(OWNER, {
+        agent: AGENT,
+        shares: '100',
+        assetsIn: '1000',
+        ppsAtDeposit: '10000000',
+        txHash: 'H_DEP',
+      })
+
+      const partialFailureError = Object.assign(
+        new Error('Redeemed into agent but transfer failed'),
+        {
+          sharesBefore: 100n,
+          redeemedShares: 25n,
+          redeemHash: 'H_REDEEM_PARTIAL_1',
+        }
+      )
+
+      const plan = planPresetWithdraw({
+        agents: [
+          {
+            address: AGENT,
+            scopeReadStatus: 'ok',
+            revoked: false,
+            expiry: 2_000_000_000,
+            maxUnits: 100_000_000n,
+          },
+        ],
+        pctBps: 2500,
+        nowSec: 1_700_000_000,
+        relayAvailable: true,
+      })
+
+      const syncPnlTx = vi.fn(async () => {})
+      const syncedHashes = new Set()
+      const multiResult = {
+        results: [
+          {
+            agentAddress: AGENT,
+            amountUnits: 25_000_000n,
+            ok: false,
+            error: partialFailureError,
+          },
+        ],
+        queued: [
+          {
+            agentAddress: AGENT,
+            amountUnits: 25_000_000n,
+            ok: false,
+            error: partialFailureError,
+          },
+        ],
+      }
+
+      const first = await executePresetPartialWithdraw({
+        owner: OWNER,
+        plan,
+        syncPnlTx,
+        syncedHashes,
+        deps: {
+          getRelayerAddress: async () => 'GRELAYER',
+          partialWithdrawMulti: async () => multiResult,
+        },
+      })
+
+      expect(first.ok).toBe(false)
+      expect(first.syncedPnlHashes).toEqual(['H_REDEEM_PARTIAL_1'])
+      expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('750')
+      expect(syncPnlTx).toHaveBeenCalledTimes(1)
+      expect(syncPnlTx).toHaveBeenCalledWith({
+        networkId: 'stellar-testnet',
+        txHash: 'H_REDEEM_PARTIAL_1',
+        agentAddress: AGENT,
+        sharesBefore: '100',
+        redeemedShares: '25',
+      })
+
+      // Calling recordPartialWithdrawPnl a second time with the SAME redeemHash (even with a fresh syncedHashes Set)
+      // MUST NOT reduce principal a second time.
+      await recordPartialWithdrawPnl({
+        owner: OWNER,
+        results: multiResult.results,
+        syncPnlTx,
+        syncedHashes,
+      })
+      expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('750')
+      expect(syncPnlTx).toHaveBeenCalledTimes(1)
+
+      // Even with a fresh syncedHashes Set (simulating page reload), positionsStore keeps principal at 750.
+      await recordPartialWithdrawPnl({
+        owner: OWNER,
+        results: multiResult.results,
+      })
+      expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('750')
+    })
   })
 })

@@ -206,13 +206,7 @@ export function effectiveAmount(amount) {
   return clampAmount(parseAmount(amount) ?? 0n)
 }
 
-/**
- * Reserve `amount` for `to` against daily caps. Returns false (and records nothing) if exceeded.
- * DEV-ONLY fallback: plain non-production Vite development without a D1 binding. Rolling
- * 24h windows, resets on cold start, diverges per isolate. Prod/staging and Pages requests
- * use reserveSpendDurable instead and fail closed without VF_DB.
- */
-export function reserveDaily(to, amount, now = Date.now()) {
+function reserveDailyDetailed(to, amount, now = Date.now()) {
   if (now - _globalWindowStart > DAY_MS) {
     _globalWindowStart = now
     _globalTotal = 0n
@@ -220,14 +214,52 @@ export function reserveDaily(to, amount, now = Date.now()) {
   const rec = _spent.get(to)
   const valid = rec && now - rec.windowStart <= DAY_MS
   const prior = valid ? rec.total : 0n
-  if (prior + amount > PER_RECIPIENT_DAILY_CAP) return false
-  if (_globalTotal + amount > GLOBAL_DAILY_CAP) return false
+  if (prior + amount > PER_RECIPIENT_DAILY_CAP) {
+    return { ok: false, scope: 'recipient', retryAfterSecs: faucetDayRetryAfter(now) }
+  }
+  if (_globalTotal + amount > GLOBAL_DAILY_CAP) {
+    return { ok: false, scope: 'global', retryAfterSecs: faucetDayRetryAfter(now) }
+  }
   _spent.set(to, { total: prior + amount, windowStart: valid ? rec.windowStart : now })
   _globalTotal += amount
-  return true
+  return { ok: true }
 }
 
-export class FaucetError extends Error {}
+/**
+ * Reserve `amount` for `to` against daily caps. Returns false (and records nothing) if exceeded.
+ * DEV-ONLY fallback: plain non-production Vite development without a D1 binding. Rolling
+ * 24h windows, resets on cold start, diverges per isolate. Prod/staging and Pages requests
+ * use reserveSpendDurable instead and fail closed without VF_DB.
+ */
+export function reserveDaily(to, amount, now = Date.now()) {
+  return reserveDailyDetailed(to, amount, now).ok
+}
+
+export class FaucetError extends Error {
+  constructor(message, { code = 'VF_FAUCET_FAILED', statusCode = 502 } = {}) {
+    super(message)
+    this.name = 'FaucetError'
+    this.code = code
+    this.statusCode = statusCode
+  }
+}
+
+/**
+ * Detect whether a Soroban SAC `transfer` simulation error indicates a classic G account
+ * lacks the USDC trustline (e.g. `trustline entry is missing for account`, `op_no_trust`,
+ * or `Error(Storage, MissingValue)` when transferring to a G account).
+ */
+export function isMissingTrustlineSimError(sim, recipient) {
+  const rawError = typeof sim === 'string' ? sim : String(sim?.error ?? '')
+  const eventsText = Array.isArray(sim?.events)
+    ? sim.events.map((e) => (typeof e === 'string' ? e : String(e?.toString?.() ?? ''))).join(' ')
+    : ''
+  const combined = `${rawError} ${eventsText}`
+  if (/trustline|op_no_trust|no_trust/i.test(combined)) return true
+  const isClassicG = typeof recipient === 'string' && recipient.startsWith('G')
+  if (isClassicG && /Error\(Storage,\s*MissingValue\)/i.test(combined)) return true
+  return false
+}
 
 /**
  * transfer(from=treasury, to, amount) of the SAC token; treasury (secret) signs the source.
@@ -264,7 +296,15 @@ export async function dispenseToken({
     .setTimeout(60)
     .build()
   const sim = await rpcServer.simulateTransaction(raw)
-  if (rpc.Api.isSimulationError(sim)) throw new FaucetError(`faucet sim failed: ${sim.error}`)
+  if (rpc.Api.isSimulationError(sim)) {
+    if (isMissingTrustlineSimError(sim, to)) {
+      throw new FaucetError('Recipient account is missing a USDC trustline', {
+        code: 'NO_USDC_TRUSTLINE',
+        statusCode: 400,
+      })
+    }
+    throw new FaucetError(`faucet sim failed: ${sim.error}`)
+  }
   const prepared = rpc.assembleTransaction(raw, sim).build()
   prepared.sign(kp)
   const sent = await rpcServer.sendTransaction(prepared)
@@ -295,15 +335,23 @@ function retryAfterSecs(value, fallback = 60) {
   const secs = Math.ceil(Number(value))
   return Number.isSafeInteger(secs) && secs >= 1 ? secs : fallback
 }
-function tooMany(res, msg, retryAfter = 60) {
+function tooMany(res, msg, retryAfter = 60, code = 'FAUCET_RECIPIENT_DAILY_CAP') {
+  const secs = retryAfterSecs(retryAfter)
   res.statusCode = 429
-  res.setHeader('Retry-After', String(retryAfterSecs(retryAfter)))
-  return res.end(JSON.stringify({ error: msg }))
+  res.setHeader('Retry-After', String(secs))
+  return res.end(JSON.stringify({ error: msg, code, retryAfterSeconds: secs }))
 }
-function faucetUnavailable(res, retryAfter = 60) {
+function faucetUnavailable(
+  res,
+  retryAfter = 60,
+  code = 'FAUCET_UNAVAILABLE',
+  msg = 'Faucet unavailable',
+  extra = {}
+) {
+  const secs = retryAfterSecs(retryAfter)
   res.statusCode = 503
-  res.setHeader('Retry-After', String(retryAfterSecs(retryAfter)))
-  return res.end(JSON.stringify({ error: 'Faucet unavailable' }))
+  res.setHeader('Retry-After', String(secs))
+  return res.end(JSON.stringify({ error: msg, code, retryAfterSeconds: secs, ...extra }))
 }
 function ensureFaucetRetryAfter(res, fallback = 60) {
   // Every 429/503 on this cost-bearing path must include Retry-After so clients back off
@@ -329,11 +377,26 @@ async function reserveSpend(req, res, to, amount) {
   const db = faucetDb(req)
   if (!db) {
     if (faucetHasPagesEnv(req) || faucetProduction(req)) {
-      faucetUnavailable(res)
+      faucetUnavailable(res, 60, 'FAUCET_UNAVAILABLE')
       return false
     }
-    if (!reserveDaily(to, amount, now)) {
-      tooMany(res, 'Daily faucet cap reached', faucetDayRetryAfter(now))
+    const devOut = reserveDailyDetailed(to, amount, now)
+    if (!devOut.ok) {
+      if (devOut.scope === 'global') {
+        faucetUnavailable(
+          res,
+          devOut.retryAfterSecs,
+          'FAUCET_GLOBAL_DAILY_CAP',
+          'Global daily faucet cap reached'
+        )
+      } else {
+        tooMany(
+          res,
+          'Daily faucet cap reached',
+          devOut.retryAfterSecs,
+          'FAUCET_RECIPIENT_DAILY_CAP'
+        )
+      }
       return false
     }
     return true
@@ -342,11 +405,20 @@ async function reserveSpend(req, res, to, amount) {
   try {
     out = await reserveSpendDurable(to, amount, { db, now })
   } catch {
-    faucetUnavailable(res)
+    faucetUnavailable(res, 60, 'FAUCET_UNAVAILABLE')
     return false
   }
   if (!out.ok) {
-    tooMany(res, 'Daily faucet cap reached', out.retryAfterSecs)
+    if (out.scope === 'global') {
+      faucetUnavailable(
+        res,
+        out.retryAfterSecs,
+        'FAUCET_GLOBAL_DAILY_CAP',
+        'Global daily faucet cap reached'
+      )
+    } else {
+      tooMany(res, 'Daily faucet cap reached', out.retryAfterSecs, 'FAUCET_RECIPIENT_DAILY_CAP')
+    }
     return false
   }
   return true
@@ -369,9 +441,9 @@ export default async function handler(req, res) {
 
   const secret = FAUCET_SECRET(req)
   if (!secret) {
-    res.statusCode = 503
-    res.setHeader('Retry-After', '60')
-    return res.end(JSON.stringify({ error: 'Faucet not configured', configured: false }))
+    return faucetUnavailable(res, 60, 'FAUCET_NOT_CONFIGURED', 'Faucet not configured', {
+      configured: false,
+    })
   }
   try {
     let body
@@ -387,9 +459,9 @@ export default async function handler(req, res) {
     if (typeof body.to !== 'string' || !body.to) return bad(res, 'Invalid recipient')
     const token = TOKEN_ADDR(req)
     if (!token) {
-      res.statusCode = 503
-      res.setHeader('Retry-After', '60')
-      return res.end(JSON.stringify({ error: 'Faucet token unset', configured: false }))
+      return faucetUnavailable(res, 60, 'FAUCET_NOT_CONFIGURED', 'Faucet token unset', {
+        configured: false,
+      })
     }
     const mod = await import('@stellar/stellar-sdk')
     // Accept a Soroban smart account (C, passkey wallet) OR a classic ed25519 account (G,
@@ -424,7 +496,16 @@ export default async function handler(req, res) {
       rpcServer,
     })
     return res.end(JSON.stringify(out))
-  } catch {
+  } catch (err) {
+    if (err instanceof FaucetError && err.statusCode === 400 && err.code === 'NO_USDC_TRUSTLINE') {
+      res.statusCode = 400
+      return res.end(
+        JSON.stringify({
+          error: 'Recipient account is missing a USDC trustline',
+          code: 'NO_USDC_TRUSTLINE',
+        })
+      )
+    }
     console.error('[api/faucet] FAUCET_REQUEST_FAILED')
     res.statusCode = 502
     return res.end(JSON.stringify({ error: 'Faucet failed', code: 'VF_FAUCET_FAILED' }))

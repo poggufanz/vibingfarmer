@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { getTestUsdc, PER_CALL_BASE_UNITS } from '../faucet.js'
+import { getTestUsdc, FaucetClientError, PER_CALL_BASE_UNITS } from '../faucet.js'
 
 const tok = (n) => BigInt(n) * 10n ** 7n
 const okRes = (hash = 'H') => ({
@@ -77,5 +77,88 @@ describe('getTestUsdc status verification', () => {
     await expect(getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })).rejects.toThrow(
       /PENDING|not confirm/i
     )
+  })
+})
+
+describe('getTestUsdc structured error contracts', () => {
+  it('parses code and retryAfterSeconds on 429 recipient daily cap', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '3600' : null) },
+      text: async () =>
+        JSON.stringify({
+          error: 'Daily faucet cap reached',
+          code: 'FAUCET_RECIPIENT_DAILY_CAP',
+          retryAfterSeconds: 3600,
+        }),
+    }))
+    const out = await getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })
+    expect(out).toMatchObject({
+      dispensed: 0n,
+      calls: 0,
+      capped: true,
+      code: 'FAUCET_RECIPIENT_DAILY_CAP',
+      retryAfterSeconds: 3600,
+    })
+  })
+
+  it('falls back to Retry-After header when 429 JSON omits retryAfterSeconds', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '45' : null) },
+      text: async () => JSON.stringify({ error: 'Too many requests' }),
+    }))
+    const out = await getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })
+    expect(out.capped).toBe(true)
+    expect(out.code).toBe('FAUCET_RATE_LIMITED')
+    expect(out.retryAfterSeconds).toBe(45)
+  })
+
+  it('throws FaucetClientError with code NO_USDC_TRUSTLINE and status 400', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 400,
+      text: async () =>
+        JSON.stringify({
+          error: 'Recipient account is missing a USDC trustline',
+          code: 'NO_USDC_TRUSTLINE',
+        }),
+    }))
+    let caught
+    try {
+      await getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(FaucetClientError)
+    expect(caught.status).toBe(400)
+    expect(caught.code).toBe('NO_USDC_TRUSTLINE')
+    expect(caught.retryAfterSeconds).toBeNull()
+  })
+
+  it('throws FaucetClientError with code and retryAfterSeconds on 503 global daily cap', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 503,
+      headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '7200' : null) },
+      text: async () =>
+        JSON.stringify({
+          error: 'Global daily faucet cap reached',
+          code: 'FAUCET_GLOBAL_DAILY_CAP',
+          retryAfterSeconds: 7200,
+        }),
+    }))
+    let caught
+    try {
+      await getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })
+    } catch (err) {
+      caught = err
+    }
+    expect(caught).toBeInstanceOf(FaucetClientError)
+    expect(caught.status).toBe(503)
+    expect(caught.code).toBe('FAUCET_GLOBAL_DAILY_CAP')
+    expect(caught.retryAfterSeconds).toBe(7200)
   })
 })

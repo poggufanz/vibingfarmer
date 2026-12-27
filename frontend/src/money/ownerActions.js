@@ -11,6 +11,14 @@
 // revokeAgentOnChain, stellar/partialWithdraw.js) already routes through it. Consuming that
 // interface, not re-inventing a second G/C router, is the whole point of this file's existence.
 import { MAX_AGENTS_PER_SWEEP } from '../stellar/exit.js'
+import {
+  partialWithdrawMulti as _partialWithdrawMulti,
+  planProportionalWithdraw,
+} from '../stellar/partialWithdraw.js'
+import { getRelayerAddress as _getRelayerAddress } from '../stellar/relay.js'
+import { applyPartialWithdrawalOutcome as _applyPartialWithdrawalOutcome } from '../store/positionsStore.js'
+import { BASE_CROSS_CHAIN_AVAILABLE } from '../base/config.js'
+import { NETWORK_IDS } from '../design/networks.js'
 import { nextReconciliationToken } from './freshness.js'
 
 // ---------------------------------------------------------------------------------------------
@@ -650,5 +658,423 @@ export async function reconcileOwnerAction({ action, result, readOwnerMoney, bef
     fresh,
     complete,
     retryAllowed: status === 'partial',
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Preset withdraw planning & execution (#36 — 25% / 50% / 75% / Max)
+// ---------------------------------------------------------------------------------------------
+
+export const WITHDRAW_PRESET_BPS = Object.freeze([2500, 5000, 7500, 10000])
+
+function isAgentExpired(expiry, nowSec) {
+  if (expiry == null) return false
+  try {
+    const exp = typeof expiry === 'bigint' ? expiry : BigInt(Math.trunc(Number(expiry)))
+    if (exp <= 0n) return false
+    return exp <= BigInt(Math.trunc(nowSec))
+  } catch {
+    return false
+  }
+}
+
+function resolveAgentMaxUnits(agent) {
+  if (agent?.maxUnits != null) {
+    try {
+      const units =
+        typeof agent.maxUnits === 'bigint' ? agent.maxUnits : BigInt(String(agent.maxUnits))
+      return units >= 0n ? units : null
+    } catch {
+      return null
+    }
+  }
+  const available = stellarVaultAmount(agent)
+  if (available?.units != null) {
+    try {
+      const units = BigInt(available.units)
+      return units >= 0n ? units : null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/**
+ * Unified preset withdraw planner for `25% (2500) | 50% (5000) | 75% (7500) | Max (10000)` bps.
+ *
+ * - `10000` bps (`Max`): routes to the full-exit path (`exit_router.sweep` / `owner_withdraw`),
+ *   NOT `partialWithdrawMulti`, so it uses fewer transactions and includes `revoked`/`expired`
+ *   agents.
+ * - `2500 | 5000 | 7500` bps:
+ *   - Rejects up front with `{ ok: false, reason: 'relay-unavailable' }` if `relayAvailable === false`.
+ *   - Active agents (`scopeReadStatus === 'ok' && !revoked && !expired`) feed
+ *     `planProportionalWithdraw` for `partialWithdrawMulti`.
+ *   - `revoked` / `expired` agents go into `excludedAgents[]` with explicit reason and guidance
+ *     to use full exit (`owner_withdraw`) — NEVER included in `partialWithdrawMulti`.
+ *   - `scopeReadStatus !== 'ok'` agents go into `unknownScopeAgents[]` — NEVER submitted blindly.
+ * - Base remains explicitly full-unwind only and gated by `BASE_CROSS_CHAIN_AVAILABLE`.
+ *
+ * @param {{
+ *   agents?: Array<object>,
+ *   pctBps: 2500|5000|7500|10000,
+ *   nowSec?: number,
+ *   now?: number,
+ *   relayAvailable?: boolean
+ * }} [p]
+ */
+export function planPresetWithdraw({
+  agents = [],
+  pctBps,
+  nowSec,
+  now = Date.now(),
+  relayAvailable = true,
+} = {}) {
+  const effectiveNowSec =
+    typeof nowSec === 'number' && Number.isFinite(nowSec) ? nowSec : Math.floor(now / 1000)
+
+  if (!WITHDRAW_PRESET_BPS.includes(pctBps)) {
+    return {
+      ok: false,
+      kind: 'preset-withdraw',
+      reason: 'invalid-preset',
+      pctBps,
+      legs: [],
+      excludedAgents: [],
+      unknownScopeAgents: [],
+      baseFullUnwindOnly: true,
+      baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+    }
+  }
+
+  const deduped = []
+  const seen = new Set()
+  for (const agent of agents || []) {
+    const address = agent?.address
+    if (!address || seen.has(address)) continue
+    seen.add(address)
+    deduped.push(agent)
+  }
+
+  // Max (100%): route to full-exit path (exit_router.sweep / owner_withdraw), never partialWithdrawMulti.
+  if (pctBps === 10000) {
+    const targets = deduped.map((agent) => ({
+      address: agent.address,
+      state: targetState(agent, agent, effectiveNowSec),
+    }))
+    const batches = chunk(
+      targets.map((t) => t.address),
+      MAX_AGENTS_PER_SWEEP
+    )
+    if (targets.length === 0) {
+      return {
+        ok: false,
+        kind: 'preset-withdraw',
+        mode: 'full-exit',
+        route: 'exit_router.sweep',
+        pctBps: 10000,
+        reason: 'no-agents',
+        targets: [],
+        batches: [],
+        expectedConfirmations: 0,
+        legs: [],
+        excludedAgents: [],
+        unknownScopeAgents: [],
+        baseFullUnwindOnly: true,
+        baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+      }
+    }
+    return {
+      ok: true,
+      kind: 'preset-withdraw',
+      mode: 'full-exit',
+      route: 'exit_router.sweep',
+      pctBps: 10000,
+      targets,
+      batches,
+      expectedConfirmations: batches.length,
+      legs: [],
+      excludedAgents: [],
+      unknownScopeAgents: [],
+      baseFullUnwindOnly: true,
+      baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+    }
+  }
+
+  // Partial presets (25% / 50% / 75%): relay-only. Fail up front when relay is unavailable.
+  if (relayAvailable === false) {
+    return {
+      ok: false,
+      kind: 'preset-withdraw',
+      mode: 'partial',
+      route: 'partialWithdrawMulti',
+      pctBps,
+      reason: 'relay-unavailable',
+      message: 'The gasless relay is unavailable — partial withdraw requires the relay.',
+      legs: [],
+      totalUnits: 0n,
+      skipped: 0,
+      excludedAgents: [],
+      unknownScopeAgents: [],
+      baseFullUnwindOnly: true,
+      baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+    }
+  }
+
+  const eligibleRows = []
+  const excludedAgents = []
+  const unknownScopeAgents = []
+
+  for (const agent of deduped) {
+    if (agent.scopeReadStatus !== 'ok') {
+      unknownScopeAgents.push({
+        address: agent.address,
+        reason: 'scope-unknown',
+        message:
+          "This agent's authorization status could not be confirmed — retry or use full exit.",
+      })
+      continue
+    }
+    if (agent.revoked) {
+      excludedAgents.push({
+        address: agent.address,
+        reason: 'revoked',
+        guidance: 'use-full-exit',
+        message: 'Revoked agents cannot use partial withdraw — use full exit (owner_withdraw).',
+      })
+      continue
+    }
+    if (isAgentExpired(agent.expiry, effectiveNowSec)) {
+      excludedAgents.push({
+        address: agent.address,
+        reason: 'expired',
+        guidance: 'use-full-exit',
+        message: 'Expired agents cannot use partial withdraw — use full exit (owner_withdraw).',
+      })
+      continue
+    }
+
+    const maxUnits = resolveAgentMaxUnits(agent)
+    if (maxUnits != null) {
+      eligibleRows.push({ address: agent.address, maxUnits })
+    }
+  }
+
+  if (eligibleRows.length === 0) {
+    return {
+      ok: false,
+      kind: 'preset-withdraw',
+      mode: 'partial',
+      route: 'partialWithdrawMulti',
+      pctBps,
+      reason: 'no-eligible-agents',
+      legs: [],
+      totalUnits: 0n,
+      skipped: 0,
+      excludedAgents,
+      unknownScopeAgents,
+      baseFullUnwindOnly: true,
+      baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+    }
+  }
+
+  const proportional = planProportionalWithdraw(eligibleRows, pctBps)
+  if (proportional.legs.length === 0) {
+    return {
+      ok: false,
+      kind: 'preset-withdraw',
+      mode: 'partial',
+      route: 'partialWithdrawMulti',
+      pctBps,
+      reason: 'dust-only',
+      legs: [],
+      totalUnits: 0n,
+      skipped: proportional.skipped,
+      excludedAgents,
+      unknownScopeAgents,
+      baseFullUnwindOnly: true,
+      baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+    }
+  }
+
+  return {
+    ok: true,
+    kind: 'preset-withdraw',
+    mode: 'partial',
+    route: 'partialWithdrawMulti',
+    pctBps,
+    legs: proportional.legs,
+    totalUnits: proportional.totalUnits,
+    totalUnitsString: proportional.totalUnits.toString(),
+    skipped: proportional.skipped,
+    excludedAgents,
+    unknownScopeAgents,
+    baseFullUnwindOnly: true,
+    baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+  }
+}
+
+function extractConfirmedRedeemEvidence(legResult) {
+  if (!legResult || typeof legResult !== 'object') return null
+  if (legResult.ok === true) {
+    if (legResult.sharesBefore == null || legResult.redeemedShares == null) return null
+    return {
+      agentAddress: legResult.agentAddress,
+      sharesBefore: String(legResult.sharesBefore),
+      redeemedShares: String(legResult.redeemedShares),
+      redeemHash: legResult.redeemHash ?? null,
+    }
+  }
+  const err = legResult.error
+  if (err && typeof err === 'object' && err.sharesBefore != null && err.redeemedShares != null) {
+    return {
+      agentAddress: legResult.agentAddress,
+      sharesBefore: String(err.sharesBefore),
+      redeemedShares: String(err.redeemedShares),
+      redeemHash: err.redeemHash ?? null,
+    }
+  }
+  return null
+}
+
+/**
+ * Record PnL principal reduction for settled `partialWithdrawMulti` leg results — idempotently
+ * by `redeemHash` via `positionsStore.applyPartialWithdrawalOutcome` (using `ceil(principal *
+ * remainingShares / sharesBefore)`), including partial-failure legs where redeem succeeded
+ * and transfer failed. Also invokes optional `onRedeemConfirmed` / `syncPnlTx` callbacks so
+ * Wave 2 (`POST /api/agent-index/pnl-sync`) can hook in cleanly.
+ */
+export async function recordPartialWithdrawPnl({
+  owner,
+  results = [],
+  networkId = NETWORK_IDS.STELLAR_TESTNET,
+  onRedeemConfirmed,
+  syncPnlTx,
+  syncedHashes = new Set(),
+  deps = {},
+} = {}) {
+  const { applyPartialWithdrawalOutcome = _applyPartialWithdrawalOutcome } = deps
+  const syncedPnlHashes = []
+  const pnlSyncErrors = []
+
+  for (const r of results || []) {
+    if (!r || !r.agentAddress) continue
+    applyPartialWithdrawalOutcome(owner, {
+      agent: r.agentAddress,
+      result: r.ok ? r : null,
+      error: r.ok ? null : r.error,
+    })
+
+    const evidence = extractConfirmedRedeemEvidence(r)
+    if (!evidence || !evidence.redeemHash) continue
+    const dedupeKey = `${String(owner || '').toLowerCase()}:${evidence.redeemHash}`
+    if (syncedHashes.has(dedupeKey)) continue
+    syncedHashes.add(dedupeKey)
+
+    const payload = {
+      networkId,
+      txHash: evidence.redeemHash,
+      agentAddress: evidence.agentAddress,
+      sharesBefore: evidence.sharesBefore,
+      redeemedShares: evidence.redeemedShares,
+    }
+    try {
+      if (typeof onRedeemConfirmed === 'function') await onRedeemConfirmed(payload)
+      if (typeof syncPnlTx === 'function') await syncPnlTx(payload)
+      syncedPnlHashes.push(evidence.redeemHash)
+    } catch (error) {
+      pnlSyncErrors.push({
+        txHash: evidence.redeemHash,
+        agentAddress: evidence.agentAddress,
+        error,
+      })
+    }
+  }
+
+  return { syncedPnlHashes, pnlSyncErrors }
+}
+
+/**
+ * Execute a planned partial preset withdraw via `partialWithdrawMulti`, guarding on relayer
+ * availability up front (rejecting with `{ ok: false, reason: 'relay-unavailable' }` without
+ * submitting any leg) and applying idempotent PnL principal reduction + optional `syncPnlTx`
+ * / `onRedeemConfirmed` callbacks for every confirmed redeem leg (including transfer-failed).
+ */
+export async function executePresetPartialWithdraw({
+  owner,
+  plan,
+  networkId = NETWORK_IDS.STELLAR_TESTNET,
+  vault,
+  token,
+  server,
+  activeAccount,
+  getCurrentActiveAccount,
+  signal,
+  onRedeemConfirmed,
+  syncPnlTx,
+  syncedHashes,
+  deps = {},
+}) {
+  if (!plan?.ok || plan.mode !== 'partial' || !Array.isArray(plan.legs) || plan.legs.length === 0) {
+    return {
+      ok: false,
+      reason: plan?.reason || 'invalid-plan',
+      results: [],
+      queued: [],
+      syncedPnlHashes: [],
+      pnlSyncErrors: [],
+    }
+  }
+
+  const {
+    getRelayerAddress = _getRelayerAddress,
+    partialWithdrawMulti = _partialWithdrawMulti,
+    applyPartialWithdrawalOutcome = _applyPartialWithdrawalOutcome,
+    ...multiDeps
+  } = deps
+
+  const relayer = await getRelayerAddress()
+  if (!relayer) {
+    return {
+      ok: false,
+      reason: 'relay-unavailable',
+      results: [],
+      queued: [],
+      syncedPnlHashes: [],
+      pnlSyncErrors: [],
+    }
+  }
+
+  const { results, queued } = await partialWithdrawMulti({
+    owner,
+    legs: plan.legs,
+    vault,
+    token,
+    server,
+    activeAccount,
+    getCurrentActiveAccount,
+    signal,
+    deps: {
+      getRelayerAddress: async () => relayer,
+      ...multiDeps,
+    },
+  })
+
+  const { syncedPnlHashes, pnlSyncErrors } = await recordPartialWithdrawPnl({
+    owner,
+    results,
+    networkId,
+    onRedeemConfirmed,
+    syncPnlTx,
+    syncedHashes,
+    deps: { applyPartialWithdrawalOutcome },
+  })
+
+  return {
+    ok: queued.length === 0,
+    results,
+    queued,
+    syncedPnlHashes,
+    pnlSyncErrors,
   }
 }
