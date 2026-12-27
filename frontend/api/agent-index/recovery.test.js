@@ -1060,6 +1060,57 @@ describe('selectBaseChildRecoveryAction (closed Base evidence table)', () => {
     })
   })
 
+  it('accepts nullable optional relayer hashes while still requiring a reconcile identity', () => {
+    const nullableUnknown = bundleWith(
+      ['cctp_burn', 'confirmed', evidenceFor('cctp_burn', 'confirmed')],
+      [
+        'cctp_attestation',
+        'confirmed',
+        evidenceFor('cctp_attestation', 'confirmed', { evidenceVersion: 2 }),
+      ],
+      ['cctp_mint', 'confirmed', evidenceFor('cctp_mint', 'confirmed')],
+      [
+        'base_deposit',
+        'unknown',
+        evidenceFor('base_deposit', 'unknown', {
+          userOpHash: null,
+          transactionHash: null,
+          reasonCode: 'send_result_unknown',
+        }),
+      ]
+    )
+    expect(selectBaseChildRecoveryAction(nullableUnknown)).toEqual({
+      action: 'poll-base-deposit',
+      phase: 'base_deposit',
+      reasonCode: 'base-deposit-pending',
+    })
+
+    const nullableBlocked = bundleWith(
+      ['cctp_burn', 'confirmed', evidenceFor('cctp_burn', 'confirmed')],
+      [
+        'cctp_attestation',
+        'confirmed',
+        evidenceFor('cctp_attestation', 'confirmed', { evidenceVersion: 2 }),
+      ],
+      ['cctp_mint', 'confirmed', evidenceFor('cctp_mint', 'confirmed')],
+      [
+        'base_deposit',
+        'blocked',
+        evidenceFor('base_deposit', 'blocked', {
+          userOpHash: null,
+          transactionHash: null,
+          kernelCustodyConfirmed: true,
+          reasonCode: 'mandate_inactive',
+        }),
+      ]
+    )
+    expect(selectBaseChildRecoveryAction(nullableBlocked)).toEqual({
+      action: 'owner-action-required',
+      phase: null,
+      reasonCode: 'base-deposit-failed-kernel-custody',
+    })
+  })
+
   it('requires expectationDigest to match across burn, attestation, and mint phases', () => {
     const differentDigest = 'ee'.repeat(32)
     const burnVsAttestation = bundleWith(

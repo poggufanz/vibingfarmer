@@ -547,11 +547,12 @@ function baseSelectorValidateEvidence(phase, state, evidence) {
       !baseSelectorHex(entry, { bare: true })
     )
       return false
+    if (['messageDigest', 'attestationDigest'].includes(key) && !baseSelectorHex(entry)) {
+      return false
+    }
     if (
       [
-        'messageDigest',
         'messageHash',
-        'attestationDigest',
         'attestationHash',
         'mintTxHash',
         'transactionHash',
@@ -559,7 +560,7 @@ function baseSelectorValidateEvidence(phase, state, evidence) {
         'userOpHash',
       ].includes(key)
     ) {
-      if (!baseSelectorHex(entry)) return false
+      if (entry !== null && !baseSelectorHex(entry)) return false
     }
     if (
       ['burnUnits7', 'amount', 'units', 'assets', 'minShares', 'shares'].includes(key) &&
