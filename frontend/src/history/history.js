@@ -22,13 +22,17 @@ function readStore(key) {
   }
 }
 
+function warnStorageFailure(action, err) {
+  console.warn(`[History] localStorage ${action} failed:`, err.message)
+}
+
 function writeStore(key, entries) {
   try {
     // Prune oldest if over limit
     const pruned = entries.slice(-MAX_ENTRIES)
     localStorage.setItem(key, JSON.stringify(pruned))
   } catch (err) {
-    console.warn('[History] localStorage write failed:', err.message)
+    warnStorageFailure('write', err)
   }
 }
 
@@ -36,7 +40,7 @@ function removeStore(key) {
   try {
     localStorage.removeItem(key)
   } catch (err) {
-    console.warn('[History] localStorage remove failed:', err.message)
+    warnStorageFailure('remove', err)
   }
 }
 
