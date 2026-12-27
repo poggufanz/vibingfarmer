@@ -925,6 +925,7 @@ export function selectBaseChildRecoveryAction(bundle) {
     if (
       !baseSelectorFactsMatch(burnEvidence, attestation.evidence, [
         'burnTxHash',
+        'expectationDigest',
         'messageDigest',
         'nonce',
       ])
@@ -947,6 +948,7 @@ export function selectBaseChildRecoveryAction(bundle) {
     if (
       !baseSelectorFactsMatch(attestation.evidence, mint.evidence, [
         'burnTxHash',
+        'expectationDigest',
         'messageDigest',
         'nonce',
         'attestationDigest',

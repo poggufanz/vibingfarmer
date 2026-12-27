@@ -1060,6 +1060,45 @@ describe('selectBaseChildRecoveryAction (closed Base evidence table)', () => {
     })
   })
 
+  it('requires expectationDigest to match across burn, attestation, and mint phases', () => {
+    const differentDigest = 'ee'.repeat(32)
+    const burnVsAttestation = bundleWith(
+      ['cctp_burn', 'confirmed', evidenceFor('cctp_burn', 'confirmed')],
+      [
+        'cctp_attestation',
+        'confirmed',
+        evidenceFor('cctp_attestation', 'confirmed', {
+          expectationDigest: differentDigest,
+          evidenceVersion: 2,
+        }),
+      ]
+    )
+    expect(selectBaseChildRecoveryAction(burnVsAttestation)).toMatchObject({
+      action: 'manual-review',
+      phase: null,
+      reasonCode: 'base-manual-review',
+    })
+
+    const attestationVsMint = bundleWith(
+      ['cctp_burn', 'confirmed', evidenceFor('cctp_burn', 'confirmed')],
+      [
+        'cctp_attestation',
+        'confirmed',
+        evidenceFor('cctp_attestation', 'confirmed', { evidenceVersion: 2 }),
+      ],
+      [
+        'cctp_mint',
+        'submitting',
+        evidenceFor('cctp_mint', 'submitting', { expectationDigest: differentDigest }),
+      ]
+    )
+    expect(selectBaseChildRecoveryAction(attestationVsMint)).toMatchObject({
+      action: 'manual-review',
+      phase: null,
+      reasonCode: 'base-manual-review',
+    })
+  })
+
   it('never selects a money-moving burn/pull/approve/withdraw/send action', () => {
     const selected = selectBaseChildRecoveryAction(
       bundleWith(['cctp_burn', 'confirmed', evidenceFor('cctp_burn', 'confirmed')])
