@@ -392,8 +392,40 @@ describe('D1 round-trip budget', () => {
     const deletes = db.ops.filter((o) => o.sql.startsWith('DELETE FROM usage_counters'))
     expect(deletes.length).toBe(1)
     expect(deletes[0].sql).toMatch(/LIMIT \?/)
-    expect(deletes[0].binds.length).toBe(2)
-    expect(deletes[0].binds[1]).toBeGreaterThan(0)
+    expect(deletes[0].binds.length).toBe(3)
+    expect(deletes[0].binds[2]).toBeGreaterThan(0)
+  })
+})
+
+describe('counter pruning retention', () => {
+  const DAY_MS = 86_400_000
+  const WINDOW_MS = 60_000
+
+  it('prunes today old minute rows after 00:02 UTC while retaining today daily budget rows', async () => {
+    const dayStart = Date.UTC(2026, 0, 1)
+    const nowMs = dayStart + 5 * WINDOW_MS
+    const s = memoryStore()
+    const { key, id } = await issueKey(s, {
+      owner: 'GPRUNE',
+      scopes: ['market'],
+      rateLimit: 100,
+      env: 'test',
+      expiresAt: null,
+    })
+    await s.counters.bump(id, dayStart + WINDOW_MS) // old minute row from today
+    await s.counters.bump('__global:market', dayStart) // today daily row
+    await s.counters.bump('__global:market', dayStart - DAY_MS) // previous-day daily row
+    await s.counters.bump(id, dayStart - WINDOW_MS) // previous-day minute row
+
+    const res = mockRes()
+    expect(
+      await requireVfKey(reqWith(`Bearer ${key}`), res, s, { scope: 'market', nowMs })
+    ).not.toBeNull()
+    expect(res.statusCode).toBe(200)
+
+    expect(await s.counters.bump(id, dayStart + WINDOW_MS)).toBe(1)
+    expect(await s.counters.bump('__global:market', dayStart)).toBe(3)
+    expect(await s.counters.bump('__global:market', dayStart - DAY_MS)).toBe(1)
   })
 })
 

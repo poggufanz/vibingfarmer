@@ -10,6 +10,10 @@
 export const COUNTER_PRUNE_INTERVAL_MS = 10 * 60_000
 export const COUNTER_PRUNE_LIMIT = 500
 
+const DAY_MS = 86_400_000
+const shouldPruneCounter = (windowStart, cutoff, dayStart) =>
+  windowStart < cutoff && (dayStart == null || windowStart < dayStart || windowStart % DAY_MS !== 0)
+
 const d1PruneState = new WeakMap()
 
 export function memoryStore() {
@@ -60,11 +64,11 @@ export function memoryStore() {
         const ownerCount = row && count > row.rate_limit ? 0 : bump(ownerKey, dayStart)
         return { count, ownerCount }
       },
-      async pruneBefore(ts, limit = COUNTER_PRUNE_LIMIT) {
+      async pruneBefore(ts, limit = COUNTER_PRUNE_LIMIT, dayStart = null) {
         let removed = 0
         for (const k of counters.keys()) {
           if (removed >= limit) break
-          if (Number(k.split('|')[1]) < ts) {
+          if (shouldPruneCounter(Number(k.split('|')[1]), ts, dayStart)) {
             counters.delete(k)
             removed++
           }
@@ -89,7 +93,7 @@ export function memoryStore() {
         )
       },
     },
-    async recordRequest({ keyId, day, endpoint, touchTs, nowMs, pruneCutoff }) {
+    async recordRequest({ keyId, day, endpoint, touchTs, nowMs, pruneCutoff, pruneDayStart }) {
       usage.set(`${keyId}|${day}|${endpoint}`, (usage.get(`${keyId}|${day}|${endpoint}`) || 0) + 1)
       const r = rows.get(keyId)
       if (r) r.last_used_at = touchTs
@@ -97,7 +101,7 @@ export function memoryStore() {
         let removed = 0
         for (const k of counters.keys()) {
           if (removed >= COUNTER_PRUNE_LIMIT) break
-          if (Number(k.split('|')[1]) < pruneCutoff) {
+          if (shouldPruneCounter(Number(k.split('|')[1]), pruneCutoff, pruneDayStart)) {
             counters.delete(k)
             removed++
           }
@@ -207,14 +211,27 @@ export function d1Store(db) {
         const ownerRow = await ownerStmt.first()
         return { count, ownerCount: ownerRow?.count ?? 0 }
       },
-      async pruneBefore(ts, limit = COUNTER_PRUNE_LIMIT) {
+      async pruneBefore(ts, limit = COUNTER_PRUNE_LIMIT, dayStart = null) {
+        if (dayStart == null) {
+          await db
+            .prepare(
+              `DELETE FROM usage_counters WHERE rowid IN (
+                 SELECT rowid FROM usage_counters WHERE window_start < ? LIMIT ?
+               )`
+            )
+            .bind(ts, limit)
+            .run()
+          return
+        }
         await db
           .prepare(
             `DELETE FROM usage_counters WHERE rowid IN (
-               SELECT rowid FROM usage_counters WHERE window_start < ? LIMIT ?
+               SELECT rowid FROM usage_counters
+               WHERE window_start < ? AND (window_start < ? OR window_start % ${DAY_MS} != 0)
+               LIMIT ?
              )`
           )
-          .bind(ts, limit)
+          .bind(ts, dayStart, limit)
           .run()
       },
     },
@@ -244,7 +261,7 @@ export function d1Store(db) {
     // The accepted-request writes (usage row, last-used timestamp, optional bounded prune) do not
     // depend on each other; one db.batch commits them in a single round-trip. Pruning is amortized
     // per database binding and bounded, never a full-table DELETE on every request.
-    async recordRequest({ keyId, day, endpoint, touchTs, nowMs, pruneCutoff }) {
+    async recordRequest({ keyId, day, endpoint, touchTs, nowMs, pruneCutoff, pruneDayStart }) {
       const stmts = [
         db
           .prepare(
@@ -257,15 +274,29 @@ export function d1Store(db) {
       let pruned = false
       const state = d1PruneState.get(db) || { lastPruneAt: -Infinity }
       if (pruneCutoff != null && nowMs - state.lastPruneAt >= COUNTER_PRUNE_INTERVAL_MS) {
-        stmts.push(
-          db
-            .prepare(
-              `DELETE FROM usage_counters WHERE rowid IN (
-                 SELECT rowid FROM usage_counters WHERE window_start < ? LIMIT ?
-               )`
-            )
-            .bind(pruneCutoff, COUNTER_PRUNE_LIMIT)
-        )
+        if (pruneDayStart == null) {
+          stmts.push(
+            db
+              .prepare(
+                `DELETE FROM usage_counters WHERE rowid IN (
+                   SELECT rowid FROM usage_counters WHERE window_start < ? LIMIT ?
+                 )`
+              )
+              .bind(pruneCutoff, COUNTER_PRUNE_LIMIT)
+          )
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `DELETE FROM usage_counters WHERE rowid IN (
+                   SELECT rowid FROM usage_counters
+                   WHERE window_start < ? AND (window_start < ? OR window_start % ${DAY_MS} != 0)
+                   LIMIT ?
+                 )`
+              )
+              .bind(pruneCutoff, pruneDayStart, COUNTER_PRUNE_LIMIT)
+          )
+        }
         pruned = true
       }
       if (typeof db.batch === 'function') {
