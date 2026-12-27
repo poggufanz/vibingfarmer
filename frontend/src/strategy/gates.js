@@ -85,7 +85,20 @@ export function drawdownGate(state, idea) {
     spark: 1.3,
   }
   for (const item of idea.proposed || []) {
-    const vaultDrawdown = Math.abs(drawdowns[item.protocol] || 2.0)
+    const observed = (state?.universe || []).find(
+      (vault) =>
+        String(vault?.address || '').toLowerCase() === String(item?.address || '').toLowerCase()
+    )
+    const protocol = item?.protocol ?? observed?.protocol
+    const mapped = drawdowns[protocol]
+    const observedDrawdown = Number(observed?.drawdown)
+    const vaultDrawdown = Math.abs(
+      mapped != null
+        ? mapped
+        : Number.isFinite(observedDrawdown) && observedDrawdown !== 0
+          ? observedDrawdown
+          : 2.0
+    )
     if (vaultDrawdown > maxDrawdown) {
       return {
         id: 'drawdown',

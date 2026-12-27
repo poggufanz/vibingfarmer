@@ -111,6 +111,17 @@ describe('drawdownGate', () => {
     const idea = { kind: 'deposit', proposed: [{ protocol: 'aave-v3', address: '0xA' }] } // aave drawdown is 1.2%
     expect(drawdownGate(state, idea).passed).toBe(true)
   })
+  it('resolves production address-only proposed items through the universe protocol', () => {
+    const state = makeState({
+      profile: { riskLevel: 'high', numVaults: 3, maxDrawdownPct: 5.0 },
+      universe: [{ address: '0xB', protocol: 'pendle', riskTier: 'high' }],
+    })
+    const idea = {
+      kind: 'rebalance',
+      proposed: [{ address: '0xB', allocation: 1, risk_tier: 'high' }],
+    }
+    expect(drawdownGate(state, idea)).toMatchObject({ passed: false, id: 'drawdown' })
+  })
 })
 
 describe('evaluateGates', () => {
