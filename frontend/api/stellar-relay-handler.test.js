@@ -204,7 +204,7 @@ describe('stellar-relay handler global quota accounting', () => {
 
     const malformedRes = response()
     await handler(request(db, null, { rawBody: '{bad json', ip: '198.51.100.43' }), malformedRes)
-    expect(malformedRes.statusCode).toBe(502)
+    expect(malformedRes.statusCode).toBe(400)
     expect(globalRow(db)).toBeUndefined()
 
     const unknownRes = response()

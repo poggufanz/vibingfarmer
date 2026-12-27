@@ -42,15 +42,15 @@ export function subPath(req) {
 // stream/Buffer path only runs under raw Node, where both exist. Mirrors api/faucet.js.
 async function ensureBody(req) {
   if (req.method === 'GET' || req.method === 'HEAD') return
-  if (req.body && typeof req.body === 'object') return
-  const chunks = []
-  try {
-    for await (const c of req) chunks.push(c)
-    const raw = Buffer.concat(chunks).toString('utf8')
-    req.body = raw ? JSON.parse(raw) : {}
-  } catch {
-    req.body = {} // malformed body → handler validation rejects it downstream
+  if (req.body !== undefined) return
+  if (typeof req[Symbol.asyncIterator] !== 'function') {
+    req.body = {}
+    return
   }
+  const chunks = []
+  for await (const c of req) chunks.push(c)
+  const raw = Buffer.concat(chunks).toString('utf8')
+  req.body = raw ? JSON.parse(raw) : {}
 }
 
 export default async function vfRouter(req, res) {
@@ -61,7 +61,13 @@ export default async function vfRouter(req, res) {
     res.statusCode = 204
     return res.end('')
   }
-  await ensureBody(req)
+  try {
+    await ensureBody(req)
+  } catch {
+    res.statusCode = 400
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ error: 'Invalid request' }))
+  }
   const handler = routes[`${req.method} ${subPath(req)}`]
   if (!handler) {
     res.statusCode = 404

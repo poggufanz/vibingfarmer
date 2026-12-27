@@ -14,6 +14,12 @@ import { withJsonBody } from './api/_viteAdapter.js'
 import agentIndexViteUnavailable from './api/agent-index-vite-unavailable.js'
 
 const vfCrossViteProxy = withJsonBody(vfCrossProxy)
+const vfViteProxy = withJsonBody(vfRouter)
+const aiViteProxy = withJsonBody(aiProxy)
+const searchViteProxy = withJsonBody(searchProxy)
+const stellarRelayViteProxy = withJsonBody(stellarRelayProxy)
+const faucetViteProxy = withJsonBody(faucetProxy)
+const onrampSessionViteProxy = withJsonBody(onrampSessionProxy)
 
 // Connect strips the mounted `/api/agent-index` prefix before invoking this middleware. The
 // browser imports the pure recovery decision module at `/api/agent-index/recovery.js`, so allow
@@ -117,22 +123,22 @@ export default defineConfig(({ mode }) => {
       if (devApiTarget) return
       s.middlewares.use('/api/vf-cross', vfCrossViteProxy)
       s.middlewares.use('/api/agent-index', agentIndexViteUnavailableMiddleware)
-      s.middlewares.use('/api/vf', vfRouter)
-      s.middlewares.use('/api/ai', aiProxy)
-      s.middlewares.use('/api/search', searchProxy)
-      s.middlewares.use('/api/stellar-relay', stellarRelayProxy)
-      s.middlewares.use('/api/faucet', faucetProxy)
-      s.middlewares.use('/api/onramp-session', onrampSessionProxy)
+      s.middlewares.use('/api/vf', vfViteProxy)
+      s.middlewares.use('/api/ai', aiViteProxy)
+      s.middlewares.use('/api/search', searchViteProxy)
+      s.middlewares.use('/api/stellar-relay', stellarRelayViteProxy)
+      s.middlewares.use('/api/faucet', faucetViteProxy)
+      s.middlewares.use('/api/onramp-session', onrampSessionViteProxy)
     },
     configurePreviewServer(s) {
       s.middlewares.use('/api/vf-cross', vfCrossViteProxy)
       s.middlewares.use('/api/agent-index', agentIndexViteUnavailableMiddleware)
-      s.middlewares.use('/api/vf', vfRouter)
-      s.middlewares.use('/api/ai', aiProxy)
-      s.middlewares.use('/api/search', searchProxy)
-      s.middlewares.use('/api/stellar-relay', stellarRelayProxy)
-      s.middlewares.use('/api/faucet', faucetProxy)
-      s.middlewares.use('/api/onramp-session', onrampSessionProxy)
+      s.middlewares.use('/api/vf', vfViteProxy)
+      s.middlewares.use('/api/ai', aiViteProxy)
+      s.middlewares.use('/api/search', searchViteProxy)
+      s.middlewares.use('/api/stellar-relay', stellarRelayViteProxy)
+      s.middlewares.use('/api/faucet', faucetViteProxy)
+      s.middlewares.use('/api/onramp-session', onrampSessionViteProxy)
     },
   }
 

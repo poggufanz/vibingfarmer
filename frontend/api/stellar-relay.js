@@ -805,7 +805,7 @@ export async function feeBumpAndSubmit({
 }
 
 async function readBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body
+  if (req.body !== undefined) return req.body
   const chunks = []
   for await (const c of req) chunks.push(c)
   const raw = Buffer.concat(chunks).toString('utf8')
@@ -960,7 +960,16 @@ export default async function handler(req, res) {
 
   try {
     const relayConfig = loadStellarRelayConfig(runtimeEnv(req))
-    const body = await readBody(req)
+    let body
+    try {
+      body = await readBody(req)
+    } catch (error) {
+      if (error instanceof SyntaxError) return bad(res, 'Invalid request')
+      throw error
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return bad(res, 'Invalid request')
+    }
     // Dynamic import so a missing package never breaks the vite.config load.
     const mod = await import('@stellar/stellar-sdk')
     const sdk = {
