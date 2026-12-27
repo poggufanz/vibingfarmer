@@ -442,7 +442,15 @@ export async function handleMessage(msg, env, reply) {
     const snapshot = await readLocal(storageSession, `vf_req_${rid}`)
     await storageSession?.remove?.(`vf_req_${rid}`) // consume once, whatever happens next
 
-    if (rest.ok && snapshot && storageLocal) {
+    if (rest.ok) {
+      if (!snapshot || !storageLocal) {
+        settleDappRequest(dappPending, rid, {
+          ok: false,
+          code: INVALID,
+          error: 'VF Wallet: request snapshot missing — retry from the site',
+        })
+        return
+      }
       const activeResult = await resolveActiveAccountLocal(storageLocal)
       const activeAccount = activeResult.status === 'ready' ? activeResult.account : null
       const check = validateRequestSnapshotLocal(snapshot, { activeAccount, now: now() })
