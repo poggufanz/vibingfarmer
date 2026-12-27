@@ -56,7 +56,7 @@ describe('makeVfClient', () => {
     expect(error).toMatchObject({
       code: 'VF_SUBMISSION_UNKNOWN',
       submission: 'unknown',
-      httpStatus: 200,
+      status: 200,
       result: { hash: 'HKNOWN', status: 'PENDING' },
     })
     await expect(c.scan({ target: 'G' })).resolves.toEqual(body)

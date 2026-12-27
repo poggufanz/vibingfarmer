@@ -53,17 +53,23 @@ function retryAfterFromResponse(res) {
 
 function waitHintSeconds(retryAfterSeconds, { prefix = 'Try again' } = {}) {
   if (retryAfterSeconds == null) return ''
-  if (retryAfterSeconds === 0) return ` ${prefix} now.`
-  return ` ${prefix} in ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'}.`
+  if (retryAfterSeconds === 0) return `${prefix} now.`
+  return `${prefix} in ${retryAfterSeconds} second${retryAfterSeconds === 1 ? '' : 's'}.`
+}
+
+function finishMessage(base, sentence = '') {
+  let message = String(base).trimEnd()
+  if (sentence) {
+    message = /[.!?]$/.test(message) ? `${message} ${sentence}` : `${message}. ${sentence}`
+  } else if (!/[.!?]$/.test(message)) {
+    message += '.'
+  }
+  return message
 }
 
 function attachRetryMeta(error, status, retryAfterSeconds) {
   error.status = status
-  error.statusCode = status
-  error.httpStatus = status
   error.retryAfterSeconds = retryAfterSeconds
-  error.retryAfter = retryAfterSeconds
-  error.retryAfterMs = retryAfterSeconds == null ? null : retryAfterSeconds * 1000
   return error
 }
 
@@ -152,9 +158,12 @@ export async function submitViaRelay({ xdr, signal }) {
 
   if (!res.ok && res.status >= 400 && res.status < 500 && res.status !== 409) {
     throw new RelayRejectedError(
-      `The Stellar relay refused this transaction (HTTP ${res.status}): ${
-        d?.error || 'no reason given'
-      }.${waitHintSeconds(retryAfterSeconds)}`,
+      finishMessage(
+        `The Stellar relay refused this transaction (HTTP ${res.status}): ${
+          d?.error || 'no reason given'
+        }`,
+        waitHintSeconds(retryAfterSeconds)
+      ),
       res.status,
       { retryAfterSeconds }
     )
@@ -163,21 +172,27 @@ export async function submitViaRelay({ xdr, signal }) {
     const wait =
       retryAfterSeconds == null
         ? ''
-        : ` The relay asked to wait ${retryAfterSeconds} second${
+        : `The relay asked to wait ${retryAfterSeconds} second${
             retryAfterSeconds === 1 ? '' : 's'
           } before the next request.`
     throw unknown(
-      `The Stellar relay returned an unproved submission outcome (HTTP ${
-        status ?? 'unknown'
-      }): ${d?.error || 'no terminal result'}. Check the chain before retrying.${wait}`
+      finishMessage(
+        `The Stellar relay returned an unproved submission outcome (HTTP ${
+          status ?? 'unknown'
+        }): ${d?.error || 'no terminal result'}`,
+        ['Check the chain before retrying.', wait].filter(Boolean).join(' ')
+      )
     )
   }
   const hashProven = typeof result.hash === 'string' && result.hash.length > 0
   if (!hashProven || !['SUCCESS', 'FAILED'].includes(result.status)) {
     throw unknown(
-      `The Stellar relay returned an unproved submission outcome${
-        result.status ? ` (${result.status})` : ''
-      }. Check the chain before retrying.`
+      finishMessage(
+        `The Stellar relay returned an unproved submission outcome${
+          result.status ? ` (${result.status})` : ''
+        }`,
+        'Check the chain before retrying.'
+      )
     )
   }
   return result
@@ -186,6 +201,7 @@ export async function submitViaRelay({ xdr, signal }) {
 const RELAYER_ADDRESS_CACHE_MS = 5 * 60_000
 const RELAYER_ADDRESS_MAX_ATTEMPTS = 3
 const RELAYER_ADDRESS_RETRY_DELAY_MS = 250
+const RELAYER_ADDRESS_MAX_WAIT_MS = 3000
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 let relayerAddressCache = null // { address, at }
 let relayerAddressInFlight = null
@@ -201,11 +217,11 @@ export function _clearRelayerAddressCache() {
  * Successful results are cached for at most 5 minutes; concurrent callers share one fetch.
  * Failures are never cached so the next call can retry. This is a read-only action, so transient
  * network/429/5xx failures are retried automatically (bounded attempts, honoring Retry-After).
- * @param {{ sleep?: (ms:number) => Promise<void>, signal?: AbortSignal }} [options]
+ * @param {{ sleep?: (ms:number) => Promise<void> }} [options]
  * @returns {Promise<string | null>}
  */
 export async function getRelayerAddress(options = {}) {
-  const { sleep = defaultSleep, signal } = options || {}
+  const { sleep = defaultSleep } = options || {}
   const now = Date.now()
   if (relayerAddressCache) {
     const age = now - relayerAddressCache.at
@@ -215,15 +231,14 @@ export async function getRelayerAddress(options = {}) {
 
   let pending
   pending = (async () => {
+    let waitedMs = 0
     try {
       for (let attempt = 1; attempt <= RELAYER_ADDRESS_MAX_ATTEMPTS; attempt += 1) {
-        if (signal?.aborted) return null
         try {
           const res = await fetch(RELAY_PROXY_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'wallet' }),
-            ...(signal ? { signal } : {}),
           })
           if (res.ok) {
             const d = await res.json()
@@ -238,10 +253,15 @@ export async function getRelayerAddress(options = {}) {
             retryAfterSeconds != null
               ? retryAfterSeconds * 1000
               : RELAYER_ADDRESS_RETRY_DELAY_MS * attempt
+          if (delayMs > RELAYER_ADDRESS_MAX_WAIT_MS - waitedMs) return null
           await sleep(delayMs)
+          waitedMs += delayMs
         } catch {
-          if (signal?.aborted || attempt >= RELAYER_ADDRESS_MAX_ATTEMPTS) return null
-          await sleep(RELAYER_ADDRESS_RETRY_DELAY_MS * attempt)
+          if (attempt >= RELAYER_ADDRESS_MAX_ATTEMPTS) return null
+          const delayMs = RELAYER_ADDRESS_RETRY_DELAY_MS * attempt
+          if (delayMs > RELAYER_ADDRESS_MAX_WAIT_MS - waitedMs) return null
+          await sleep(delayMs)
+          waitedMs += delayMs
         }
       }
       return null

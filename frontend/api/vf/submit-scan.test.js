@@ -243,7 +243,7 @@ describe('/submit', () => {
       expect(error).toMatchObject({
         code: 'VF_SUBMISSION_UNKNOWN',
         submission: 'unknown',
-        httpStatus: 502,
+        status: 502,
         result: {
           hash: OUTER_HASH,
           status: 'PENDING',
@@ -264,7 +264,7 @@ describe('/submit', () => {
 
     await expect(client.submit('SIGNED_XDR')).rejects.toMatchObject({
       code: 'VF_SUBMISSION_UNKNOWN',
-      httpStatus: 409,
+      status: 409,
       result: { hash: OUTER_HASH, status: 'PENDING', relayer: RELAYER },
     })
     expect(producer.rpcServer.sendTransaction).toHaveBeenCalledOnce()
@@ -281,7 +281,7 @@ describe('/submit', () => {
     await expect(client.submit('SIGNED_XDR')).rejects.toMatchObject({
       code: 'VF_SUBMISSION_UNKNOWN',
       submission: 'unknown',
-      httpStatus: 502,
+      status: 502,
       result: { hash: OUTER_HASH, status: 'PENDING', relayer: RELAYER },
     })
     expect(producer.rpcServer.sendTransaction).toHaveBeenCalledOnce()
@@ -309,7 +309,7 @@ describe('/submit', () => {
 
     await expect(client.submit('SIGNED_XDR')).rejects.toMatchObject({
       code: 'VF_SUBMISSION_UNKNOWN',
-      httpStatus: 502,
+      status: 502,
       result: { status: 'SUCCESS', relayer: RELAYER },
     })
   })

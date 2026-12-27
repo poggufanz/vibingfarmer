@@ -35,7 +35,7 @@ vi.mock('../../wallet/signGeneric.js', () => ({
   signTransactionForContract: (...a) => signTransactionForContractMock(...a),
 }))
 
-import { RelayRejectedError } from '../relay.js'
+import { RelayRejectedError, RelaySubmissionUnknownError } from '../relay.js'
 import {
   OwnerActionSubmissionError,
   resolveOwnerTxModel,
@@ -211,6 +211,34 @@ describe('submitOwnerAuthorizedTx — G, prefer-relay (grant)', () => {
       expect.objectContaining({ signedXdr: 'SIGNED:UNSIGNED' })
     )
     expect(out).toMatchObject({ hash: 'HD', status: 'SUCCESS', channel: 'direct' })
+  })
+
+  test('submission-unknown with a 4xx status stays unknown, never a definite refusal or safe retry', async () => {
+    submitViaRelayMock.mockRejectedValue(
+      new RelaySubmissionUnknownError(
+        'submission outcome unknown',
+        { hash: 'HUNKNOWN', status: 'PENDING' },
+        undefined,
+        { status: 409, retryAfterSeconds: 1 }
+      )
+    )
+    const model = { kind: 'G', source: OWNER_G, owner: OWNER_G }
+    await expect(
+      submitOwnerAuthorizedTx({
+        model,
+        build: async () => ({ xdr: 'UNSIGNED' }),
+        sign: async () => 'SIGNED:UNSIGNED',
+        classicSubmission: 'prefer-relay',
+        label: 'grant',
+      })
+    ).rejects.toMatchObject({
+      name: 'RelaySubmissionUnknownError',
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+      status: 409,
+      retryAfterSeconds: 1,
+    })
+    expect(submitUserTxMock).not.toHaveBeenCalled()
   })
 
   test('relay explicit refusal: throws typed, never falls back to billing the user directly', async () => {
