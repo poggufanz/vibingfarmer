@@ -4,7 +4,8 @@ import { submitApprove, submitDeposit } from '../src/wallet/submit.js'
 import { signAuthEntryString, signTransactionForContract } from '../src/wallet/signGeneric.js'
 import { eligibility as vfEligibility, vaultFacts } from '../src/vfapi/client.js'
 import { NETWORK_PASSPHRASE } from '../src/stellar/config.js'
-import { BASE_UNIT, toBaseUnits } from '../src/stellar/format.js'
+import { BASE_UNIT } from '../src/stellar/format.js'
+import { normalizeDepositAmount } from '../src/wallet/depositAmount.js'
 import { resolveActiveAccount } from '../src/wallet/activeAccount.js'
 import { createRequestSnapshot, validateRequestSnapshot } from '../src/wallet/consentStore.js'
 import { summarizeTransaction, summarizeAuthEntry } from './txSummary.js'
@@ -22,30 +23,7 @@ const APPROVE_CAP = 100n * ONE_TOKEN
 // satisfies the shape without claiming a website origin that does not exist.
 const INTERNAL_SENDER = { origin: 'vf-wallet-internal' }
 
-export function normalizeDepositAmount(amount) {
-  const raw = typeof amount === 'string' ? amount.trim() : amount
-  if (raw === undefined || raw === null || raw === '') {
-    throw new Error('Deposit amount is required.')
-  }
-
-  const numeric = Number(raw)
-  if (!Number.isFinite(numeric) || numeric <= 0) {
-    throw new Error('Deposit amount must be a finite positive number.')
-  }
-  if (numeric < 1 / BASE_UNIT) {
-    throw new Error('Deposit amount must be at least one 7-decimal base unit.')
-  }
-
-  const scaled = Math.round(numeric * BASE_UNIT)
-  if (!Number.isSafeInteger(scaled)) {
-    throw new Error('Deposit amount exceeds the safe 7-decimal range.')
-  }
-  const units = toBaseUnits(raw)
-  if (units <= 0n) {
-    throw new Error('Deposit amount must be at least one 7-decimal base unit.')
-  }
-  return units
-}
+export { normalizeDepositAmount }
 
 const setStatus = (documentRef, text) => {
   const el = documentRef?.getElementById?.('status')

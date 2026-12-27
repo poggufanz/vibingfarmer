@@ -109,3 +109,11 @@ describe('popup signing and result views', () => {
     expect(POPUP_SOURCE).toMatch(/<WalletShell[\s\S]*status=/)
   })
 })
+
+describe('popup deposit amount parsing', () => {
+  it('uses the shared exact deposit parser rather than parseFloat/Math.round float math', () => {
+    expect(POPUP_SOURCE).not.toMatch(/parseFloat\(\s*depositAmount\s*\)/)
+    expect(POPUP_SOURCE).not.toMatch(/Math\.round\(\s*amt\s*\*\s*1e7\s*\)/)
+    expect(POPUP_SOURCE).toMatch(/normalizeDepositAmount/)
+  })
+})
