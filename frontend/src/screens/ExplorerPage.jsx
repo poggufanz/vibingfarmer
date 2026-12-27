@@ -361,7 +361,7 @@ function hashHex(v) {
 
 const TX_BASE = 'https://stellar.expert/explorer/testnet/tx/'
 
-function AttestationsTable({ strategies, initialOnchain = [] }) {
+function AttestationsTable({ strategies, initialOnchain = [], onOnchainChange }) {
   // On-chain strategy_attested events — the public, immutable proof. Polled best-effort;
   // the localStorage rows below stay as a fallback so the table is never empty pre-attest.
   const [onchain, setOnchain] = useState(() =>
@@ -382,7 +382,9 @@ function AttestationsTable({ strategies, initialOnchain = [] }) {
           signal: controller.signal,
         })
         if (!controller.signal.aborted) {
-          setOnchain(events.filter((e) => e.type === 'strategy_attested'))
+          const attested = events.filter((e) => e.type === 'strategy_attested')
+          setOnchain(attested)
+          onOnchainChange?.(attested)
         }
       } catch {
         /* non-blocking — table still shows localStorage rows */
@@ -391,7 +393,7 @@ function AttestationsTable({ strategies, initialOnchain = [] }) {
     return () => {
       controller.abort()
     }
-  }, [])
+  }, [onOnchainChange])
 
   if (!strategies.length && !onchain.length) {
     return (
@@ -454,6 +456,9 @@ export default function ExplorerPage({ explorerRead } = {}) {
   const [copied, setCopied] = useState(null)
   const [totalDeposits, setTotalDeposits] = useState(undefined)
   const [strategies] = useState(() => getStrategies().slice(0, 5))
+  const [onchainAttestations, setOnchainAttestations] = useState(() =>
+    Array.isArray(explorerRead?.onchain) ? explorerRead.onchain : []
+  )
   const attestationCount = getStrategies().length
 
   useEffect(() => {
@@ -536,12 +541,15 @@ export default function ExplorerPage({ explorerRead } = {}) {
     effectiveAttestationState
   )
   const attestationLoading = effectiveAttestationState === 'loading'
+  const totalAttestationCount =
+    (hasInjectedRead ? displayedStrategies.length : attestationCount) +
+    onchainAttestations.length
   const displayedAttestationCount = hasInjectedRead
-    ? attestationUnavailable
+    ? attestationUnavailable && totalAttestationCount === 0
       ? 'Not available'
-      : String(displayedStrategies.length)
-    : attestationCount > 0
-      ? `${attestationCount}`
+      : String(totalAttestationCount)
+    : totalAttestationCount > 0
+      ? `${totalAttestationCount}`
       : 'Not available'
   const initialOnchain = Array.isArray(explorerRead?.onchain) ? explorerRead.onchain : []
   return (
@@ -675,7 +683,11 @@ export default function ExplorerPage({ explorerRead } = {}) {
                 includeDetails={false}
               />
             )}
-            <AttestationsTable strategies={displayedStrategies} initialOnchain={initialOnchain} />
+            <AttestationsTable
+              strategies={displayedStrategies}
+              initialOnchain={initialOnchain}
+              onOnchainChange={setOnchainAttestations}
+            />
           </div>
           <div className="ex-plate__foot">
             <a

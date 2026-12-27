@@ -187,6 +187,27 @@ describe('ExplorerPage', () => {
 })
 
 describe('ExplorerPage on-chain attestation polling', () => {
+  it('includes on-chain strategy_attested rows in the header attestation count', async () => {
+    vi.mocked(pollEvents).mockResolvedValueOnce({
+      events: [
+        {
+          type: 'strategy_attested',
+          cursor: 'cursor-1',
+          ledger: 123,
+          txHash: 'a'.repeat(64),
+          data: { strategy_hash: 'b'.repeat(64), label: 'Test strategy' },
+        },
+      ],
+    })
+    renderExplorer(readResult('current'))
+
+    await waitFor(() => {
+      const stat = document.querySelector('.ex-strip [data-fact-key="attestations"]')
+      expect(stat.getAttribute('data-fact-value')).toBe('1')
+      expect(stat.textContent).toContain('1')
+    })
+  })
+
   it('passes an abort signal to pollEvents and aborts it on unmount', async () => {
     let capturedSignal
     vi.mocked(pollEvents).mockImplementationOnce(async ({ signal }) => {
