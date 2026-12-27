@@ -3217,6 +3217,7 @@ describe('v3 mandate route authorization and execution gates', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['Cache-Control']).toBe('no-store');
     expect(json).toMatchObject({
+      version: 3,
       status: 'unknown',
       reasonCodes: ['STATUS_ERROR'],
     });

@@ -940,7 +940,7 @@ export function createRelayerRouter({
   // to one fixed unknown shape so RPC/provider diagnostics cannot cross the HTTP boundary.
   function unknownMandateStatus(reasonCode) {
     return {
-      version: 2,
+      version: 3,
       status: 'unknown',
       reasonCodes: [reasonCode],
       expected: {},
