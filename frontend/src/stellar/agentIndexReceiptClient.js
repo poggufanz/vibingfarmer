@@ -28,14 +28,15 @@
 // receiptProofMessage in agentIndexReceiptClient.test.js (imported there, not here), across
 // fixtures with nested objects, arrays, unicode, and non-default key order.
 //
-// canonicalJson's mirror also reproduces models.js:114-124's assertNoSensitiveProperties guard
-// (same key-name check, same WeakSet circular-reference check) so a caller-supplied body carrying
-// a secret/private/session-key-named field is rejected client-side, before this module ever calls
-// fetch -- not merely relying on the server running the identical guard after the request has
-// already been serialized and sent (executionReceipts.js:79,203). It deliberately does NOT mirror
-// assertExactUnits (models.js:126-140): that is a data-shape validation over Chunk A's receipt/
-// attempt content, not a transport-security guard, and the server enforces it unconditionally
-// regardless of what this client does.
+// canonicalJson's mirror also reproduces models.js's assertNoSensitiveProperties guard (same
+// full key-name deny list and WeakSet circular-reference check) plus its non-safe-integer
+// rejection in canonicalize, so a caller-supplied body carrying a denied key or unsafe integer
+// is rejected client-side, before this module ever calls fetch -- not merely relying on the
+// server running the identical guard after the request has already been serialized and sent
+// (executionReceipts.js:79,203). It deliberately does NOT mirror assertExactUnits (models.js):
+// that is a data-shape validation over Chunk A's receipt/attempt content, not a transport-
+// security guard, and the server enforces it unconditionally regardless of what this client
+// does.
 //
 // Read-path note: a GET receipt-read client is deliberately not implemented here. This module's
 // job is posting evidence, not reading it back; a read-side client (mirroring agentIndexClient.js's
@@ -70,14 +71,17 @@ export class ReceiptEvidenceError extends Error {
   }
 }
 
-// --- canonicalJson mirror (api/agent-index/models.js:142-160) --------------------------------
+// --- canonicalJson mirror (api/agent-index/models.js's canonicalJson) -------------------------
 // Same canonicalization semantics: recursively sort object keys, pass through null/string/
-// boolean, reject non-finite numbers and unsupported value types, recurse arrays in place. See
-// the file header for what is and isn't mirrored and why.
+// boolean, reject non-finite numbers and non-safe integers, and reject unsupported value types,
+// recurse arrays in place. See the file header for what is and isn't mirrored and why.
 function canonicalize(entry) {
   if (entry === null || typeof entry === 'string' || typeof entry === 'boolean') return entry
   if (typeof entry === 'number') {
     if (!Number.isFinite(entry)) throw new Error('non-finite numbers are not serializable')
+    if (Number.isInteger(entry) && !Number.isSafeInteger(entry)) {
+      throw new Error('integer JSON values must be safe integers; use an exact string')
+    }
     return entry
   }
   if (Array.isArray(entry)) return entry.map(canonicalize)
@@ -89,7 +93,7 @@ function canonicalize(entry) {
   )
 }
 
-// Mirrors models.js:100-109's sensitiveKey exactly: same normalization, same three substrings.
+// Mirrors models.js's sensitiveKey exactly: same normalization and full substring deny list.
 function sensitiveKey(key) {
   const normalized = String(key)
     .toLowerCase()
@@ -97,11 +101,24 @@ function sensitiveKey(key) {
   return (
     normalized.includes('secret') ||
     normalized.includes('private') ||
-    normalized.includes('sessionkey')
+    normalized.includes('sessionkey') ||
+    normalized.includes('serializedapproval') ||
+    normalized.includes('capability') ||
+    normalized.includes('bearer') ||
+    normalized.includes('leasetoken') ||
+    normalized.includes('walletmaterial') ||
+    normalized.includes('authorization') ||
+    normalized.includes('apikey') ||
+    normalized.includes('approval') ||
+    normalized.includes('holder') ||
+    normalized.includes('endpoint') ||
+    normalized.includes('diagnostic') ||
+    normalized.includes('passkey') ||
+    normalized.includes('stack')
   )
 }
 
-// Mirrors models.js:114-124's assertNoSensitiveProperties exactly: same recursive key-name walk,
+// Mirrors models.js's assertNoSensitiveProperties exactly: same recursive key-name walk,
 // same WeakSet cycle guard (so circular input throws a clear Error here instead of a bare
 // RangeError from unbounded recursion).
 function assertNoSensitiveProperties(value, path = '$', seen = new WeakSet()) {
@@ -110,7 +127,7 @@ function assertNoSensitiveProperties(value, path = '$', seen = new WeakSet()) {
   seen.add(value)
   for (const [key, entry] of Object.entries(value)) {
     if (sensitiveKey(key)) {
-      throw new Error(`secret/private/session-key property rejected at ${path}.${key}`)
+      throw new Error(`sensitive property rejected at ${path}.${key}`)
     }
     assertNoSensitiveProperties(entry, `${path}.${key}`, seen)
   }

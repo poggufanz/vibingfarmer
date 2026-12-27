@@ -642,3 +642,48 @@ describe('postReceiptEvidence', () => {
     ).toBe(false)
   })
 })
+
+describe('postReceiptEvidence — client mirrors the server sensitive-key and canonical-number guards', () => {
+  it.each(['approval', 'apiKey', 'authorization', 'holder', 'endpoint', 'bearer'])(
+    'rejects %s-named fields before any fetch',
+    async (field) => {
+      const body = mutationFixture()
+      body.attempt.evidence[field] = 'x'
+      const fetchImpl = vi.fn(async () => ({
+        ok: false,
+        status: 400,
+        json: async () => ({ error: 'bad' }),
+      }))
+      await expect(
+        postReceiptEvidence({
+          activeAccount: OWNER,
+          agentAddress: AGENT,
+          sessionKey: newSessionKey(),
+          body,
+          fetchImpl,
+        })
+      ).rejects.toMatchObject({ code: 'invalid-request', step: 'challenge' })
+      expect(fetchImpl).not.toHaveBeenCalled()
+    }
+  )
+
+  it('rejects non-safe-integer JSON numbers before any fetch', async () => {
+    const body = mutationFixture()
+    body.attempt.observedAt = 9_007_199_254_740_992
+    const fetchImpl = vi.fn(async () => ({
+      ok: false,
+      status: 400,
+      json: async () => ({ error: 'bad' }),
+    }))
+    await expect(
+      postReceiptEvidence({
+        activeAccount: OWNER,
+        agentAddress: AGENT,
+        sessionKey: newSessionKey(),
+        body,
+        fetchImpl,
+      })
+    ).rejects.toMatchObject({ code: 'invalid-request', step: 'challenge' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
+})
