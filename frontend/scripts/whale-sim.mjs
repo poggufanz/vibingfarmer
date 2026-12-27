@@ -160,7 +160,7 @@ async function attack() {
   const dropBps = before > 0n ? Number(((before - after) * 10_000n) / before) : 0
   console.log(`pool liquidity: ${before} -> ${after}  (drop ${dropBps} bps)`)
   if (dropBps < 3000) {
-    console.warn('WARN: drop below the 3000 bps engage threshold — rerun --setup with a larger --amount')
+    throw new Error(`pool liquidity drop ${dropBps} bps is below the 3000 bps engage threshold — rerun --setup with a larger --amount`)
   }
 }
 

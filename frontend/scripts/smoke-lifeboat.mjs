@@ -80,23 +80,25 @@ async function main() {
 
   console.log('radar live — launching whale attack…')
   const t0 = Date.now()
-  await new Promise((resolve, reject) => {
-    const p = spawn('npx', ['vite-node', 'scripts/whale-sim.mjs', '--attack'], {
-      stdio: 'inherit',
-      shell: true,
-      cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+  try {
+    await new Promise((resolve, reject) => {
+      const p = spawn('npx', ['vite-node', 'scripts/whale-sim.mjs', '--attack'], {
+        stdio: 'inherit',
+        shell: true,
+        cwd: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
+      })
+      p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`whale attack exit ${code}`))))
     })
-    p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`whale attack exit ${code}`))))
-  })
 
-  const engageMs = await until('LifeboatEngaged (derisked=true)', async () => (await readLifeboatState())?.derisked === true, 60_000)
-  console.log(`PASS: lifeboat ENGAGED ${((Date.now() - t0) / 1000).toFixed(1)}s after attack start (poll saw it at +${(engageMs / 1000).toFixed(1)}s)`)
+    const engageMs = await until('LifeboatEngaged (derisked=true)', async () => (await readLifeboatState())?.derisked === true, 60_000)
+    console.log(`PASS: lifeboat ENGAGED ${((Date.now() - t0) / 1000).toFixed(1)}s after attack start (poll saw it at +${(engageMs / 1000).toFixed(1)}s)`)
 
-  const resumeMs = await until('auto resume (derisked=false)', async () => (await readLifeboatState())?.derisked === false, 180_000)
-  console.log(`PASS: auto-RESUMED after ${(resumeMs / 1000).toFixed(1)}s of calm (allClear=10 ledgers)`)
-
-  ac.abort()
-  await radar
+    const resumeMs = await until('auto resume (derisked=false)', async () => (await readLifeboatState())?.derisked === false, 180_000)
+    console.log(`PASS: auto-RESUMED after ${(resumeMs / 1000).toFixed(1)}s of calm (allClear=10 ledgers)`)
+  } finally {
+    ac.abort()
+    await radar
+  }
   console.log('\n=== LIFEBOAT SMOKE: ALL STEPS PASSED ===')
 }
 
