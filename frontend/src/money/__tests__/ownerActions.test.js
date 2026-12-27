@@ -911,3 +911,27 @@ describe('friendlyOwnerActionError', () => {
     )
   })
 })
+
+describe('reconcileOwnerAction — duplicate fresh rows', () => {
+  test('duplicate fresh rows cannot stand in for a different unread target', async () => {
+    const zero = { state: 'known', amount: usdc(0) }
+    const readOwnerMoney = vi.fn(async () => ({
+      checkedAt: 2,
+      agents: [
+        { address: 'CA1', vaultShares: zero, idleToken: zero },
+        { address: 'CA1', vaultShares: zero, idleToken: zero },
+      ],
+    }))
+    const out = await reconcileOwnerAction({
+      action: { kind: 'full-exit', targets: [{ address: 'CA1' }, { address: 'CA2' }] },
+      result: [
+        { agentAddress: 'CA1', ok: true, txHash: 'h1' },
+        { agentAddress: 'CA2', ok: true, txHash: 'h1' },
+      ],
+      readOwnerMoney,
+      beforeRevision: 0,
+    })
+    expect(out.complete).toBe(false)
+    expect(out.status).toBe('partial')
+  })
+})

@@ -598,7 +598,9 @@ export async function reconcileOwnerAction({ action, result, readOwnerMoney, bef
     ...outcomes.map((o) => o.agentAddress).filter(Boolean),
   ])
   const freshAgents = (fresh?.agents ?? []).filter((a) => targetAddresses.has(a.address))
-  const sawEveryTarget = targetAddresses.size > 0 && freshAgents.length === targetAddresses.size
+  const freshAddresses = new Set(freshAgents.map((a) => a.address))
+  const sawEveryTarget =
+    targetAddresses.size > 0 && [...targetAddresses].every((address) => freshAddresses.has(address))
 
   const anyUnknown = outcomes.some((o) => o.outcome === 'unknown')
   const allConfirmedSuccess =
