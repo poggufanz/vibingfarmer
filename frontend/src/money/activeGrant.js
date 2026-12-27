@@ -117,9 +117,15 @@ export function toActiveGrantView({
   tokenSymbol = GRANT_TOKEN_SYMBOL,
   nowMs = Date.now(),
 } = {}) {
+  if (
+    (typeof amount !== 'bigint' && typeof amount !== 'string') ||
+    (typeof amount === 'string' && amount.trim() === '')
+  ) {
+    return { state: 'unavailable' }
+  }
   let remaining
   try {
-    remaining = BigInt(amount ?? 0)
+    remaining = BigInt(amount)
   } catch {
     return { state: 'unavailable' }
   }
