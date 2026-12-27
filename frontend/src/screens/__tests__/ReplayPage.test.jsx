@@ -130,6 +130,23 @@ describe('ReplayPage', () => {
     ])
   })
 
+  it('renders a regenerated Monte Carlo payload without provenance using ground fields', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise(() => {}))
+    )
+    const { provenance: _omitted, ...mcWithoutProvenance } = MC
+    renderReplay(readFor('current', { ground: GROUND, mc: mcWithoutProvenance }))
+
+    expect(screen.getByText('Outcome Range')).toBeTruthy()
+    expect(
+      screen.getByText(/Swapping 100,000 USDC for WETH at block 16,800,000/)
+    ).toBeTruthy()
+    expect(screen.getByText('Assumptions')).toBeTruthy()
+    expect(screen.getByText('#16,800,000')).toBeTruthy()
+    expect(screen.getAllByText('2023-03-11').length).toBeGreaterThan(0)
+  })
+
   it('keeps a ground-only fixture visible with an explicit Monte Carlo notice', () => {
     vi.stubGlobal(
       'fetch',
