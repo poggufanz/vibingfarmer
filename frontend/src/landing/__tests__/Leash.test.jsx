@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { gsap } from '../motion/gsap.js'
@@ -35,6 +36,24 @@ describe('Leash', () => {
     const toggle = screen.getByRole('button', { name: /revoke \(demo\)/i })
     fireEvent.click(toggle)
     expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('leash-allowance').textContent).toBe('0 USDC')
+  })
+
+  it('does not run an initial count animation under StrictMode double effects', () => {
+    setMotion({ reduce: false })
+    render(
+      <StrictMode>
+        <Leash />
+      </StrictMode>
+    )
+    const countTweens = () =>
+      gsap.globalTimeline
+        .getChildren(true, true, false)
+        .filter((tween) => tween.targets()[0]?.constructor === Object)
+    expect(countTweens()).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: /revoke \(demo\)/i }))
+    expect(countTweens()).toHaveLength(1)
     expect(screen.getByTestId('leash-allowance').textContent).toBe('0 USDC')
   })
 
