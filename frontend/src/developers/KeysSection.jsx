@@ -166,7 +166,7 @@ export default function KeysSection({ session, developersRead, keysRead, read, p
   const view = presentation.facts?.keys || presentation
   const fact = view.fact
   const statusFact = factForPrimitive(view)
-  const displayedKeys = keys
+  const displayedKeys = injectedRead ? keysFrom(injectedRead) : keys
   const visibleError = injectedRead ? source.error || '' : error
 
   const filteredKeys = useMemo(() => {

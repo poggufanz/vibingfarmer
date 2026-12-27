@@ -121,6 +121,18 @@ describe('KeysSection', () => {
     expect(dialog.textContent).not.toContain('Could not revoke key')
   })
 
+  it('updates keys when the injected read prop changes after mount', () => {
+    const nextRead = {
+      ...keysRead,
+      keys: [{ ...keysRead.keys[0], id: 'vfk_2', key_hint: 'vf_live_new99…' }],
+    }
+    const { rerender } = render(<KeysSection session={SESSION} developersRead={keysRead} />)
+    expect(screen.getByText('vf_test_ab12…')).toBeTruthy()
+    rerender(<KeysSection session={SESSION} developersRead={nextRead} />)
+    expect(screen.getByText('vf_live_new99…')).toBeTruthy()
+    expect(screen.queryByText('vf_test_ab12…')).toBeNull()
+  })
+
   it('renders settled key evidence through Foundation primitives', async () => {
     render(<KeysSection session={SESSION} developersRead={keysRead} />)
 
