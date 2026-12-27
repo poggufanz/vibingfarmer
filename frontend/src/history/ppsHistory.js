@@ -21,18 +21,47 @@ const PPS_DAY_MS = 24 * 60 * 60 * 1000
 const PPS_YEAR_MS = 365 * PPS_DAY_MS
 export const PPS_SCALE = 10_000_000 // vault price_per_share fixed-point scale (7dp)
 
+const memoryStore = new Map()
+const memoryStorage = {
+  getItem: (k) => (memoryStore.has(k) ? memoryStore.get(k) : null),
+  setItem: (k, v) => void memoryStore.set(k, String(v)),
+  removeItem: (k) => void memoryStore.delete(k),
+}
+
 function defaultStorage() {
   try {
-    if (typeof localStorage !== 'undefined' && localStorage) return localStorage
+    if (typeof localStorage !== 'undefined' && localStorage) {
+      const ls = localStorage
+      return {
+        getItem(k) {
+          try {
+            return ls.getItem(k) ?? memoryStorage.getItem(k)
+          } catch {
+            return memoryStorage.getItem(k)
+          }
+        },
+        setItem(k, v) {
+          try {
+            ls.setItem(k, v)
+            memoryStorage.removeItem(k)
+          } catch {
+            memoryStorage.setItem(k, v)
+          }
+        },
+        removeItem(k) {
+          try {
+            ls.removeItem(k)
+          } catch {
+            // blocked storage — still clear the fallback below
+          }
+          memoryStorage.removeItem(k)
+        },
+      }
+    }
   } catch {
     // private-mode Safari and friends — fall through to the memory stub
   }
-  const mem = new Map()
-  return {
-    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
-    setItem: (k, v) => void mem.set(k, String(v)),
-    removeItem: (k) => void mem.delete(k),
-  }
+  return memoryStorage
 }
 
 const storageKey = (vaultAddress) =>

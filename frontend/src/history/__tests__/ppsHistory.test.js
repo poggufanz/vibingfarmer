@@ -101,6 +101,44 @@ describe('recordPpsSample', () => {
     expect(loadPpsSeries(VAULT, { storage })).toEqual([])
   })
 
+  it('keeps a singleton memory fallback so default-storage samples accumulate and throttle', () => {
+    const vault = 'CMEMORYFALLBACKVAULT'
+    const first = recordPpsSample(vault, 10_000_000n, { now: () => NOW })
+    const throttled = recordPpsSample(vault, 10_000_001n, { now: () => NOW + 60_000 })
+    expect(throttled).toEqual(first)
+    const next = recordPpsSample(vault, 10_000_002n, {
+      now: () => NOW + 15 * 60 * 1000,
+    })
+    expect(next).toHaveLength(2)
+  })
+
+  it('falls back to module memory when localStorage writes throw', () => {
+    const vault = 'CWRITETHROWFALLBACKVAULT'
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: () => null,
+        setItem: () => {
+          throw new Error('quota')
+        },
+        removeItem: () => {},
+      },
+    })
+    try {
+      const first = recordPpsSample(vault, 10_000_000n, { now: () => NOW })
+      const throttled = recordPpsSample(vault, 10_000_001n, { now: () => NOW + 60_000 })
+      expect(throttled).toEqual(first)
+      const next = recordPpsSample(vault, 10_000_002n, {
+        now: () => NOW + 15 * 60 * 1000,
+      })
+      expect(next).toHaveLength(2)
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+      else delete globalThis.localStorage
+    }
+  })
+
   it('returns [] for corrupt or non-array payloads', () => {
     const key = `vf_pps_history_v1:${VAULT}`
     expect(loadPpsSeries(VAULT, { storage: memStorage({ [key]: 'not-json{' }) })).toEqual([])
