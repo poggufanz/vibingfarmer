@@ -191,6 +191,16 @@ export function scanRpcEventsPage({
       latestLedger: tipKnown ? latestLedger : null,
     }
   }
+  if (maxSeenLedger === startLedger && events.length > 0) {
+    // Truncation cut inside the very first request ledger: there is no earlier complete ledger
+    // to fall back to, and returning scannedThroughLedger < startLedger would stall the ingest
+    // cursor forever. Keep this starting ledger's events and advance through it.
+    return {
+      events,
+      scannedThroughLedger: maxSeenLedger,
+      latestLedger: tipKnown ? latestLedger : null,
+    }
+  }
   return {
     // Truncated (or ambiguous, no latestLedger to prove otherwise): only ledgers strictly before
     // the boundary are provably complete.
