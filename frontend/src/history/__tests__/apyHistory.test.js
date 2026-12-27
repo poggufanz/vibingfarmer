@@ -119,3 +119,17 @@ describe('fetchApyHistory timeout handling', () => {
     }
   })
 })
+
+describe('fetchApyHistory payload validation', () => {
+  beforeEach(() => _test.clear())
+
+  it('returns null instead of slicing a non-array data value', async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => ok('not-an-array'))
+    try {
+      await expect(fetchApyHistory('bad-shape')).resolves.toBeNull()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+})
