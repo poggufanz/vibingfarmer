@@ -44,9 +44,6 @@ const POLICY_DIGEST = 'dd'.repeat(32);
 const CAPABILITY_HASH = 'aa'.repeat(32);
 const PERMISSION_ID = '0x1234abcd';
 const BINDING_HASH = createHash('sha256').update(`${OWNER}|${KERNEL}|${SESSION}|${VALID_UNTIL_SECONDS}`).digest('hex');
-const NORMALIZED_BINDING_HASH = createHash('sha256')
-  .update(`${OWNER}|${KERNEL.toLowerCase()}|${SESSION.toLowerCase()}|${VALID_UNTIL_SECONDS}`)
-  .digest('hex');
 const OFFLINE_ENV = Object.freeze({ RELAYER_OFFLINE_KEY_MIGRATION: '1' });
 const TASK4_CONFIG = Object.freeze({
   publicOrigin: 'https://relayer.example',
@@ -5327,8 +5324,8 @@ describe('sqliteStores', () => {
       const db = new DatabaseSync(path, { readOnly: true });
       try {
         const migrated = db.prepare('SELECT * FROM mandates_v3').get();
-        const normalizedBindingHash = createHash('sha256')
-          .update(`${REAL_OWNER}|${REAL_KERNEL.toLowerCase()}|${REAL_SESSION.toLowerCase()}|${REAL_VALID_UNTIL}`)
+        const canonicalBindingHash = createHash('sha256')
+          .update(`${REAL_OWNER}|${REAL_KERNEL}|${REAL_SESSION}|${REAL_VALID_UNTIL}`)
           .digest('hex');
         expect(migrated).toMatchObject({
           stellar_owner: REAL_OWNER,
@@ -5336,7 +5333,7 @@ describe('sqliteStores', () => {
           session_key_address: REAL_SESSION.toLowerCase(),
           valid_until_seconds: REAL_VALID_UNTIL,
           binding_id: 'binding-real',
-          binding_hash: normalizedBindingHash,
+          binding_hash: canonicalBindingHash,
           status: 'activation_uncertain',
           quarantine_reason: null,
         });
@@ -5405,7 +5402,7 @@ describe('sqliteStores', () => {
           approval_digest: APPROVAL_DIGEST,
           policy_digest: POLICY_DIGEST,
           valid_until_seconds: VALID_UNTIL_SECONDS,
-          binding_hash: NORMALIZED_BINDING_HASH,
+          binding_hash: BINDING_HASH,
           status: 'activation_uncertain',
           capability_hash: null,
           session_key_digest: SESSION_KEY_DIGEST,
@@ -5427,9 +5424,9 @@ describe('sqliteStores', () => {
           canonicalLegacyParser({
             serializedApproval: migrated.serialized_approval,
             sessionPrivateKey: SESSION_PRIVATE_KEY,
-            sessionKeyAddress: migrated.session_key_address,
+            sessionKeyAddress: SESSION,
             stellarOwner: migrated.stellar_owner,
-            kernelAddress: migrated.kernel_address,
+            kernelAddress: KERNEL,
             validUntilSeconds: migrated.valid_until_seconds,
             expiresAt: migrated.valid_until_seconds,
             relayerOrigin: migrated.relayer_origin,

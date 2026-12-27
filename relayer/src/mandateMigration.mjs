@@ -337,7 +337,7 @@ function canonicalV2(source, { config, parseCanonicalApproval }) {
     validUntilSeconds,
     bindingId: row.binding_id,
     bindingHash: digest(
-      `${row.stellar_owner}|${kernelAddress}|${sessionKeyAddress}|${validUntilSeconds}`,
+      `${row.stellar_owner}|${parsed.accountAddress}|${parsed.sessionKeyAddress}|${validUntilSeconds}`,
     ),
     permissionId: parsed.permissionId ?? row.permission_id ?? null,
     createdAt: Number.isSafeInteger(row.created_at)
