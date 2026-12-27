@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { getAddress } from 'viem';
 import * as deploymentFactsModule from '../src/deploymentFacts.mjs';
 
 const { loadDeploymentFacts, validateDeploymentFacts } = deploymentFactsModule;
@@ -292,6 +293,11 @@ describe('Base deployment availability', () => {
     ['unsorted enabled/known pool sets', (record) => {
       record.pools.enabled.reverse();
       record.pools.known.reverse();
+    }],
+    ['fourth sorted checksummed pool', (record) => {
+      const fourth = getAddress('0xffffffffffffffffffffffffffffffffffffffff');
+      record.pools.enabled.push(fourth);
+      record.pools.known.push(fourth);
     }],
     ['verification before router deployment', (record) => {
       record.verification.blockNumber = '21000122';
