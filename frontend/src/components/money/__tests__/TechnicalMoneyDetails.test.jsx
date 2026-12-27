@@ -145,3 +145,22 @@ describe('TechnicalMoneyDetails — agent network graph (My Money Task 13 Part B
     expect(screen.queryByText('wrong-source')).toBeNull()
   })
 })
+
+describe('TechnicalMoneyDetails — blank-address raw agent keys', () => {
+  it('renders every blank-address agent row without duplicate React key warnings', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      render(
+        <TechnicalMoneyDetails
+          model={{}}
+          agents={[agent(''), agent(''), { ...agent(undefined), address: undefined }]}
+        />
+      )
+      expect(document.querySelectorAll('.pc-tech-agent')).toHaveLength(3)
+      const logged = errorSpy.mock.calls.flat().map(String).join(' ')
+      expect(logged).not.toMatch(/same key|unique "key"/i)
+    } finally {
+      errorSpy.mockRestore()
+    }
+  })
+})
