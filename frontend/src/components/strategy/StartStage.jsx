@@ -131,6 +131,7 @@ export const DEPOSIT_PHASE_LABEL = Object.freeze({
   moving: 'Moving allocation',
   depositing: 'Depositing',
   working: 'Working',
+  confirmed: 'Confirmed',
   failed: 'Failed',
 })
 
@@ -393,6 +394,7 @@ function foldDepositReceipt(lane, outcome) {
   if (outcome.executionStatus === 'succeeded') {
     return {
       ...lane,
+      phase: lane.phase === 'failed' ? 'confirmed' : lane.phase,
       txHash: outcome.txHash,
       error: null,
       custodyLabel: null,
