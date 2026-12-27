@@ -1956,6 +1956,16 @@ fn price_per_share_saturates_instead_of_trapping_on_hostile_report() {
     ctx.vault.deposit(&alice, &(100 * U7));
     let strat = deploy_mock_strategy(&env, &ctx);
     ctx.vault.add_strategy(&strat);
+    let keeper = Address::generate(&env);
+    ctx.vault.set_keeper(&keeper);
+    ctx.vault.set_compound_cooldown(&0u64);
+    // Sweep the deposit into the strategy first so the hostile-report compound below runs
+    // with idle == 0 (the post-sweep price_per_share/event path, not a sweep failure path).
+    ctx.vault.compound(&Vec::from_array(&env, [0i128]));
+    assert_eq!(
+        TokenClient::new(&env, &ctx.token).balance(&ctx.vault.address),
+        0
+    );
 
     // A hostile strategy reports i128::MAX. total_assets saturates; price_per_share must
     // NOT trap (overflow-checks = true would panic on a raw multiply) — a view never traps.
@@ -1966,9 +1976,10 @@ fn price_per_share_saturates_instead_of_trapping_on_hostile_report() {
     // compound reads price_per_share for its event — it must degrade cleanly, not panic,
     // preserving its per-strategy fault isolation. (Single strategy, idle == 0: the exact
     // path the reviewer flagged as trapping.)
-    let keeper = Address::generate(&env);
-    ctx.vault.set_keeper(&keeper);
-    let _ = ctx.vault.try_compound(&Vec::from_array(&env, [0i128]));
+    assert_eq!(
+        ctx.vault.try_compound(&Vec::from_array(&env, [0i128])),
+        Ok(Ok(0))
+    );
 }
 
 // ===== Upgrade timelock: schedule =====
