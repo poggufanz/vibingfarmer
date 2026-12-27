@@ -44,8 +44,8 @@ export function RisksGateModal({ open, onConfirm, onClose }) {
     >
       <RisksContent />
       <label className="pc-risks-ack">
-        <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-        Saya paham risiko di atas dan ingin melanjutkan.
+        <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />I
+        understand the risks above and want to continue.
       </label>
     </Dialog>
   )

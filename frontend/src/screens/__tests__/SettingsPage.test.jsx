@@ -521,7 +521,7 @@ describe('SettingsPage route tab handoff', () => {
 
       expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
       expect(
-        screen.getByText('Expires in 3000 ledgers (≈ 4 hr), estimasi 25 Dec 2026, 12:00 UTC')
+        screen.getByText('Expires in 3000 ledgers (≈ 4 hr), estimated 25 Dec 2026, 12:00 UTC')
       ).toBeTruthy()
       const row = screen
         .getByText(/Stops agents from taking more money from your wallet\./)

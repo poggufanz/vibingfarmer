@@ -43,7 +43,7 @@ async function knownGrant() {
 }
 
 describe('ActiveGrantCard — remaining + countdown from a mocked allowance', () => {
-  it('renders the exact remainder, the ledger countdown, and an estimasi date', async () => {
+  it('renders the exact remainder, the ledger countdown, and an estimated date', async () => {
     const grant = await knownGrant()
     expect(grant.state).toBe('known')
     const { container } = render(<ActiveGrantCard grant={grant} onRevoke={vi.fn()} />)
@@ -51,7 +51,7 @@ describe('ActiveGrantCard — remaining + countdown from a mocked allowance', ()
     // 3000 ledgers left at 5s = 15000s ≈ 4 hr; the wall-clock side stays labeled an estimate.
     expect(screen.getByText(/Expires in 3000 ledgers/)).toBeTruthy()
     expect(screen.getByText(/4 hr/)).toBeTruthy()
-    expect(screen.getByText(/estimasi/)).toBeTruthy()
+    expect(screen.getByText(/estimated/)).toBeTruthy()
     expect(screen.getByText(/15 Nov 2023/)).toBeTruthy()
     expect(await axe(container)).toHaveNoViolations()
   })
@@ -61,7 +61,7 @@ describe('ActiveGrantCard — remaining + countdown from a mocked allowance', ()
     render(<ActiveGrantCard grant={grant} onRevoke={vi.fn()} />)
     expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
     expect(screen.getByText('Expires: Unavailable')).toBeTruthy()
-    expect(screen.queryByText(/estimasi/)).toBeNull()
+    expect(screen.queryByText(/estimated/)).toBeNull()
   })
 })
 
