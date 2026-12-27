@@ -4,6 +4,7 @@ import {
   parseUsdcInput,
   validateAmountInput,
   validateExecutionAllocations,
+  computeMaxDepositUnits,
   FIRST_DEPOSIT_MIN_UNITS,
 } from '../amountValidation.js'
 import { expandAgentSlots } from '../planModel.js'
@@ -123,6 +124,131 @@ describe('validateAmountInput', () => {
     const r = validateAmountInput({ value: '0.01', risk: 'low', vaultTotalShares: 500_0000000n })
     expect(r.ok).toBe(true)
     expect(r.units).toBe(100_000n)
+  })
+
+  test('returns INSUFFICIENT_WALLET_BALANCE with exact bigint shortfallUnits when amount exceeds known wallet balance', () => {
+    const r = validateAmountInput({
+      value: '25.5',
+      risk: 'med',
+      vaultTotalShares: 500_0000000n,
+      walletBalanceUnits: { state: 'known', units: 10_2500000n },
+    })
+    expect(r.ok).toBe(false)
+    expect(r.code).toBe('INSUFFICIENT_WALLET_BALANCE')
+    expect(r.field).toBe('amount')
+    expect(r.units).toBe(25_5000000n)
+    expect(r.balanceUnits).toBe(10_2500000n)
+    expect(r.shortfallUnits).toBe(15_2500000n)
+    expect(typeof r.shortfallUnits).toBe('bigint')
+  })
+
+  test('accepts amount equal to known wallet balance (gas is sponsored by relay)', () => {
+    const r = validateAmountInput({
+      value: '10.25',
+      risk: 'low',
+      vaultTotalShares: 500_0000000n,
+      walletBalanceUnits: { state: 'known', units: 10_2500000n },
+    })
+    expect(r.ok).toBe(true)
+    expect(r.code).toBe('OK')
+    expect(r.units).toBe(10_2500000n)
+    expect(r.balanceUnavailable).toBeUndefined()
+  })
+
+  test('never treats unavailable wallet balance as 0 and never falsely blocks submit', () => {
+    const r = validateAmountInput({
+      value: '50',
+      risk: 'high',
+      vaultTotalShares: 500_0000000n,
+      walletBalanceUnits: { state: 'unavailable', units: null },
+    })
+    expect(r.ok).toBe(true)
+    expect(r.code).toBe('OK')
+    expect(r.units).toBe(50_0000000n)
+    expect(r.balanceUnavailable).toBe(true)
+  })
+
+  test('treats known state with null units as balanceUnavailable rather than coercing to 0', () => {
+    const r = validateAmountInput({
+      value: '10',
+      risk: 'low',
+      vaultTotalShares: 500_0000000n,
+      walletBalanceUnits: { state: 'known', units: null },
+    })
+    expect(r.ok).toBe(true)
+    expect(r.balanceUnavailable).toBe(true)
+  })
+})
+
+describe('computeMaxDepositUnits', () => {
+  test('returns unavailable without fabricating 0 when wallet balance is unavailable', () => {
+    expect(
+      computeMaxDepositUnits({
+        walletBalanceUnits: { state: 'unavailable', units: null },
+        vaultTotalShares: 100n,
+      })
+    ).toEqual({ state: 'unavailable', units: null, reason: 'balance-unavailable' })
+
+    expect(computeMaxDepositUnits({ walletBalanceUnits: null, vaultTotalShares: 0n })).toEqual({
+      state: 'unavailable',
+      units: null,
+      reason: 'balance-unavailable',
+    })
+  })
+
+  test('returns full wallet balance with no first-deposit floor when vaultTotalShares > 0n', () => {
+    const out = computeMaxDepositUnits({
+      walletBalanceUnits: { state: 'known', units: 500_000n }, // 0.05 USDC
+      vaultTotalShares: 1_0000000n,
+    })
+    expect(out).toEqual({
+      state: 'known',
+      units: 500_000n,
+      belowMinimum: false,
+      minUnits: null,
+    })
+  })
+
+  test('flags belowMinimum when vaultTotalShares === 0n and balance < 1 USDC', () => {
+    const out = computeMaxDepositUnits({
+      walletBalanceUnits: { state: 'known', units: 4_000_000n }, // 0.4 USDC
+      vaultTotalShares: 0n,
+    })
+    expect(out).toEqual({
+      state: 'known',
+      units: 4_000_000n,
+      belowMinimum: true,
+      minUnits: FIRST_DEPOSIT_MIN_UNITS,
+      shortfallUnits: 6_000_000n,
+    })
+  })
+
+  test('clears first-deposit minimum when vaultTotalShares === 0n and balance >= 1 USDC', () => {
+    const out = computeMaxDepositUnits({
+      walletBalanceUnits: { state: 'known', units: FIRST_DEPOSIT_MIN_UNITS },
+      vaultTotalShares: 0n,
+    })
+    expect(out).toEqual({
+      state: 'known',
+      units: FIRST_DEPOSIT_MIN_UNITS,
+      belowMinimum: false,
+      minUnits: FIRST_DEPOSIT_MIN_UNITS,
+      shortfallUnits: 0n,
+    })
+  })
+
+  test('preserves known wallet units while flagging vaultStateUnknown when vaultTotalShares is null', () => {
+    const out = computeMaxDepositUnits({
+      walletBalanceUnits: { state: 'known', units: 25_0000000n },
+      vaultTotalShares: null,
+    })
+    expect(out).toEqual({
+      state: 'known',
+      units: 25_0000000n,
+      belowMinimum: false,
+      minUnits: null,
+      vaultStateUnknown: true,
+    })
   })
 })
 
