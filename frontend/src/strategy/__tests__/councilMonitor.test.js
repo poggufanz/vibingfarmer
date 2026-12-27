@@ -52,4 +52,17 @@ describe('council monitor AI cooldown', () => {
     expect(canStartCouncilAiAttempt('GACCOUNT', startedAt + COUNCIL_AI_COOLDOWN_MS)).toBe(true)
     expect(canStartCouncilAiAttempt('GOTHER', startedAt + 1)).toBe(true)
   })
+
+  it('keeps the cooldown when localStorage rejects the write', () => {
+    globalThis.localStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError')
+      },
+      removeItem: () => {},
+    }
+    recordCouncilAiAttempt('GBLOCKED', 1_000)
+    expect(canStartCouncilAiAttempt('GBLOCKED', 2_000)).toBe(false)
+    expect(canStartCouncilAiAttempt('GBLOCKED', 1_000 + COUNCIL_AI_COOLDOWN_MS)).toBe(true)
+  })
 })

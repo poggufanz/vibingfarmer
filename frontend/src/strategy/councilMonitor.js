@@ -22,22 +22,29 @@ function readStorage(key) {
 
 function writeStorage(key, value) {
   try {
-    if (typeof localStorage === 'undefined') return
+    if (typeof localStorage === 'undefined') return false
     localStorage.setItem(key, value)
+    return true
   } catch {
-    /* localStorage full or unavailable */
+    return false // localStorage full or unavailable
   }
 }
 
+// Keeps the cooldown effective for this page when localStorage is full or blocked.
+const attemptsInMemory = new Map()
+
 export function loadCouncilAiAttemptAt(address) {
-  const raw = readStorage(attemptStorageKey(address))
+  const key = attemptStorageKey(address)
+  const raw = attemptsInMemory.get(key) ?? readStorage(key)
   if (raw == null) return null
   const value = Number(raw)
   return Number.isFinite(value) && value > 0 ? value : null
 }
 
 export function recordCouncilAiAttempt(address, attemptedAt = Date.now()) {
-  writeStorage(attemptStorageKey(address), String(attemptedAt))
+  const key = attemptStorageKey(address)
+  if (writeStorage(key, String(attemptedAt))) attemptsInMemory.delete(key)
+  else attemptsInMemory.set(key, String(attemptedAt))
 }
 
 export function councilAiCooldownRemaining(
