@@ -598,6 +598,19 @@ describe('applyBaseLegOutcome', () => {
     expect(second.createdAt).toBe(first.createdAt)
   })
 
+  it.each(['uncertain', 'blocked'])(
+    'finalStatus %s is reported as a terminal failure, never still settling',
+    (status) => {
+      const out = applyBaseLegOutcome(
+        { success: true, jobId: 'j4', finalStatus: status, baseAccount: '0x66fe' },
+        { storage: fakeStorage() }
+      )
+      expect(out.event).toBe('AgentFailed')
+      expect(out.meta).toContain(status)
+      expect(out.meta).not.toContain('settling')
+    }
+  )
+
   it('without stellarOwner, writes only the legacy keys (no crash, no v2 write) — pre-migration callers still work', () => {
     const storage = fakeStorage()
     applyBaseLegOutcome(
@@ -686,6 +699,18 @@ describe('pollBaseLegUntilSettled', () => {
       .mockResolvedValueOnce({ status: 'error' })
     expect(await pollBaseLegUntilSettled({ jobId: 'j2', pollOnce, sleep: noSleep })).toBe('error')
   })
+
+  it.each(['uncertain', 'blocked'])(
+    'stops polling once the relayer reports terminal %s',
+    async (status) => {
+      const pollOnce = vi
+        .fn()
+        .mockResolvedValueOnce({ status: 'pending' })
+        .mockResolvedValueOnce({ status })
+      expect(await pollBaseLegUntilSettled({ jobId: 'j4', pollOnce, sleep: noSleep })).toBe(status)
+      expect(pollOnce).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it('gives up quietly (null) when the budget runs out, and no-ops without a jobId', async () => {
     const pollOnce = vi.fn(async () => ({ status: 'pending' }))

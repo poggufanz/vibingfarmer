@@ -312,7 +312,7 @@ export async function pollBaseLegUntilSettled({
     } catch {
       continue // transient failure: keep waiting, next tick retries
     }
-    if (last?.status === 'done' || last?.status === 'error') return last.status
+    if (['done', 'error', 'uncertain', 'blocked'].includes(last?.status)) return last.status
   }
   return null
 }
@@ -485,6 +485,12 @@ export function applyBaseLegOutcome(baseLeg, { storage, stellarOwner } = {}) {
     return {
       event: 'AgentFailed',
       meta: `Cross-chain relay reported an error (job ${baseLeg.jobId}) — the burn succeeded, funds are recoverable on Base; check the dashboard before retrying.`,
+    }
+  }
+  if (baseLeg.finalStatus === 'uncertain' || baseLeg.finalStatus === 'blocked') {
+    return {
+      event: 'AgentFailed',
+      meta: `Cross-chain relay reported ${baseLeg.finalStatus} (job ${baseLeg.jobId}) — check the dashboard before retrying and do not repeat the burn.`,
     }
   }
   return {
