@@ -85,7 +85,7 @@ export function loadSettings() {
 export function saveSetting(key, value) {
   const sk = SETTINGS_KEYS[key]
   if (!sk) return
-  storeFor(key).setItem(sk, typeof value === 'string' ? value : JSON.stringify(value))
+  storeFor(key).setItem(sk, JSON.stringify(value))
 }
 
 // Minimal i18n — UI labels only, never AI reasoning output.
