@@ -30,6 +30,7 @@ mod mock_strategy {
         BalanceBricked, // hardening: once true, `balance` unconditionally traps
         ReportExtra, // hardening: `withdraw` over-reports its return by this much
         WithdrawCap, // lifeboat partial-exit: max underlying a single withdraw may return
+        LastMinOut, // Task R1: last min_out supplied to harvest()
     }
 
     #[contract]
@@ -128,9 +129,10 @@ mod mock_strategy {
         /// book `Principal` (the deposited amount) is untouched. Resets the configured gain
         /// to 0 so a second `harvest()` without reconfiguring yields nothing (mirrors real
         /// interest being consumed once realized).
-        pub fn harvest(e: Env, _min_out: i128) -> i128 {
+        pub fn harvest(e: Env, min_out: i128) -> i128 {
             let vault: Address = e.storage().instance().get(&DataKey::Vault).unwrap();
             vault.require_auth();
+            e.storage().instance().set(&DataKey::LastMinOut, &min_out);
             let bricked: bool = e
                 .storage()
                 .instance()
@@ -205,6 +207,10 @@ mod mock_strategy {
         /// illiquidity; raising it later models the pool's cash recovering).
         pub fn set_withdraw_cap(e: Env, v: i128) {
             e.storage().instance().set(&DataKey::WithdrawCap, &v);
+        }
+
+        pub fn last_min_out(e: Env) -> i128 {
+            e.storage().instance().get(&DataKey::LastMinOut).unwrap_or(0)
         }
     }
 }
@@ -757,6 +763,27 @@ fn compound_harvests_all_and_reinvests_idle_pro_rata() {
         MockStrategyClient::new(&env, &strat2).balance(),
         40 * U7 + 44 * U7
     );
+}
+
+#[test]
+fn compound_forwards_each_strategy_min_out_by_index() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    let strat1 = deploy_mock_strategy(&env, &ctx);
+    let strat2 = deploy_mock_strategy(&env, &ctx);
+    ctx.vault.add_strategy(&strat1);
+    ctx.vault.add_strategy(&strat2);
+    fund_strategy(&env, &ctx, &strat1, 60 * U7);
+    fund_strategy(&env, &ctx, &strat2, 40 * U7);
+
+    let keeper = Address::generate(&env);
+    ctx.vault.set_keeper(&keeper);
+
+    let min_outs = Vec::from_array(&env, [11i128, 22i128]);
+    ctx.vault.compound(&min_outs);
+
+    assert_eq!(MockStrategyClient::new(&env, &strat1).last_min_out(), 11);
+    assert_eq!(MockStrategyClient::new(&env, &strat2).last_min_out(), 22);
 }
 
 #[test]
