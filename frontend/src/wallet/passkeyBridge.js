@@ -49,11 +49,19 @@ export async function ensureBaseOwner({ connectedAddress, preferLogin = false, d
     legacy = null
   }
   const scoped = readBaseOwner(connectedAddress)
-  const legacyHint = legacy?.stellarOwner === connectedAddress ? legacy : null
-  const mode = scoped || legacyHint || preferLogin ? 'login' : 'register'
+  const legacyIsRecord = Boolean(legacy && typeof legacy === 'object' && !Array.isArray(legacy))
+  const legacyOwner =
+    legacyIsRecord && typeof legacy.stellarOwner === 'string' ? legacy.stellarOwner : null
+  const legacyProvenSame = legacyIsRecord && legacyOwner === connectedAddress
+  // Old vf_base_owner records had no stellarOwner. They still prove a passkey ceremony existed
+  // (start login), but their passkeyName is unproven and must never be reused across owners.
+  const legacyHintPresent = legacyIsRecord && (legacyOwner == null || legacyProvenSame)
+  const mode = scoped || legacyHintPresent || preferLogin ? 'login' : 'register'
+  const provenLegacyName =
+    legacyProvenSame && typeof legacy.passkeyName === 'string' ? legacy.passkeyName : null
   const passkeyName =
     scoped?.passkeyName ||
-    legacyHint?.passkeyName ||
+    provenLegacyName ||
     `vibing-farmer-base-${connectedAddress.slice(0, 8)}`
 
   // Two-way fallback — the OWNER_KEY record is a per-browser hint, not the truth. The truth is

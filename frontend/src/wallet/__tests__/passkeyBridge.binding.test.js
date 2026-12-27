@@ -137,3 +137,51 @@ describe('ensureBaseOwner — owner-scoped v2 dual-write (VF Wallet Task 6)', ()
     expect(readBaseOwner('GFREIGHTER')).toBeNull()
   })
 })
+
+describe('ensureBaseOwner — legacy vf_base_owner ownership handling (A21-B11 revision)', () => {
+  it('starts login for an ownerless legacy record but uses the default owner-scoped passkeyName', async () => {
+    const owner = 'GOWNERLEGACY'
+    const createBase = vi.fn().mockResolvedValue(fakeAccount)
+    localStorage.setItem(
+      'vf_base_owner',
+      JSON.stringify({ mode: 'ceremony', passkeyName: 'old-unproven-name' })
+    )
+    await ensureBaseOwner({ connectedAddress: owner, deps: { createBaseSmartAccount: createBase } })
+    expect(createBase).toHaveBeenCalledWith({
+      mode: 'login',
+      passkeyName: `vibing-farmer-base-${owner.slice(0, 8)}`,
+    })
+  })
+
+  it('starts register for a legacy record clearly owned by another Stellar owner', async () => {
+    const owner = 'GOWNERME'
+    const createBase = vi.fn().mockResolvedValue(fakeAccount)
+    localStorage.setItem(
+      'vf_base_owner',
+      JSON.stringify({ mode: 'ceremony', passkeyName: 'other-owner-name', stellarOwner: 'GOTHER' })
+    )
+    await ensureBaseOwner({ connectedAddress: owner, deps: { createBaseSmartAccount: createBase } })
+    expect(createBase).toHaveBeenCalledWith({
+      mode: 'register',
+      passkeyName: `vibing-farmer-base-${owner.slice(0, 8)}`,
+    })
+  })
+
+  it('keeps login and the recorded name when the legacy record proves the same owner', async () => {
+    const owner = 'GOWNERMATCH'
+    const createBase = vi.fn().mockResolvedValue(fakeAccount)
+    localStorage.setItem(
+      'vf_base_owner',
+      JSON.stringify({
+        mode: 'ceremony',
+        passkeyName: 'proven-owner-name',
+        stellarOwner: owner,
+      })
+    )
+    await ensureBaseOwner({ connectedAddress: owner, deps: { createBaseSmartAccount: createBase } })
+    expect(createBase).toHaveBeenCalledWith({
+      mode: 'login',
+      passkeyName: 'proven-owner-name',
+    })
+  })
+})
