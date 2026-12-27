@@ -115,7 +115,11 @@ export function normalizeLedgerRows(entries) {
 function amountText(value, symbol) {
   if (value != null && typeof value === 'object') {
     try {
-      const n = Number(value.units) / 10 ** Number(value.decimals ?? 0)
+      const { units } = value
+      if (units == null || (typeof units === 'string' && units.trim() === '')) return null
+      if (typeof units !== 'number' && typeof units !== 'bigint' && typeof units !== 'string')
+        return null
+      const n = Number(units) / 10 ** Number(value.decimals ?? 0)
       if (Number.isFinite(n) && typeof value.token === 'string') return `${n} ${value.token}`
     } catch {
       /* fall through */

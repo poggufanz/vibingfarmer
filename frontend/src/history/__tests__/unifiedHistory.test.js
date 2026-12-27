@@ -271,3 +271,25 @@ describe('fetchUnifiedActivity', () => {
     expect(seen.agents).toBe('GOWNER')
   })
 })
+
+describe('amount formatting truthfulness', () => {
+  it('treats null or blank object units as unavailable, never zero USDC', () => {
+    const rows = normalizeReceiptRows([
+      { txHash: 'H1', amountUsdc: { token: 'USDC', units: null, decimals: 7 } },
+      { txHash: 'H2', amountUsdc: { token: 'USDC', units: '   ', decimals: 7 } },
+    ])
+    for (const row of rows) {
+      expect(row.detail).toMatch(/Amount unavailable/)
+      expect(row.detail).not.toMatch(/0 USDC/)
+    }
+  })
+
+  it('still renders a real zero or non-zero numeric unit object', () => {
+    const [zero, one] = normalizeReceiptRows([
+      { txHash: 'H0', amountUsdc: { token: 'USDC', units: '0', decimals: 7 } },
+      { txHash: 'H1', amountUsdc: { token: 'USDC', units: '10000000', decimals: 7 } },
+    ])
+    expect(zero.detail).toBe('0 USDC')
+    expect(one.detail).toBe('1 USDC')
+  })
+})
