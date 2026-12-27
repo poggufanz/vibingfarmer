@@ -9,11 +9,7 @@
 // flows must never bypass the proxy's cookie translation boundary.
 import { toBaseChainUnits, BASE_USDC_DECIMALS, assertBaseCrossChainAvailable } from './config.js'
 import { BASE_POOL_CATALOG } from '../config.js'
-import {
-  isVerifiedBaseMandateStatus,
-  normalizeBaseMandateStatus,
-  publicBaseMandateEvidence,
-} from './mandateStatus.js'
+import { completeBaseMandateRecord, isVerifiedBaseMandateStatus } from './mandateStatus.js'
 import { assertStellarStrKey } from './hookData.js'
 
 const DEFAULT_BASE_URL = '/api/vf-cross'
@@ -422,6 +418,37 @@ function toWireAllocations(allocations, runId) {
  * @param {{ sourceDomain: number, mandateId: string, stellarOwner?: string, kernelAddress?: string, bridgeAgent?: string, runId?: string, grantTxHash?: string, allocations: Array<object>, baseUrl?: string, deps?: { fetchImpl?: Function } }} p
  * @returns {Promise<{ jobId: string, acknowledged: true, schemaVersion: 1 }>}
  */
+function isPersistedWireAllocations(allocations, runId) {
+  if (!Array.isArray(allocations) || allocations.length === 0) return false
+  return allocations.every((allocation) => {
+    if (!allocation || typeof allocation !== 'object' || Array.isArray(allocation)) return false
+    if (Object.keys(allocation).some((key) => FARM_SECRET_NAME.test(key))) return false
+    if (typeof allocation.allocationId !== 'string' || !allocation.allocationId) return false
+    if (runId) {
+      const prefix = `${runId}:bridge:`
+      if (!allocation.allocationId.startsWith(prefix)) return false
+      const proxyTarget = allocation.allocationId.slice(prefix.length)
+      if (!proxyTarget || !KNOWN_BASE_PROXY_TARGETS.has(proxyTarget)) return false
+    }
+    if (
+      typeof allocation.poolAddress !== 'string' ||
+      !CANONICAL_EVM_ADDRESS.test(allocation.poolAddress)
+    )
+      return false
+    const amount = allocation.amount
+    if (!amount || typeof amount !== 'object' || Array.isArray(amount)) return false
+    if (
+      amount.token !== 'USDC' ||
+      amount.decimals !== BASE_USDC_DECIMALS ||
+      typeof amount.units !== 'string' ||
+      !/^(?:0|[1-9][0-9]*)$/.test(amount.units) ||
+      BigInt(amount.units) <= 0n
+    )
+      return false
+    return true
+  })
+}
+
 export async function postFarm({
   requestId,
   sourceDomain,
@@ -435,16 +462,7 @@ export async function postFarm({
   baseUrl = DEFAULT_BASE_URL,
   deps = {},
 }) {
-  const persistedWire =
-    Array.isArray(allocations) &&
-    allocations.every(
-      (allocation) =>
-        allocation &&
-        typeof allocation.poolAddress === 'string' &&
-        allocation.amount &&
-        typeof allocation.amount === 'object' &&
-        typeof allocation.amount.units === 'string'
-    )
+  const persistedWire = isPersistedWireAllocations(allocations, runId)
   // A reload may safely repeat only an already-durable intent, even if local deployment facts
   // are unavailable; it never creates a new chain action. Live intent construction remains
   // behind the availability fence.
@@ -557,18 +575,38 @@ export async function postFarmAttach({
   requireMandateIdentity(mandateId)
   requireJobIdentity(jobId)
   const { fetchImpl = fetch } = deps
-  const res = await fetchImpl(`${base}/farm/attach`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      mandateId,
-      jobId,
-      burnTxHash,
-    }),
-  })
+  let res
+  try {
+    res = await fetchImpl(`${base}/farm/attach`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        mandateId,
+        jobId,
+        burnTxHash,
+      }),
+    })
+  } catch {
+    throw new Error('farm burn attach failed (transport error)')
+  }
   if (!res.ok) throw new Error(`farm burn attach failed (${res.status})`)
-  return res.json()
+  if (res.status !== 202) throw new Error(`farm burn attach expected 202, got ${res.status}`)
+  let acknowledgement
+  try {
+    acknowledgement = await res.json()
+  } catch {
+    throw new Error('farm burn attach acknowledgement is malformed')
+  }
+  if (
+    !hasExactKeys(acknowledgement, ['jobId', 'attached', 'status']) ||
+    acknowledgement.jobId !== jobId ||
+    acknowledgement.attached !== true ||
+    acknowledgement.status !== 'relay_pending'
+  ) {
+    throw new Error('farm burn attach acknowledgement is malformed')
+  }
+  return { jobId, attached: true, status: 'relay_pending' }
 }
 
 /**
@@ -754,7 +792,7 @@ export async function getMandateStatus(
       status: res.status,
     })
   }
-  return publicBaseMandateEvidence(normalizeBaseMandateStatus(await res.json()))
+  return completeBaseMandateRecord(await res.json(), { mandateId })
 }
 
 /**

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildDispatchReceipt } from '../dispatchSummary.js'
+import { buildDispatchReceipt, sanitizeReceiptData } from '../dispatchSummary.js'
 // Task 6 chunk C2 -- imports the REAL server vocabulary (not a hand-copied guess) to pin
 // dispatchSummary.js's local RECEIPT_TO_CUSTODY_LOCATION copy against drift, the same
 // cross-layer-check discipline allocationReceipt.test.js already uses for its own copy (see that
@@ -465,6 +465,27 @@ describe('buildDispatchReceipt', () => {
     expect(JSON.stringify(receipt)).not.toMatch(
       /LEAK-|secretKey|signerSecretKey|sessionKeyMaterial/i
     )
+  })
+
+  it('[Security] drops lease tokens and all other key material fields', () => {
+    const out = sanitizeReceiptData({
+      leaseToken: 'LEASE-SECRET',
+      capability: 'CAPABILITY-SECRET',
+      approval: 'APPROVAL-SECRET',
+      authorization: 'AUTHORIZATION-SECRET',
+      passkey: 'PASSKEY-SECRET',
+      signedXdr: 'SIGNEDXDR-SECRET',
+      sessionKey: 'SESSIONKEY-SECRET',
+      nested: {
+        lease_token: 'LEASE-SECRET-2',
+        wallet: 'WALLET-SECRET',
+        cookie: 'COOKIE-SECRET',
+        bearer: 'BEARER-SECRET',
+        safe: 'kept',
+      },
+    })
+    expect(out).toEqual({ nested: { safe: 'kept' } })
+    expect(JSON.stringify(out)).not.toMatch(/SECRET|leaseToken|capability|approval|passkey/i)
   })
 
   it('rejects negative units, duplicate IDs, and a bridge parent/child mismatch', () => {

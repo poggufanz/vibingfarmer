@@ -115,6 +115,13 @@ async function one(record, options, result) {
           response.burnTxHash !== record.transfer.burnTxHash
         )
           throw mismatch()
+        if (
+          response?.jobId !== record.transfer.jobId ||
+          response?.attached !== true ||
+          response?.status !== 'relay_pending'
+        ) {
+          throw new Error('farm burn attach acknowledgement is malformed')
+        }
         checkpoint('attach_pending', 'settling')
         put(result, 'resumed', record.requestId)
       } catch (error) {
@@ -251,7 +258,7 @@ export async function resumePendingCctpTransfers(owner, options = {}) {
   const records = listCctpTransfers(owner, options)
   const result = summary(owner)
   try {
-    await mapSettledWithConcurrency(
+    const settled = await mapSettledWithConcurrency(
       records,
       async (record) => {
         if (['done', 'error', 'uncertain', 'blocked'].includes(record.state)) {
@@ -268,6 +275,8 @@ export async function resumePendingCctpTransfers(owner, options = {}) {
       },
       { concurrency: options.concurrency ?? 4, signal: options.signal }
     )
+    const rejected = settled.find((entry) => entry.status === 'rejected')
+    if (rejected) throw rejected.reason
   } catch (error) {
     if (!options.signal?.aborted) throw error
   }

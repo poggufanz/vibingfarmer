@@ -54,7 +54,7 @@ export function hasUnknownYield(allocations, state) {
  */
 export function simulatePath(allocations, state, params, rng, opts = {}) {
   const horizonDays = opts.horizonDays || DEFAULT_HORIZON_DAYS
-  const entryGasUsdc = opts.entryGasUsdc != null ? opts.entryGasUsdc : 0.5
+  const entryGasUsdc = opts.entryGasUsdc != null ? opts.entryGasUsdc : 0
   const capital = Number(state.capital?.amountUsdc) || 0
   const blendedApy = blendApy(allocations, state)
 
@@ -153,10 +153,11 @@ export function deriveScenarioParams(context = {}) {
   }))
 }
 
-/** Rough one-time entry gas in USDC from a gwei snapshot (deposit ≈ 150k gas, ETH ≈ $3000). */
+/** Rough one-time entry gas in USDC from a gwei snapshot (deposit ≈ 150k gas, ETH ≈ $3000).
+ * Zero or missing gas means a fee-bump sponsored deposit, not a fictional default cost. */
 function gasToUsdc(gwei) {
   const g = Number(gwei)
-  if (!g) return 0.5
+  if (!Number.isFinite(g) || g <= 0) return 0
   const GAS_UNITS = 150000
   const ETH_USD = 3000
   return +(g * 1e-9 * GAS_UNITS * ETH_USD).toFixed(2)
@@ -218,7 +219,10 @@ export function runSimulation(allocations, state, opts = {}) {
     context: {
       turbulence: context.turbulence || 'calm',
       apyTrendPct: Number(context.apyTrendPct) || 0,
-      gasGwei: Number(context.gasGwei) || null,
+      gasGwei:
+        context.gasGwei != null && Number.isFinite(Number(context.gasGwei))
+          ? Number(context.gasGwei)
+          : null,
     },
   }
 }

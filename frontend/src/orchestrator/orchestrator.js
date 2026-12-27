@@ -1619,14 +1619,17 @@ export class OrchestratorAgent {
           await evidenceRecorder.record({
             phase: 'stellar_deposit',
             status: 'unknown',
-            evidence: { reason: res.error, txHash: res.txHash ?? null },
+            evidence: { reason: res.error ?? res.reason ?? null, txHash: res.txHash ?? null },
           })
-          evidenceRecorder.custody({ location: 'unknown', reason: res.error })
+          evidenceRecorder.custody({ location: 'unknown', reason: res.error ?? res.reason ?? null })
         } else {
           await evidenceRecorder.record({
             phase: 'stellar_deposit',
             status: 'failed',
-            evidence: { reason: res?.error, txHash: res?.txHash ?? null },
+            evidence: {
+              reason: res?.error ?? res?.reason ?? null,
+              txHash: res?.txHash ?? null,
+            },
           })
           // The deposit tx itself may still have SUCCEEDED even though worker.execute() reports a
           // failure (shares never minted) -- exercise the ambiguous path honestly (txSuccess:true,
@@ -1687,7 +1690,7 @@ export class OrchestratorAgent {
       // False only when a bounded write/read/retry could not prove the evidence durable; the
       // following movement has already been aborted for write-ahead intent failures.
       receiptEvidenceDurable: r.value?.receiptEvidenceDurable ?? null,
-      error: r.reason?.message || r.value?.error,
+      error: r.reason?.message || r.value?.error || r.value?.reason,
     }))
     const completed = results.filter((r) => r.success).length
     const failed = results.length - completed
@@ -1836,14 +1839,23 @@ export class OrchestratorAgent {
             await evidenceRecorder.record({
               phase: 'stellar_deposit',
               status: 'unknown',
-              evidence: { reason: deposited.error, txHash: deposited.txHash ?? null },
+              evidence: {
+                reason: deposited.error ?? deposited.reason ?? null,
+                txHash: deposited.txHash ?? null,
+              },
             })
-            evidenceRecorder.custody({ location: 'unknown', reason: deposited.error })
+            evidenceRecorder.custody({
+              location: 'unknown',
+              reason: deposited.error ?? deposited.reason ?? null,
+            })
           } else {
             await evidenceRecorder.record({
               phase: 'stellar_deposit',
               status: 'failed',
-              evidence: { reason: deposited?.error, txHash: deposited?.txHash ?? null },
+              evidence: {
+                reason: deposited?.error ?? deposited?.reason ?? null,
+                txHash: deposited?.txHash ?? null,
+              },
             })
             if (deposited?.txSuccess) {
               // Minor fix round 1 -- pass `amount` for uniformity; see the plain loop's identical
@@ -1903,7 +1915,7 @@ export class OrchestratorAgent {
         allocationReceipt: entry.value?.allocationReceipt,
         // See the plain loop's identical field for the bounded durability contract.
         receiptEvidenceDurable: entry.value?.receiptEvidenceDurable ?? null,
-        error: entry.reason?.message || entry.value?.error,
+        error: entry.reason?.message || entry.value?.error || entry.value?.reason,
       }))
     }
     const bridgeChildren = bridgeAgent.children || []
@@ -2451,7 +2463,7 @@ export class OrchestratorAgent {
     workers.forEach((w, i) => {
       this.assertCurrentAccount()
       w.agentAddress = submitted.agentAddresses[i]
-      saveCachedAgent({
+      const stored = saveCachedAgent({
         owner: this.user,
         vault: SOROBAN_ACTIVE_VAULT_ADDRESS,
         entry: {
@@ -2463,6 +2475,13 @@ export class OrchestratorAgent {
           createdAt: Date.now(),
         },
       })
+      if (stored === false) {
+        throw new PermissionPhaseError({
+          phase: 'fresh-grant',
+          code: 'VF_CREDENTIAL_STORAGE_FAILED',
+          message: `The session credential for allocation ${w.allocationId} could not be stored; no worker was started.`,
+        })
+      }
     })
     // Save + fingerprint the GrantReceiptV1 BEFORE dispatchPermissioned emits 'grant-confirmed' —
     // that event IS the "permission is now active" signal a caller (app.jsx) waits on, so the

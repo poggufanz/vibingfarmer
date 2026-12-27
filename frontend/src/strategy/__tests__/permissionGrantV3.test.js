@@ -1081,6 +1081,7 @@ describe('proveReusablePermission — forces fresh, all-or-nothing', () => {
     test.each([
       ['absent', undefined],
       ['null', null],
+      ['malformed', 'not-a-number'],
     ])(
       'a bound row with a %s capPerPeriodUnits forces fresh (agent-cap-drift), never a thrown TypeError',
       async (_label, capPerPeriodUnits) => {
@@ -1091,6 +1092,26 @@ describe('proveReusablePermission — forces fresh, all-or-nothing', () => {
         expect(decision.freshReason).toBe('agent-cap-drift')
       }
     )
+
+    test('a malformed reviewed cap.units forces fresh instead of throwing from BigInt', async () => {
+      const decision = await proveReusablePermission(
+        baseDeps({
+          agentInits: [agentInit({ cap: { token: TOKEN, units: 'not-a-number', decimals: 7 } })],
+        })
+      )
+      expect(decision.mode).toBe('fresh')
+      expect(decision.freshReason).toBe('scope-drift')
+    })
+
+    test('a malformed perExecutionMaxUnits forces fresh instead of throwing from BigInt', async () => {
+      const decision = await proveReusablePermission(
+        baseDeps({
+          inspectAgents: vi.fn(async () => [inspectedAgent({ perExecutionMaxUnits: 'bad' })]),
+        })
+      )
+      expect(decision.mode).toBe('fresh')
+      expect(decision.freshReason).toBe('per-execution-cap')
+    })
   })
 
   describe('the scope-id derivation itself (Task F2, item 3)', () => {

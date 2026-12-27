@@ -8,6 +8,7 @@ import defaultSkill from './default/vault-advisor.md?raw'
 
 const USER_SKILL_PATH = '/skills/user/vault-advisor.md' // optional: only if hosted in public/
 const LOCALSTORAGE_KEY = 'yv_user_skill'
+const SKILL_FETCH_TIMEOUT_MS = 5_000
 
 export async function loadVaultSkill() {
   // Priority 1: localStorage (user pasted a custom skill via UI)
@@ -19,7 +20,11 @@ export async function loadVaultSkill() {
 
   // Priority 2: user file served from public/ (optional)
   try {
-    const res = await fetch(USER_SKILL_PATH)
+    const signal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(SKILL_FETCH_TIMEOUT_MS)
+        : undefined
+    const res = await fetch(USER_SKILL_PATH, signal ? { signal } : undefined)
     if (res.ok) {
       const text = await res.text()
       // guard against SPA fallback returning index.html
@@ -40,7 +45,7 @@ export async function loadVaultSkill() {
   console.warn('[SkillLoader] All skill sources failed, using minimal fallback')
   return {
     content:
-      'You are a DeFi yield advisor. Recommend vaults from the provided catalog based on user risk level. Respond in JSON only.',
+      'You are a DeFi yield advisor. Recommend vaults from this catalog based on user risk level.\n\n[VAULT_CATALOG_JSON]\n\nRespond in JSON only.',
     source: 'fallback',
   }
 }

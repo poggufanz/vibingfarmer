@@ -446,6 +446,7 @@ export async function councilDebate(input, deps = {}) {
   let lastProposer = null
   let lastRiskComp = null
   const debateLog = []
+  const riskMetrics = { VaR: input?.VaR ?? null, CVaR: input?.CVaR ?? null }
 
   for (let i = 0; i < maxIterations; i++) {
     const riskFeedback = riskCompResult?.concerns || null
@@ -463,6 +464,7 @@ export async function councilDebate(input, deps = {}) {
         gate: null,
         permissionSentence: null,
         confidence: lastProposer?.confidence ?? 0,
+        ...riskMetrics,
       }
     }
     lastProposer = proposerResult
@@ -480,6 +482,7 @@ export async function councilDebate(input, deps = {}) {
         gate: null,
         permissionSentence: null,
         confidence: lastProposer?.confidence ?? 0,
+        ...riskMetrics,
       }
     }
     lastRiskComp = riskCompResult
@@ -528,6 +531,7 @@ export async function councilDebate(input, deps = {}) {
       gate,
       permissionSentence: null,
       confidence: Math.min(proposerResult?.confidence ?? 0, riskCompResult?.confidence ?? 0),
+      ...riskMetrics,
     }
   }
 
@@ -547,6 +551,7 @@ export async function councilDebate(input, deps = {}) {
       gate,
       permissionSentence: null,
       confidence: Math.min(proposerResult?.confidence ?? 0, riskCompResult?.confidence ?? 0),
+      ...riskMetrics,
     }
   }
 
@@ -569,5 +574,6 @@ export async function councilDebate(input, deps = {}) {
         (riskCompResult?.confidence ?? 0) +
         (validatorResult?.confidence ?? 0)) /
       3,
+    ...riskMetrics,
   }
 }

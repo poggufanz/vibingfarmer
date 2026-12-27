@@ -417,6 +417,46 @@ describe('Start moment gating', () => {
     const after = strategyFlowReducer(s, { type: 'WORKER_QUEUED', allocationId: 'run-1:deposit:0' })
     expect(after).toBe(before)
   })
+
+  it('a malformed WORKER_QUEUED without allocationId returns the same state reference', () => {
+    const s = toStartViaFreshGrant()
+    const after = strategyFlowReducer(s, { type: 'WORKER_QUEUED' })
+    expect(after).toBe(s)
+  })
+
+  it('late pull/deposit/base events cannot regress a terminal lane or un-complete the receipt', () => {
+    let s = toStartViaFreshGrant()
+    s = strategyFlowReducer(s, { type: 'PULL_CONFIRMED', allocationId: 'run-1:deposit:0' })
+    s = strategyFlowReducer(s, { type: 'DEPOSIT_CONFIRMED', allocationId: 'run-1:deposit:0' })
+    expect(isReceiptComplete(s)).toBe(true)
+    for (const event of [
+      { type: 'PULL_CONFIRMED', allocationId: 'run-1:deposit:0' },
+      { type: 'PULL_FAILED', allocationId: 'run-1:deposit:0', error: 'late' },
+      { type: 'DEPOSIT_FAILED', allocationId: 'run-1:deposit:0', error: 'late' },
+      { type: 'BASE_JOB_UPDATED', allocationId: 'run-1:deposit:0', status: 'submitted' },
+    ]) {
+      const after = strategyFlowReducer(s, event)
+      expect(after).toBe(s)
+      expect(after.custody['run-1:deposit:0'].status).toBe('deposited')
+      expect(isReceiptComplete(after)).toBe(true)
+    }
+
+    let bridged = toStartViaFreshGrant()
+    bridged = strategyFlowReducer(bridged, {
+      type: 'BASE_JOB_UPDATED',
+      allocationId: 'run-1:deposit:0',
+      status: 'bridged',
+      jobId: 'j1',
+    })
+    const afterBridged = strategyFlowReducer(bridged, {
+      type: 'BASE_JOB_UPDATED',
+      allocationId: 'run-1:deposit:0',
+      status: 'submitted',
+      jobId: 'j1',
+    })
+    expect(afterBridged).toBe(bridged)
+    expect(isReceiptComplete(afterBridged)).toBe(true)
+  })
 })
 
 describe('Partial branch results', () => {

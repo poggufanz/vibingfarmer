@@ -348,6 +348,29 @@ describe('dispatch(strategyPlan, { permissionDecision }) — fresh mode', () => 
     expect(submitGrantMock).toHaveBeenCalledTimes(1)
   })
 
+  it('fails closed before grant-confirmed and worker movement when credential persistence fails', async () => {
+    freshGrantHappyPath()
+    saveCachedAgentMock.mockReturnValueOnce(false)
+    const events = []
+    const orch = new OrchestratorAgent({
+      user: 'GUSER',
+      sessionId: 's-cache-fail',
+      onEvent: (name, data) => events.push({ name, data }),
+    })
+    let caught
+    try {
+      await dispatchWithClock(orch, PLAN, { permissionDecision: freshDecisionFor(PLAN) })
+    } catch (error) {
+      caught = error
+    }
+    expect(caught).toBeInstanceOf(PermissionPhaseError)
+    expect(caught.phase).toBe('fresh-grant')
+    expect(caught.code).toBe('VF_CREDENTIAL_STORAGE_FAILED')
+    expect(events.some((event) => event.name === 'grant-confirmed')).toBe(false)
+    expect(executeCalls).toHaveLength(0)
+    expect(runAgentPullMock).not.toHaveBeenCalled()
+  })
+
   it('builds exactly reviewedBudgets/reviewedAgentInits, never regenerating cap/expiry/period', async () => {
     freshGrantHappyPath()
     const orch = new OrchestratorAgent({ user: 'GUSER', sessionId: 's1b', onEvent: () => {} })

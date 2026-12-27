@@ -157,10 +157,16 @@ function confirmationCountOf(decision) {
     : null
 }
 
+function ownPermissionLabel(mode) {
+  return typeof mode === 'string' && Object.prototype.hasOwnProperty.call(PERMISSION_LABELS, mode)
+    ? PERMISSION_LABELS[mode]
+    : null
+}
+
 function permissionModeOf(mode) {
   if (mode === 'fresh' || mode === 'fresh-grant') return 'fresh-grant'
   if (mode === 'reuse' || mode === 'stellar-reuse-verified') return 'stellar-reuse-verified'
-  return PERMISSION_LABELS[mode] ? mode : null
+  return ownPermissionLabel(mode) ? mode : null
 }
 
 function hasVerifiedAgentRow(row) {
@@ -243,7 +249,7 @@ export function toPermissionCopy(mode, decision = {}) {
         : true)
   return Object.freeze({
     mode: normalizedMode || mode,
-    label: PERMISSION_LABELS[normalizedMode] || 'Permission unavailable',
+    label: ownPermissionLabel(normalizedMode) || 'Permission unavailable',
     status: available ? 'Available' : 'Unavailable',
     confirmationCount: available && needsCount ? count : null,
     copy: permissionCopyFor(normalizedMode, decision, available ? count : null),

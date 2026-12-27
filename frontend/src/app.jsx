@@ -2434,8 +2434,8 @@ const App = () => {
       apyByVault,
       turbulence: strategy?.mdpState?.turbulence || marketLive?.turbulence || 'calm',
       gasGwei: latestGasRef.current?.gwei ?? null,
-      estimatedVaR: snapshot?.result?.VaR ?? null,
-      estimatedCVaR: snapshot?.result?.CVaR ?? null,
+      estimatedVaR: snapshot?.result?.VaR ?? snapshot?.marketData?.VaR ?? null,
+      estimatedCVaR: snapshot?.result?.CVaR ?? snapshot?.marketData?.CVaR ?? null,
       blendedApy: snapshot?.marketData?.blendedApy ?? null,
     }
     const diff = diffMarket(currentData, snapshot, settings)

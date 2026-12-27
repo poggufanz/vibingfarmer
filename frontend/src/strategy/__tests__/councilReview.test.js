@@ -545,5 +545,26 @@ describe('fastReeval consumes parsed model verdicts', () => {
     expect(result.permissionSentence).not.toMatch(/Deposit/)
     expect(result.permissionSentence).toContain('Confidence: 0%.')
     expect(result.confidence).toBe(0)
+    expect(result.VaR).toBe(monitorData.estimatedVaR)
+    expect(result.CVaR).toBe(monitorData.estimatedCVaR)
+  })
+})
+
+describe('councilDebate carries simulation VaR/CVaR forward', () => {
+  it('returns the input simulation risk metrics on the keep result', async () => {
+    const input = buildDebateInput(debateStrategy, {
+      VaR: -1.5,
+      CVaR: -2.5,
+      expectedValue: 2,
+      probProfit: 0.55,
+      projection: { state: 'known', value: 2 },
+    })
+    const result = await councilDebate(
+      input,
+      debateDeps({ proposerAction: 'HOLD', riskAction: 'HOLD', maxIterations: 1 })
+    )
+    expect(result.verdict).toBe('keep')
+    expect(result.VaR).toBe(-1.5)
+    expect(result.CVaR).toBe(-2.5)
   })
 })

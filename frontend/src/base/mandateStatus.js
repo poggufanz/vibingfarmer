@@ -38,8 +38,74 @@ function scrub(value) {
   )
 }
 
+const PUBLIC_MANDATE_FIELDS = new Set([
+  'version',
+  'mandateId',
+  'stellarOwner',
+  'kernelAddress',
+  'sessionKeyAddress',
+  'relayerOrigin',
+  'validUntilSeconds',
+  'status',
+  'bindingId',
+  'bindingHash',
+  'reasonCodes',
+  'expected',
+  'observed',
+  'checks',
+])
+
 export function publicBaseMandateEvidence(value) {
-  return scrub(value || {})
+  const scrubbed = scrub(value || {})
+  if (!scrubbed || typeof scrubbed !== 'object' || Array.isArray(scrubbed)) return {}
+  return Object.fromEntries(
+    Object.entries(scrubbed).filter(([key]) => PUBLIC_MANDATE_FIELDS.has(key))
+  )
+}
+
+/**
+ * Complete a v3 relayer status/evidence record using the caller's already-known mandateId and
+ * the relayer statusEnvelope's top-level `expiresAt` (mapped onto `validUntilSeconds`). The
+ * canonical response deliberately drops `expiresAt`, so callers that know the mandate identity
+ * must consume it here before the public allowlist removes it. Legacy/non-v3 payloads stay on
+ * normalizeBaseMandateStatus's exact unknown shape.
+ */
+export function completeBaseMandateRecord(value, { mandateId, expectedValidUntilSeconds } = {}) {
+  const normalized = normalizeBaseMandateStatus(value)
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : null
+  if (!raw || raw.version !== 3 || !STATUS_VALUES.has(raw.status)) return normalized
+
+  const record = { ...normalized }
+  if (mandateId !== undefined) {
+    if (raw.mandateId !== undefined && raw.mandateId !== mandateId) {
+      throw new Error('mandate identity does not match')
+    }
+    record.mandateId = mandateId
+  }
+
+  const expiryCandidates = []
+  for (const candidate of [raw.validUntilSeconds, raw.expiresAt, raw.expected?.validUntilSeconds]) {
+    if (candidate === undefined || candidate === null) continue
+    if (!Number.isSafeInteger(candidate) || candidate <= 0) {
+      throw new Error('mandate expiry is malformed')
+    }
+    expiryCandidates.push(candidate)
+  }
+  if (new Set(expiryCandidates).size > 1) {
+    throw new Error('mandate expiry evidence is contradictory')
+  }
+  let expiry = expiryCandidates.length > 0 ? expiryCandidates[0] : null
+  if (expectedValidUntilSeconds !== undefined) {
+    if (!Number.isSafeInteger(expectedValidUntilSeconds) || expectedValidUntilSeconds <= 0) {
+      throw new Error('mandate registration expiry is malformed')
+    }
+    if (expiry === null) throw new Error('mandate expiry is missing')
+    if (expiry !== expectedValidUntilSeconds) {
+      throw new Error('mandate expiry does not match registration')
+    }
+  }
+  if (expiry !== null) record.validUntilSeconds = expiry
+  return record
 }
 
 export function isVerifiedBaseMandateStatus(value) {

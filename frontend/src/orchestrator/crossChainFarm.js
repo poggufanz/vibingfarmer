@@ -369,26 +369,44 @@ export async function runFarmFlow({
     onEvent('farm-failed', { stage: 'intent', reasonCode: publicFailure('intent') })
     throw err
   }
-  journal((options) =>
-    checkpointCctpTransfer(
-      {
-        owner: stellarWallet.address,
-        requestId,
-        from: 'intent_creating',
-        to: 'intent_acked',
-        patch: { jobId: dispatch.jobId },
-      },
-      options
+  try {
+    journal((options) =>
+      checkpointCctpTransfer(
+        {
+          owner: stellarWallet.address,
+          requestId,
+          from: 'intent_creating',
+          to: 'intent_acked',
+          patch: { jobId: dispatch.jobId },
+        },
+        options
+      )
     )
-  )
+  } catch (err) {
+    onEvent('farm-failed', {
+      stage: 'intent',
+      reasonCode: publicFailure('intent'),
+      jobId: dispatch.jobId,
+    })
+    throw err
+  }
   onEvent('farm-intent-committed', { jobId: dispatch.jobId, schemaVersion: dispatch.schemaVersion })
 
-  journal((options) =>
-    checkpointCctpTransfer(
-      { owner: stellarWallet.address, requestId, from: 'intent_acked', to: 'burn_submitting' },
-      options
+  try {
+    journal((options) =>
+      checkpointCctpTransfer(
+        { owner: stellarWallet.address, requestId, from: 'intent_acked', to: 'burn_submitting' },
+        options
+      )
     )
-  )
+  } catch (err) {
+    onEvent('farm-failed', {
+      stage: 'burn',
+      reasonCode: publicFailure('burn'),
+      jobId: dispatch.jobId,
+    })
+    throw err
+  }
   onEvent(
     'farm-burn-started',
     jsonSafeBigints({ address: stellarWallet.address, amountUnits: burnUnits7 })
@@ -401,12 +419,16 @@ export async function runFarmFlow({
       baseRecipientAddress,
       kit: stellarWallet,
     })
+    if (!STELLAR_HASH.test(burnResult?.burnHash || '')) {
+      throw new Error('burn confirmation is malformed')
+    }
   } catch (err) {
-    onEvent('farm-failed', { stage: 'burn', reasonCode: publicFailure('burn') })
+    onEvent('farm-failed', {
+      stage: 'burn',
+      reasonCode: publicFailure('burn'),
+      jobId: dispatch.jobId,
+    })
     throw err
-  }
-  if (!STELLAR_HASH.test(burnResult?.burnHash || '')) {
-    throw new Error('burn confirmation is malformed')
   }
   try {
     journal((options) =>
@@ -441,11 +463,18 @@ export async function runFarmFlow({
         options
       )
     )
-    await postFarmAttachFn({
+    const attachAcknowledgement = await postFarmAttachFn({
       mandateId,
       jobId: dispatch.jobId,
       burnTxHash: burnResult.burnHash,
     })
+    if (
+      attachAcknowledgement?.jobId !== dispatch.jobId ||
+      attachAcknowledgement?.attached !== true ||
+      attachAcknowledgement?.status !== 'relay_pending'
+    ) {
+      throw new Error('farm burn attach acknowledgement is malformed')
+    }
     journal((options) =>
       checkpointCctpTransfer(
         { owner: stellarWallet.address, requestId, from: 'attach_pending', to: 'settling' },
@@ -474,28 +503,39 @@ export async function runFarmFlow({
     })
     throw err
   }
-  const publicStatus = publicFarmStatus(finalStatus, { mandateId, jobId: dispatch.jobId })
-  if (
-    publicStatus.status === 'done' &&
-    !hasCompleteExpectedFarmEvidence(publicStatus, { bindingId, runId, allocations })
-  ) {
-    throw new Error('farm allocation evidence is malformed')
-  }
-  if (['done', 'error', 'uncertain', 'blocked'].includes(publicStatus?.status)) {
-    journal((options) =>
-      checkpointCctpTransfer(
-        {
-          owner: stellarWallet.address,
-          requestId,
-          from: 'settling',
-          to: publicStatus.status,
-          patch: {
-            reasonCode: publicStatus.status === 'done' ? 'job_error' : `job_${publicStatus.status}`,
+  let publicStatus
+  try {
+    publicStatus = publicFarmStatus(finalStatus, { mandateId, jobId: dispatch.jobId })
+    if (
+      publicStatus.status === 'done' &&
+      !hasCompleteExpectedFarmEvidence(publicStatus, { bindingId, runId, allocations })
+    ) {
+      throw new Error('farm allocation evidence is malformed')
+    }
+    if (['done', 'error', 'uncertain', 'blocked'].includes(publicStatus?.status)) {
+      journal((options) =>
+        checkpointCctpTransfer(
+          {
+            owner: stellarWallet.address,
+            requestId,
+            from: 'settling',
+            to: publicStatus.status,
+            patch: {
+              reasonCode:
+                publicStatus.status === 'done' ? 'job_error' : `job_${publicStatus.status}`,
+            },
           },
-        },
-        options
+          options
+        )
       )
-    )
+    }
+  } catch (err) {
+    onEvent('farm-failed', {
+      stage: 'status',
+      reasonCode: publicFailure('status'),
+      jobId: dispatch.jobId,
+    })
+    throw err
   }
   onEvent('farm-completed', {
     jobId: dispatch.jobId,

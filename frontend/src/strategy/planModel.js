@@ -341,9 +341,8 @@ export function buildAmountDisplayMap(planAgents, amountKey) {
 /**
  * Drop agents whose destination failed eligibility (per-agent, fail-closed) and recompute truth
  * counts from what survives. `eligibility` maps an agent's `allocationId` to `{eligible}` (mirrors
- * basketFilter's verdictBySlug pattern) or may be a `(agent) => {eligible}` predicate. An agent
- * missing a verdict is treated as eligible (nothing to drop it for) -- callers that need
- * fail-closed-on-missing-data should supply an explicit verdict for every allocationId.
+ * basketFilter's verdictBySlug pattern) or may be a `(agent) => {eligible}` predicate. A missing
+ * verdict fails closed exactly like filterBasket: only an explicit `{eligible: true}` survives.
  * @param {object} plan canonical StrategyPlan
  * @param {Object<string,{eligible:boolean}>|((agent:object)=>{eligible:boolean})} [eligibility]
  * @returns {object} canonical StrategyPlan, `agents` narrowed to eligible-only
@@ -352,8 +351,8 @@ export function toDispatchStrategy(plan, eligibility) {
   const verdictFor =
     typeof eligibility === 'function'
       ? eligibility
-      : (agent) => (eligibility && eligibility[agent.allocationId]) || { eligible: true }
-  const agents = (plan.agents || []).filter((a) => verdictFor(a).eligible !== false)
+      : (agent) => (eligibility && eligibility[agent.allocationId]) || { eligible: false }
+  const agents = (plan.agents || []).filter((a) => verdictFor(a)?.eligible === true)
   return Object.freeze({
     ...plan,
     agents,
