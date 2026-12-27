@@ -3,8 +3,8 @@ use crate::types::RegistryError;
 use crate::{Registry, RegistryClient};
 use agent_account::types::{AgentScope, DataKey as AgentDataKey};
 use agent_account::AgentAccount;
-use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
-use soroban_sdk::{Address, BytesN, Env};
+use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke};
+use soroban_sdk::{Address, BytesN, Env, IntoVal};
 
 fn scope(env: &Env, owner: &Address, target: &Address, token: &Address, kind: u32) -> AgentScope {
     AgentScope {
@@ -145,7 +145,7 @@ fn authorize_rejects_owner_swap_for_existing_record() {
 }
 
 #[test]
-fn is_active_is_fail_closed_and_tracks_revoke_and_expiry() {
+fn is_active_is_fail_closed_and_tracks_revoke() {
     let s = setup();
     s.env.mock_all_auths();
 
@@ -189,8 +189,35 @@ fn revoke_requires_owner() {
     s.env.mock_all_auths();
     s.registry.authorize(&s.agent);
 
-    // Stranger tries to revoke with no auths set → must fail.
+    // Authorize the stranger on revoke so execution reaches the stored-owner comparison
+    // (rather than failing earlier at owner.require_auth).
     let stranger = Address::generate(&s.env);
+    let invoke = MockAuthInvoke {
+        contract: &s.registry.address,
+        fn_name: "revoke",
+        args: (stranger.clone(), s.agent.clone()).into_val(&s.env),
+        sub_invokes: &[],
+    };
     s.env.set_auths(&[]);
-    assert!(s.registry.try_revoke(&stranger, &s.agent).is_err());
+    s.env.mock_auths(&[MockAuth {
+        address: &stranger,
+        invoke: &invoke,
+    }]);
+    assert_eq!(
+        s.registry.try_revoke(&stranger, &s.agent),
+        Err(Ok(RegistryError::NotOwner))
+    );
+    assert!(s.registry.is_active(&s.agent));
+}
+
+#[test]
+fn revoke_unknown_agent_returns_not_found() {
+    let s = setup();
+    s.env.mock_all_auths();
+    let unknown = Address::generate(&s.env);
+
+    assert_eq!(
+        s.registry.try_revoke(&s.owner, &unknown),
+        Err(Ok(RegistryError::NotFound))
+    );
 }

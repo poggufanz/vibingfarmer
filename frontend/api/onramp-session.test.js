@@ -204,3 +204,31 @@ describe('/api/onramp-session handler', () => {
     log.mockRestore()
   })
 })
+
+describe('/api/onramp-session body validation', () => {
+  function rawReq(raw) {
+    return {
+      method: 'POST',
+      headers: { origin: 'http://localhost:5173', 'x-real-ip': '198.51.100.213' },
+      [Symbol.asyncIterator]: async function* () {
+        yield Buffer.from(raw)
+      },
+    }
+  }
+
+  it.each([
+    ['literal null', mockReq(null)],
+    ['malformed JSON', rawReq('{not-json')],
+    ['JSON null', rawReq('null')],
+  ])('returns 400 for %s instead of a 502', async (_label, req) => {
+    process.env.TRANSAK_API_KEY = 'k'
+    process.env.TRANSAK_ACCESS_TOKEN = 't'
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = mockRes()
+    await handler(req, res)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toEqual({ error: 'Invalid request' })
+    expect(global.fetch).not.toHaveBeenCalled()
+    log.mockRestore()
+  })
+})

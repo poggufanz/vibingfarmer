@@ -88,8 +88,14 @@ export async function runAgentBurn({
     res = await submitViaRelay({ xdr })
   } catch (err) {
     if (err?.code === 'VF_SUBMISSION_UNKNOWN') throw err
-    throw new Error(`deposit_for_burn: ${err.message}`)
+    const message = `deposit_for_burn: ${err?.message ?? err}`
+    if (err instanceof Error && err.constructor !== Error) {
+      err.message = message
+      throw err
+    }
+    throw new Error(message, { cause: err })
   }
+  if (res === null) return null
   if (!res || res.status !== 'SUCCESS') {
     throw new Error(`deposit_for_burn: relay returned ${res?.status ?? 'no response'}`)
   }

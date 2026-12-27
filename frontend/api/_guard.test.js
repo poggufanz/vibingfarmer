@@ -14,7 +14,8 @@ describe('applyCors origin resolution', () => {
     process.env.ALLOWED_ORIGIN = 'https://dev.vibing-farmer.pages.dev'
   })
   afterEach(() => {
-    process.env.ALLOWED_ORIGIN = OLD
+    if (OLD === undefined) delete process.env.ALLOWED_ORIGIN
+    else process.env.ALLOWED_ORIGIN = OLD
   })
 
   it('allows an allowlisted Origin header', () => {
@@ -203,5 +204,11 @@ describe('applyCors origin resolution', () => {
     for (const ip of good) {
       expect(_test.isValidIp(ip), ip).toBe(true)
     }
+  })
+})
+
+describe('applyCors origin resolution cleanup', () => {
+  it('restores an initially unset ALLOWED_ORIGIN without stringifying undefined', () => {
+    expect(process.env.ALLOWED_ORIGIN).toBeUndefined()
   })
 })

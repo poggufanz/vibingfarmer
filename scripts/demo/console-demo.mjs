@@ -27,9 +27,10 @@
 //   paginate at 3 scopes; grant 4+ agents to see the pager).
 //
 // Requirements for chain commands: keeper/.dev.vars with SOROBAN_RPC_URL,
-// NETWORK_PASSPHRASE, VAULT_ADDRESS, POOL_1, USDC, STELLAR_KEEPER_SECRET (STRATEGY_1 too
-// for compound). whale-attack needs an ACTIVE mandate — renew via the /agent lifeboat zone
+// NETWORK_PASSPHRASE, VAULT_ADDRESS, POOL_1, USDC, STELLAR_KEEPER_SECRET, STRATEGY_1.
+// whale-attack needs an ACTIVE mandate — renew via the /agent lifeboat zone
 // ("renew 24h mandate") if the board shows DISARMED.
+import { basename } from "node:path";
 import {
   readLifeboatChainState,
   readState,
@@ -48,16 +49,29 @@ const CHAIN_ENV = [
   "POOL_1",
   "USDC",
   "STELLAR_KEEPER_SECRET",
+  "STRATEGY_1",
 ];
 
 const [cmd, arg] = process.argv.slice(2);
 const env = process.env;
+
+export function parseWhaleReason(raw) {
+  if (raw === undefined) return 2;
+  if (typeof raw !== "string" || !Object.hasOwn(REASONS, raw)) {
+    throw new Error(`unknown reason ${raw} — use 1, 2 or 3`);
+  }
+  return Number(raw);
+}
 const say = (...a) => console.log("[demo]", ...a);
 const jsonSafe = (v) =>
   JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), 2);
 
+export function missingChainEnv(source = env) {
+  return CHAIN_ENV.filter((k) => !source[k]);
+}
+
 function requireChainEnv() {
-  const missing = CHAIN_ENV.filter((k) => !env[k]);
+  const missing = missingChainEnv();
   if (missing.length) {
     console.error(`[demo] missing env vars: ${missing.join(", ")}`);
     console.error(
@@ -153,9 +167,11 @@ async function main() {
     }
     case "whale-attack": {
       requireChainEnv();
-      const reason = Number(arg) || 2;
-      if (!REASONS[reason]) {
-        console.error(`[demo] unknown reason ${arg} — use 1, 2 or 3`);
+      let reason;
+      try {
+        reason = parseWhaleReason(arg);
+      } catch (e) {
+        console.error(`[demo] ${e.message}`);
         process.exit(1);
       }
       say(
@@ -268,7 +284,11 @@ positions / scopes / mandate are real chain state — use the normal grant flow
   }
 }
 
-main().catch((e) => {
-  console.error("[demo] fatal:", e);
-  process.exit(1);
-});
+if (
+  basename(String(process.argv[1] ?? "").replaceAll("\\", "/")) === "console-demo.mjs"
+) {
+  main().catch((e) => {
+    console.error("[demo] fatal:", e);
+    process.exit(1);
+  });
+}

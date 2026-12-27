@@ -29,4 +29,9 @@ describe('backupConfirm', () => {
     ).toBe(true)
     expect(checkConfirm(m, [{ index: 1, word: 'wrong' }])).toBe(false)
   })
+
+  it('rejects an empty answers array instead of treating verification as complete', () => {
+    const m = 'alpha bravo charlie delta echo foxtrot'
+    expect(checkConfirm(m, [])).toBe(false)
+  })
 })

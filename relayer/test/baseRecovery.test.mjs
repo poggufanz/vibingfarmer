@@ -447,7 +447,7 @@ describe('Base recovery selector and durable executor seam', () => {
     expect(workStore.finish).toHaveBeenCalledWith(
       expect.objectContaining({
         state: 'owner_action_required',
-        reasonCode: 'mandate_inactive',
+        reasonCode: 'base-deposit-failed-kernel-custody',
       }),
     );
   });

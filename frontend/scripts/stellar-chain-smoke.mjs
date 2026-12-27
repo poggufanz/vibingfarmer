@@ -7,9 +7,24 @@
 //
 // No keys, no funding, no writes — all read-only simulate + getEvents.
 
+import { basename } from 'node:path'
 import { rpcServer, readContract } from '../src/stellar/client.js'
 import { pollEvents } from '../src/stellar/events.js'
 import { SOROBAN_VAULT_ADDRESS } from '../src/stellar/config.js'
+
+export function assertChainSmokeEvidence({ events, deltas }) {
+  if (!Array.isArray(events) || events.length === 0) {
+    throw new Error(
+      'no recent Soroban events in the retention window — cannot prove event decode/graph deltas'
+    )
+  }
+  if (!Array.isArray(deltas) || deltas.length === 0) {
+    throw new Error('no graph deltas produced — cannot prove event-to-graph mapping')
+  }
+  if (!deltas.some((delta) => delta && (delta.node || delta.edge))) {
+    throw new Error('decoded events produced no graph node or edge delta')
+  }
+}
 
 async function main() {
   const decimals = await readContract({ contract: SOROBAN_VAULT_ADDRESS, method: 'decimals' })
@@ -24,6 +39,7 @@ async function main() {
   const { sequence } = await server.getLatestLedger()
   const startLedger = Math.max(1, sequence - 8000) // stay inside the RPC retention window
   const { events, deltas } = await pollEvents({ server, startLedger })
+  assertChainSmokeEvidence({ events, deltas })
   // i128 fields decode to BigInt, which JSON.stringify can't serialize — stringify them.
   const bigintSafe = (_k, v) => (typeof v === 'bigint' ? v.toString() : v)
   console.log(`decoded ${events.length} recent events`)
@@ -33,7 +49,9 @@ async function main() {
   console.log('OK — read + event-decode chain layer verified against live testnet')
 }
 
-main().catch((e) => {
-  console.error(e)
-  process.exit(1)
-})
+if (basename(String(process.argv[1] ?? '').replaceAll('\\', '/')) === 'stellar-chain-smoke.mjs') {
+  main().catch((e) => {
+    console.error(e)
+    process.exit(1)
+  })
+}

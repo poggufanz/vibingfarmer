@@ -209,7 +209,37 @@ describe('durable fixed-window rate limiter', () => {
       const res = response()
       expect(await limiter(req, res, LIMIT)).toBe(false)
       expect(res.statusCode).toBe(503)
+      expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1)
     }
+  })
+
+  it('sets Retry-After before ending a fail-closed response on a strict Node-like res', async () => {
+    const limiter = createDurableRateLimiter({ memoryLimit: vi.fn(() => true) })
+    const res = {
+      statusCode: 200,
+      headers: {},
+      headersSent: false,
+      writableEnded: false,
+      setHeader(key, value) {
+        if (this.headersSent || this.writableEnded) {
+          const error = new Error('Cannot set headers after they are sent')
+          error.code = 'ERR_HTTP_HEADERS_SENT'
+          throw error
+        }
+        this.headers[String(key).toLowerCase()] = value
+      },
+      getHeader(key) {
+        return this.headers[String(key).toLowerCase()]
+      },
+      end(body = '') {
+        this.body = body
+        this.headersSent = true
+        this.writableEnded = true
+      },
+    }
+    expect(await limiter(request({ pages: true, db: undefined }), res, LIMIT)).toBe(false)
+    expect(res.statusCode).toBe(503)
+    expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1)
   })
 
   it('allows only plain Vite development to use its injected memory limiter', async () => {

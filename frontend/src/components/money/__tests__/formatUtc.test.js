@@ -18,6 +18,11 @@ describe('formatUtcMs', () => {
     expect(formatUtcMs(undefined)).toBe('Unavailable')
     expect(formatUtcMs(NaN)).toBe('Unavailable')
   })
+
+  it('rejects finite out-of-range timestamps instead of formatting Invalid Date getters', () => {
+    expect(formatUtcMs(1e20)).toBe('Unavailable')
+    expect(formatUtcMs(8.64e15 + 1)).toBe('Unavailable')
+  })
 })
 
 describe('formatUtcSeconds', () => {
@@ -30,5 +35,10 @@ describe('formatUtcSeconds', () => {
     expect(formatUtcSeconds(null)).toBe('Unavailable')
     expect(formatUtcSeconds(0)).toBe('Unavailable')
     expect(formatUtcSeconds(-5)).toBe('Unavailable')
+  })
+
+  it('rejects finite out-of-range epoch seconds instead of formatting Invalid Date getters', () => {
+    expect(formatUtcSeconds(1e13)).toBe('Unavailable')
+    expect(formatUtcSeconds(1e308)).toBe('Unavailable')
   })
 })

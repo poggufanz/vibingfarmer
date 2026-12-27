@@ -171,6 +171,49 @@ describe('loadBaseline / serializeBaseline', () => {
     const json2 = serializeBaseline(new Map([...counts].reverse()))
     expect(json1).toBe(json2)
   })
+
+  it('orders entries that differ only by messageId or null vs empty ruleId deterministically', () => {
+    const counts = new Map()
+    counts.set(
+      fingerprintKey({
+        relativePath: 'src/a.js',
+        ruleId: 'no-console',
+        messageId: 'messageA',
+        message: 'm',
+      }),
+      1
+    )
+    counts.set(
+      fingerprintKey({
+        relativePath: 'src/a.js',
+        ruleId: 'no-console',
+        messageId: 'messageB',
+        message: 'm',
+      }),
+      1
+    )
+    counts.set(
+      fingerprintKey({
+        relativePath: 'src/a.js',
+        ruleId: null,
+        messageId: null,
+        message: 'm',
+      }),
+      1
+    )
+    counts.set(
+      fingerprintKey({
+        relativePath: 'src/a.js',
+        ruleId: '',
+        messageId: null,
+        message: 'm',
+      }),
+      1
+    )
+    const json1 = serializeBaseline(counts)
+    const json2 = serializeBaseline(new Map([...counts].reverse()))
+    expect(json1).toBe(json2)
+  })
 })
 
 describe('compareToBaseline', () => {

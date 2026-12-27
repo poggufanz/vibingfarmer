@@ -14,8 +14,8 @@ import { confirmStellarTx } from './stellarTx.mjs';
 
 // EVM 0x address (20 bytes) -> left-padded 32-byte Buffer for Soroban BytesN<32>.
 export function evmAddrToBytes32(addr) {
-  const hex = addr.replace(/^0x/, '').toLowerCase();
-  if (hex.length !== 40) throw new Error(`bad evm address ${addr}`);
+  const hex = String(addr ?? '').replace(/^0x/, '').toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(hex)) throw new Error(`bad evm address ${addr}`);
   return Buffer.concat([Buffer.alloc(12), Buffer.from(hex, 'hex')]);
 }
 

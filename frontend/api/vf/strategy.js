@@ -85,6 +85,7 @@ export default async function handler(req, res) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
+  if (protocols.length === 0) return json(res, 503, { error: 'Strategy catalog unavailable' })
 
   const apiKey = runtimeValue(req, 'DEEPSEEK_API_KEY')
   if (apiKey) {

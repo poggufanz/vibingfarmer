@@ -200,6 +200,7 @@ describe('runFarmFlow browser journal boundaries', () => {
     })
     expect(record(local)).toMatchObject({
       state: 'done',
+      reasonCode: 'job_done',
       transfer: {
         mandateId: MANDATE_ID,
         kernelAddress: KERNEL,
@@ -465,7 +466,11 @@ describe('runFarmFlow browser journal boundaries', () => {
         finalStatus: terminal,
         status: terminal,
       })
-      expect(record(local)).toMatchObject({ state: terminal, terminalFrom: 'settling' })
+      expect(record(local)).toMatchObject({
+        state: terminal,
+        terminalFrom: 'settling',
+        reasonCode: `job_${terminal}`,
+      })
     }
   )
 })

@@ -495,13 +495,16 @@ export async function postFarm({
     throw new Error('farm intent acknowledgement is malformed', { cause: error })
   }
   if (
-    acknowledgement?.acknowledged !== true ||
-    !CANONICAL_MANDATE_ID.test(acknowledgement?.jobId)
+    !acknowledgement ||
+    typeof acknowledgement !== 'object' ||
+    Array.isArray(acknowledgement) ||
+    acknowledgement.acknowledged !== true ||
+    !CANONICAL_MANDATE_ID.test(acknowledgement.jobId)
   ) {
     throw new Error('farm intent acknowledgement is malformed')
   }
   if (acknowledgement.schemaVersion !== 1) throw new Error('farm intent schema mismatch')
-  return acknowledgement
+  return { jobId: acknowledgement.jobId, acknowledged: true, schemaVersion: 1 }
 }
 
 // Reload uses the immutable, already-normalized journal wire snapshot.  It must not pass that
@@ -549,12 +552,15 @@ export async function postFarmPersistedIntent(
     throw new Error('farm intent acknowledgement is malformed')
   }
   if (
-    acknowledgement?.acknowledged !== true ||
-    acknowledgement?.schemaVersion !== 1 ||
-    !CANONICAL_MANDATE_ID.test(acknowledgement?.jobId)
+    !acknowledgement ||
+    typeof acknowledgement !== 'object' ||
+    Array.isArray(acknowledgement) ||
+    acknowledgement.acknowledged !== true ||
+    acknowledgement.schemaVersion !== 1 ||
+    !CANONICAL_MANDATE_ID.test(acknowledgement.jobId)
   )
     throw new Error('farm intent acknowledgement is malformed')
-  return acknowledgement
+  return { jobId: acknowledgement.jobId, acknowledged: true, schemaVersion: 1 }
 }
 
 /**
@@ -872,7 +878,24 @@ export async function postMandateRevoke({
     body: JSON.stringify({ mandateId, stellarOwner, kernelAddress }),
   })
   if (!res.ok) throw new Error(`mandate revoke failed (${res.status})`)
-  return res.json()
+  if (res.status !== 200) throw new Error(`mandate revoke expected 200, got ${res.status}`)
+  let acknowledgement
+  try {
+    acknowledgement = await res.json()
+  } catch {
+    throw new Error('mandate revoke acknowledgement is malformed')
+  }
+  if (
+    !acknowledgement ||
+    typeof acknowledgement !== 'object' ||
+    Array.isArray(acknowledgement) ||
+    acknowledgement.ok !== true ||
+    (acknowledgement.status !== undefined &&
+      !['revoked', 'expired'].includes(acknowledgement.status))
+  ) {
+    throw new Error('mandate revoke acknowledgement is malformed')
+  }
+  return { ok: true }
 }
 
 /** Reserve a durable capability-bound unwind job before any passkey ceremony or Base send. */

@@ -321,6 +321,31 @@ describe('postFarm', () => {
     }
   )
 
+  test('projects a farm acknowledgement with extra relayer lifecycle fields to allowed keys', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        jobId: JOB_ID,
+        acknowledged: true,
+        schemaVersion: 1,
+        status: 'awaiting_burn',
+        scope: 'relayer-key-copy',
+        note: 'public note',
+        capability: CAPABILITY,
+      }),
+    }))
+    const result = await postFarm({
+      sourceDomain: 27,
+      mandateId: MANDATE_ID,
+      allocations: [],
+      baseUrl: BASE_URL,
+      deps: { fetchImpl: fetchMock },
+    })
+    expect(result).toEqual({ jobId: JOB_ID, acknowledged: true, schemaVersion: 1 })
+    expect(JSON.stringify(result)).not.toContain(CAPABILITY)
+  })
+
   test('POSTs mandate identity and allocations without a burn hash, returns the durable acknowledgement', async () => {
     const fetchMock = vi.fn(async () => intentAck(JOB_ID))
     const result = await postFarm({
@@ -650,6 +675,54 @@ describe('postFarm', () => {
   })
 })
 
+describe('postFarmPersistedIntent', () => {
+  const body = {
+    requestId: JOB_ID,
+    sourceDomain: 27,
+    mandateId: MANDATE_ID,
+    stellarOwner: STELLAR_OWNER,
+    kernelAddress: KERNEL,
+    bridgeAgent: 'CBRIDGE',
+    runId: 'run-42',
+    grantTxHash: 'HGRANT',
+    allocations: [],
+  }
+
+  test('projects the persisted-intent acknowledgement to allowed fields', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        jobId: JOB_ID,
+        acknowledged: true,
+        schemaVersion: 1,
+        status: 'awaiting_burn',
+        scope: 'relayer-key-copy',
+        note: 'public note',
+        capability: CAPABILITY,
+      }),
+    }))
+    const result = await relayerClient.postFarmPersistedIntent(body, {
+      deps: { fetchImpl },
+    })
+    expect(result).toEqual({ jobId: JOB_ID, acknowledged: true, schemaVersion: 1 })
+    expect(JSON.stringify(result)).not.toContain(CAPABILITY)
+  })
+
+  test('rejects malformed JSON from the persisted-intent acknowledgement', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 201,
+      json: async () => {
+        throw new SyntaxError('bad json')
+      },
+    }))
+    await expect(
+      relayerClient.postFarmPersistedIntent(body, { deps: { fetchImpl } })
+    ).rejects.toThrow(/farm intent acknowledgement is malformed/i)
+  })
+})
+
 describe('pollFarmStatus', () => {
   test('polls until a terminal status, returns the final payload', async () => {
     let call = 0
@@ -927,8 +1000,18 @@ describe('postMandate', () => {
 })
 
 describe('postMandateRevoke', () => {
-  test('POSTs the mandate identity and owner binding without JavaScript bearer material', async () => {
-    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ ok: true }) }))
+  test('POSTs the mandate identity and owner binding and projects the revoke response', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        status: 'revoked',
+        scope: 'relayer-key-copy',
+        note: 'public note',
+        capability: CAPABILITY,
+      }),
+    }))
     const result = await postMandateRevoke({
       mandateId: MANDATE_ID,
       stellarOwner: STELLAR_OWNER,
@@ -937,6 +1020,7 @@ describe('postMandateRevoke', () => {
       deps: { fetchImpl: fetchMock },
     })
     expect(result).toEqual({ ok: true })
+    expect(JSON.stringify(result)).not.toContain(CAPABILITY)
     const [url, opts] = fetchMock.mock.calls[0]
     expect(url).toBe(`${BASE_URL}/mandate/revoke`)
     expect(opts).toMatchObject({ method: 'POST', credentials: 'same-origin' })
@@ -948,6 +1032,45 @@ describe('postMandateRevoke', () => {
     expect(`${url}${opts.body}${JSON.stringify(opts.headers)}`).not.toMatch(
       /serializedApproval|capability|authorization/i
     )
+  })
+
+  test('rejects a malformed revoke JSON response with a fixed error', async () => {
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new SyntaxError('bad json')
+      },
+    }))
+    await expect(
+      postMandateRevoke({
+        mandateId: MANDATE_ID,
+        stellarOwner: STELLAR_OWNER,
+        kernelAddress: KERNEL,
+        baseUrl: BASE_URL,
+        deps: { fetchImpl: fetchMock },
+      })
+    ).rejects.toThrow(/mandate revoke acknowledgement is malformed/i)
+  })
+
+  test('rejects a successful revoke response with a non-200 status or bad shape', async () => {
+    const validBody = { ok: true, status: 'revoked', scope: 'relayer-key-copy', note: 'note' }
+    for (const response of [
+      { ok: true, status: 202, json: async () => validBody },
+      { ok: true, status: 200, json: async () => null },
+      { ok: true, status: 200, json: async () => ({ ok: false }) },
+      { ok: true, status: 200, json: async () => ({ ok: true, status: 'pending' }) },
+    ]) {
+      await expect(
+        postMandateRevoke({
+          mandateId: MANDATE_ID,
+          stellarOwner: STELLAR_OWNER,
+          kernelAddress: KERNEL,
+          baseUrl: BASE_URL,
+          deps: { fetchImpl: vi.fn(async () => response) },
+        })
+      ).rejects.toThrow(/mandate revoke/i)
+    }
   })
 
   test('throws a clear error on a non-ok response', async () => {

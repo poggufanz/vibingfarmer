@@ -126,6 +126,33 @@ function response() {
   }
 }
 
+function rawNodeResponse() {
+  return {
+    statusCode: 200,
+    headers: {},
+    body: '',
+    headersSent: false,
+    writableEnded: false,
+    setHeader(key, value) {
+      if (this.headersSent || this.writableEnded) {
+        const error = new Error('Cannot set headers after they are sent')
+        error.code = 'ERR_HTTP_HEADERS_SENT'
+        throw error
+      }
+      this.headers[String(key).toLowerCase()] = value
+    },
+    getHeader(key) {
+      return this.headers[String(key).toLowerCase()]
+    },
+    end(body = '') {
+      this.body = body
+      this.headersSent = true
+      this.writableEnded = true
+      return this
+    },
+  }
+}
+
 function request(db, body, { ip = '198.51.100.41', rawBody = null } = {}) {
   const req = {
     method: 'POST',
@@ -204,7 +231,7 @@ describe('stellar-relay handler global quota accounting', () => {
 
     const malformedRes = response()
     await handler(request(db, null, { rawBody: '{bad json', ip: '198.51.100.43' }), malformedRes)
-    expect(malformedRes.statusCode).toBe(502)
+    expect(malformedRes.statusCode).toBe(400)
     expect(globalRow(db)).toBeUndefined()
 
     const unknownRes = response()
@@ -304,5 +331,21 @@ describe('stellar-relay handler global quota accounting', () => {
     expect(res.statusCode).toBe(429)
     expect(Number(res.headers['Retry-After'])).toBeGreaterThanOrEqual(1)
     expect(globalRow(db)).toBeUndefined()
+  })
+  it('adds Retry-After before ending a fail-closed 503 on a raw Node ServerResponse', async () => {
+    const req = {
+      method: 'POST',
+      headers: { origin: 'https://relay.test', 'cf-connecting-ip': '198.51.100.60' },
+      body: { action: 'wallet' },
+      env: {
+        ALLOWED_ORIGIN: 'https://relay.test',
+        NODE_ENV: 'production',
+        STELLAR_RELAYER_SECRET: 'SFAKE',
+      },
+    }
+    const res = rawNodeResponse()
+    await expect(handler(req, res)).resolves.toBeUndefined()
+    expect(res.statusCode).toBe(503)
+    expect(Number(res.headers['retry-after'])).toBeGreaterThanOrEqual(1)
   })
 })

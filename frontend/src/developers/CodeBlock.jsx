@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const iconProps = {
   width: 14,
@@ -30,12 +30,21 @@ const CheckIcon = () => (
 // `preStyle` on the <pre> (look). Copied state only shows on a real clipboard write.
 export default function CodeBlock({ code, style, preStyle }) {
   const [copied, setCopied] = useState(false)
+  const resetTimerRef = useRef(null)
+
+  useEffect(
+    () => () => {
+      clearTimeout(resetTimerRef.current)
+    },
+    []
+  )
 
   async function onCopy() {
     try {
       await navigator.clipboard.writeText(code)
       setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      clearTimeout(resetTimerRef.current)
+      resetTimerRef.current = setTimeout(() => setCopied(false), 1500)
     } catch {
       /* clipboard blocked (insecure context / denied) — no false confirmation */
     }

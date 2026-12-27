@@ -668,6 +668,16 @@ describe('readUnwindEvidence', () => {
     );
   });
 
+  it('accepts the canonical source message produced by the default sourceMessage helper', async () => {
+    const logs = evidenceLogs({ message: makeMessageLog({ message: sourceMessage() }) });
+    const h = evidenceHarness(logs);
+
+    const result = await readUnwindEvidence(inputFor(h));
+
+    expect(result.proof.sourceMessageHex).toBe(SOURCE_MESSAGE);
+    expect(result.proof.sourceMessageDigest).toBe(EXPECTED_SOURCE_MESSAGE_DIGEST);
+  });
+
   it.each([
     ['header version', { headerVersion: 2 }],
     ['source domain', { sourceDomain: 7 }],

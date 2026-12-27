@@ -8,6 +8,7 @@
 // NOTE: deliberately NOT named vite.config.test.js — vitest's default exclude glob
 // `**/{...,vite,...}.config.*` matches "vite.config.test.js" too (the trailing `*` swallows
 // ".test.js"), which silently drops the file from every run with no error.
+import { EventEmitter } from 'node:events'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -171,6 +172,63 @@ describe('vite.config.js dev-server env passthrough + fs boundary', () => {
       )
       expect(postResponse.statusCode).toBe(503)
       expect(postNext).not.toHaveBeenCalled()
+    }
+  })
+
+  it('rejects malformed raw Node JSON bodies at every API mount before dispatch', async () => {
+    const configFn = (await import('./vite.config.js')).default
+    const config = configFn({ mode: 'test' })
+    const mounts = [
+      '/api/vf',
+      '/api/vf-cross',
+      '/api/ai',
+      '/api/search',
+      '/api/stellar-relay',
+      '/api/faucet',
+      '/api/onramp-session',
+    ]
+    for (const hookName of ['configureServer', 'configurePreviewServer']) {
+      const registrations = []
+      config.plugins[1][hookName]({
+        middlewares: {
+          use: (mountPath, middleware) => registrations.push({ mountPath, middleware }),
+        },
+      })
+      for (const mountPath of mounts) {
+        const middleware = registrations.find((entry) => entry.mountPath === mountPath)?.middleware
+        expect(middleware, `${hookName} ${mountPath}`).toEqual(expect.any(Function))
+        const req = new EventEmitter()
+        req.method = 'POST'
+        req.url = mountPath === '/api/vf' ? '/api/vf/scan' : mountPath
+        req.headers = {
+          origin: 'http://localhost:5173',
+          'content-type': 'application/json',
+          'x-real-ip': '198.51.100.250',
+        }
+        req.pause = vi.fn()
+        const res = {
+          statusCode: 200,
+          headers: {},
+          setHeader(key, value) {
+            this.headers[String(key).toLowerCase()] = value
+          },
+          end(body = '') {
+            this.body = body
+          },
+        }
+        const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+        const pending = middleware(req, res, vi.fn())
+        queueMicrotask(() => {
+          req.emit('data', Buffer.from('{bad'))
+          req.emit('end')
+        })
+        await pending
+        logged.mockRestore()
+        expect(res.statusCode, `${hookName} ${mountPath}`).toBe(400)
+        expect(JSON.parse(res.body), `${hookName} ${mountPath}`).toEqual({
+          error: 'Invalid request',
+        })
+      }
     }
   })
 })

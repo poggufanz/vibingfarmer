@@ -58,6 +58,7 @@ function productionRuntime(req) {
 function sendUnavailable(res) {
   res.statusCode = 503
   res.setHeader('Content-Type', 'application/json')
+  res.setHeader('Retry-After', '60')
   res.end(JSON.stringify({ error: 'Rate limit unavailable' }))
 }
 

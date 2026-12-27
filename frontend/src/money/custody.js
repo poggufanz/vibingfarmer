@@ -13,6 +13,10 @@ const CUSTODY_LOCATIONS = new Set([
   'unknown',
 ])
 
+export function normalizeCustodyLocation(location) {
+  return CUSTODY_LOCATIONS.has(location) ? location : 'unknown'
+}
+
 function isKnownPositive(read) {
   return read?.state === 'known' && read.amount != null && BigInt(read.amount.units) > 0n
 }
@@ -41,8 +45,7 @@ export function custodyForAgent(read) {
     if (isKnownPositive(read.vaultShares) || isKnownPositive(read.idleToken)) {
       return { location: 'unknown' }
     }
-    const loc = read.baseChild.custody?.location
-    return { location: CUSTODY_LOCATIONS.has(loc) ? loc : 'unknown' }
+    return { location: normalizeCustodyLocation(read.baseChild.custody?.location) }
   }
 
   if (read.scope?.state !== 'known') return { location: 'unknown' }
@@ -85,9 +88,8 @@ export function custodyBreakdownForAgent(read) {
   if (isKnownPositive(read.idleToken))
     legs.push({ location: 'agent', amount: read.idleToken.amount })
   if (read.baseChild.amount != null) {
-    const loc = read.baseChild.custody?.location
     legs.push({
-      location: CUSTODY_LOCATIONS.has(loc) ? loc : 'unknown',
+      location: normalizeCustodyLocation(read.baseChild.custody?.location),
       amount: read.baseChild.amount,
     })
   }

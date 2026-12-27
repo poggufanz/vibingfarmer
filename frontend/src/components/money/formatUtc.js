@@ -22,14 +22,20 @@ function formatUtcDate(d) {
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} UTC`
 }
 
-/** @param {number} checkedAtMs epoch milliseconds; non-finite -> 'Unavailable' (never a guess) */
-export function formatUtcMs(checkedAtMs) {
-  return Number.isFinite(checkedAtMs) ? formatUtcDate(new Date(checkedAtMs)) : 'Unavailable'
+function formatValidDateOrUnavailable(d) {
+  return Number.isFinite(d.getTime()) ? formatUtcDate(d) : 'Unavailable'
 }
 
-/** @param {number} epochSeconds epoch seconds; non-finite/<=0 -> 'Unavailable' */
+/** @param {number} checkedAtMs epoch milliseconds; non-finite/out-of-range -> 'Unavailable' (never a guess) */
+export function formatUtcMs(checkedAtMs) {
+  return Number.isFinite(checkedAtMs)
+    ? formatValidDateOrUnavailable(new Date(checkedAtMs))
+    : 'Unavailable'
+}
+
+/** @param {number} epochSeconds epoch seconds; non-finite/out-of-range/<=0 -> 'Unavailable' */
 export function formatUtcSeconds(epochSeconds) {
   return Number.isFinite(epochSeconds) && epochSeconds > 0
-    ? formatUtcDate(new Date(epochSeconds * 1000))
+    ? formatValidDateOrUnavailable(new Date(epochSeconds * 1000))
     : 'Unavailable'
 }

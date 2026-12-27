@@ -135,6 +135,15 @@ export function validateExecutionAllocations({ plan, vaultTotalShares }) {
   }
 
   const agents = plan?.agents || []
+  if (!Array.isArray(plan?.agents) || agents.length === 0) {
+    return {
+      ok: false,
+      code: 'NO_AGENTS',
+      field: 'agents',
+      message: 'The plan has no crew members to execute.',
+      units: 0n,
+    }
+  }
 
   for (const agent of agents) {
     const units = toBigIntUnits(agent.allocation?.units)

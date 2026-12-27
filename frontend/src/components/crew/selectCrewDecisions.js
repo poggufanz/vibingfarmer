@@ -31,7 +31,10 @@ const REJECTED_DEBATE_PREFIXES = [
   'Monitor full debate, ', // app.jsx:1979-1982, reached only when the verdict is NOT 'keep'
 ]
 
+const LEGACY_CLEANUP_PATTERN = /^Cleared \d+ legacy auto-exit local records? from this browser\.$/
+
 function resolveOrchestratorPlanned(meta) {
+  if (LEGACY_CLEANUP_PATTERN.test(meta)) return null
   return KEPT_PROPOSAL_PREFIXES.some((p) => meta.startsWith(p))
     ? { tone: 'kept', title: 'Council proposal' }
     : { tone: 'watch', title: 'Crew update' }

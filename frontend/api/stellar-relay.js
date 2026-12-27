@@ -61,6 +61,7 @@ export class RelaySubmissionUnknownError extends RelayError {
 
 const RELAY_RESULT_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING', 'NOT_FOUND', 'ERROR'])
 const isCanonicalRelayHash = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+const isBytes32 = (value) => value instanceof Uint8Array && value.byteLength === 32
 
 function safeRelayResult(result) {
   if (!result || typeof result !== 'object') return {}
@@ -395,7 +396,9 @@ export async function assertRelayableTransaction(
   // Owner-shaped recipient: a classic G account, or a C account running the pinned VF
   // smart-account wasm. No RPC needed for the (common) G case.
   const isOwnerShaped = async (addrStr) => {
-    if (typeof addrStr === 'string' && addrStr.startsWith('G')) return true
+    if (typeof addrStr !== 'string') return false
+    if (StrKey.isValidEd25519PublicKey(addrStr)) return true
+    if (!StrKey.isValidContract(addrStr)) return false
     if (!accountWasmHash || !getWasmHash) return false
     let hash = null
     try {
@@ -449,7 +452,6 @@ export async function assertRelayableTransaction(
       return
     }
     if (fnName === 'pull_v3') {
-      const isBytes32 = (v) => Boolean(v) && typeof v.length === 'number' && v.length === 32
       const ok =
         native.length === 4 &&
         isBytes32(native[0]) && // permission_id
@@ -583,9 +585,7 @@ export async function assertRelayableTransaction(
       return
     }
     if (fnName === 'set_exit_signer') {
-      const key = native[0]
-      const isBytes32 = key && typeof key.length === 'number' && key.length === 32
-      if (native.length !== 1 || !isBytes32) {
+      if (native.length !== 1 || !isBytes32(native[0])) {
         throw new RelayError('agent set_exit_signer: argument schema mismatch')
       }
       if (!agentCapabilityFor(agentIdentity.hash, 'set_exit_signer')) {
@@ -607,7 +607,7 @@ async function pollResult(rpcServer, hash, tries, intervalMs) {
     if (r.status && r.status !== 'NOT_FOUND') return r
     // Preserve the configured start-to-start interval without double-waiting after a slow RPC.
     const remaining = intervalMs - (Date.now() - pollStartedAt)
-    if (remaining > 0) await new Promise((res) => setTimeout(res, remaining))
+    if (i < tries - 1 && remaining > 0) await new Promise((res) => setTimeout(res, remaining))
   }
   return { status: 'PENDING' } // submitted but not yet observed — client may keep polling
 }
@@ -805,7 +805,7 @@ export async function feeBumpAndSubmit({
 }
 
 async function readBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body
+  if (req.body !== undefined) return req.body
   const chunks = []
   for await (const c of req) chunks.push(c)
   const raw = Buffer.concat(chunks).toString('utf8')
@@ -850,8 +850,9 @@ function sponsorProduction(req) {
 }
 
 function ensureRelayRetryAfter(res, fallback = 60) {
-  // durableRateLimit's fail-closed 503 carries no Retry-After; every 429/503 on this
-  // cost-bearing path must include one so clients back off instead of hammering.
+  // Every 429/503 on this cost-bearing path must include Retry-After so clients back off
+  // instead of hammering; never set a header after the response has already ended.
+  if (res?.headersSent || res?.writableEnded) return
   try {
     if (typeof res.getHeader === 'function' && res.getHeader('Retry-After') != null) return
   } catch {
@@ -960,7 +961,16 @@ export default async function handler(req, res) {
 
   try {
     const relayConfig = loadStellarRelayConfig(runtimeEnv(req))
-    const body = await readBody(req)
+    let body
+    try {
+      body = await readBody(req)
+    } catch (error) {
+      if (error instanceof SyntaxError) return bad(res, 'Invalid request')
+      throw error
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return bad(res, 'Invalid request')
+    }
     // Dynamic import so a missing package never breaks the vite.config load.
     const mod = await import('@stellar/stellar-sdk')
     const sdk = {

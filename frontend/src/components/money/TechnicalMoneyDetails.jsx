@@ -231,9 +231,9 @@ export function TechnicalMoneyDetails({ model, factView = null, agents = [] }) {
           }
         >
           {agents.length === 0 && <p className="pc-money-empty">No agents to show.</p>}
-          {agents.map((agent) => (
+          {agents.map((agent, index) => (
             <Ledger
-              key={agent.address}
+              key={`${agent.address || 'agent'}-${index}`}
               className="pc-tech-agent"
               rows={[
                 ['Agent', agent.address],

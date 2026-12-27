@@ -42,6 +42,13 @@ export async function runFetchDag(nodes, base = {}, onEvent) {
   const timings = {}
   const done = new Set()
   const wallStart = now()
+  const notify = (event) => {
+    try {
+      onEvent?.(event)
+    } catch {
+      // Observer failures are isolated from node results.
+    }
+  }
 
   let remaining = nodes.slice()
   while (remaining.length) {
@@ -60,17 +67,17 @@ export async function runFetchDag(nodes, base = {}, onEvent) {
     await Promise.allSettled(
       ready.map(async (n) => {
         const start = now()
-        onEvent?.({ id: n.id, phase: 'start' })
+        notify({ id: n.id, phase: 'start' })
         try {
           const ctx = { ...base }
           for (const d of n.deps) ctx[d] = results[d]
           results[n.id] = await n.run(ctx)
           timings[n.id] = now() - start
-          onEvent?.({ id: n.id, phase: 'end', ms: timings[n.id], ok: true })
+          notify({ id: n.id, phase: 'end', ms: timings[n.id], ok: true })
         } catch {
           results[n.id] = null
           timings[n.id] = now() - start
-          onEvent?.({ id: n.id, phase: 'end', ms: timings[n.id], ok: false })
+          notify({ id: n.id, phase: 'end', ms: timings[n.id], ok: false })
         }
       })
     )

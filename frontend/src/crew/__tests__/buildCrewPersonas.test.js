@@ -962,3 +962,22 @@ describe('buildCrewPersonas — exact membership join', () => {
     expect(out.totals).toEqual([{ token: 'USDC', units: '222000000', decimals: 7 }])
   })
 })
+
+describe('buildCrewPersonas — malformed discovery.agents', () => {
+  it.each([{}, 'not-an-array', { 0: 'row' }])(
+    'fails closed instead of throwing or iterating a non-array agents value (%#)',
+    (agents) => {
+      let out
+      expect(() => {
+        out = buildCrewPersonas({
+          discovery: { status: 'complete', networkId: 'stellar-testnet', agents },
+          moneyAgents: [],
+        })
+      }).not.toThrow()
+      expect(out.status).toBe('unavailable')
+      expect(out.productiveAgentCount).toBe(0)
+      expect(out.personas.every((persona) => persona.children.length === 0)).toBe(true)
+      expect(out.personas.every((persona) => persona.totalState === 'partial')).toBe(true)
+    }
+  )
+})

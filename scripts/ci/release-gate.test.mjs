@@ -14,7 +14,8 @@
 // YAML.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -1002,9 +1003,19 @@ test('CLI: the entrypoint guard actually runs main() (regression guard for the f
   // the real script as a subprocess (rather than importing it) is what actually exercises this
   // guard the way CI does.
   const needs = Object.fromEntries(REQUIRED_JOBS.map((job) => [job, { result: 'success' }]))
-  const result = runCli({
-    ...process.env,
-    NEEDS_CONTEXT: JSON.stringify(needs),
-  })
-  assert.notEqual(result.stdout.trim(), '', 'main() must actually run and print something')
+  const root = mkdtempSync(path.join(tmpdir(), 'vf-release-gate-'))
+  try {
+    const directory = path.join(root, 'space dir ü')
+    mkdirSync(directory, { recursive: true })
+    const copied = path.join(directory, 'release-gate.mjs')
+    cpSync(releaseGateScript, copied)
+    const result = spawnSync(process.execPath, [copied], {
+      env: { ...process.env, NEEDS_CONTEXT: JSON.stringify(needs) },
+      encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stdout, /release-gate OK/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

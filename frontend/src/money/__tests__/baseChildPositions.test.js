@@ -95,6 +95,32 @@ describe('normalizeBaseChildren', () => {
     expect(out.conflicts[0].entries).toHaveLength(2)
   })
 
+  it('breaks equal or NaN reportedAt ties deterministically, independent of page order', () => {
+    for (const reportedAt of [1000, NaN]) {
+      const older = child({
+        allocationId: 'run1:a',
+        executionStatus: 'queued',
+        reportedAt,
+        custody: { location: 'in-transit' },
+        txHash: '0xqueued',
+      })
+      const later = child({
+        allocationId: 'run1:a',
+        executionStatus: 'deposited',
+        reportedAt,
+        custody: { location: 'base-proxy' },
+        txHash: '0xdeposited',
+      })
+      const forward = normalizeBaseChildren([older, later])
+      const reverse = normalizeBaseChildren([later, older])
+
+      expect(reverse).toEqual(forward)
+      expect(forward.children).toHaveLength(1)
+      expect(reverse.groups[0].hasTerminal).toBe(forward.groups[0].hasTerminal)
+      expect(reverse.children[0].custody).toEqual(forward.children[0].custody)
+    }
+  })
+
   it('does not treat an execution-status progression (queued -> deposited) as a conflict', () => {
     const queued = child({
       allocationId: 'run1:a',

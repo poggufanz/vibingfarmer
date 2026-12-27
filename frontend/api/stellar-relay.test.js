@@ -711,6 +711,33 @@ describe('feeBumpAndSubmit', () => {
     expect(out.hash).toBe(OUTER_HASH)
   })
 
+  it('does not sleep after the final NOT_FOUND poll attempt', async () => {
+    vi.useFakeTimers()
+    let pending
+    try {
+      const { sdk } = makeSdk({ innerHashHex: '45' })
+      const rpc = makeRpc({ getStatuses: [] })
+      pending = feeBumpAndSubmit({
+        xdr: 'X',
+        secret: SECRET,
+        passphrase: PASS,
+        vaultAddr: VAULT,
+        sdk,
+        rpcServer: rpc,
+        pollTries: 2,
+        pollIntervalMs: 2000,
+      })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(rpc.getTransaction).toHaveBeenCalledTimes(2)
+      expect(vi.getTimerCount()).toBe(0)
+      await expect(pending).resolves.toMatchObject({ status: 'PENDING', hash: OUTER_HASH })
+    } finally {
+      if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(2000)
+      await pending?.catch(() => {})
+      vi.useRealTimers()
+    }
+  })
+
   it('rejects a non-allowlisted inner tx before ever touching the RPC (guard runs first)', async () => {
     const { sdk } = makeSdk()
     sdk.TransactionBuilder.fromXDR = vi.fn(() => ({
@@ -1553,6 +1580,22 @@ describe('assertRelayableTransaction — funding_router grant_v3/pull_v3 (Task 4
       })
     ).rejects.toThrow(RelayError)
   })
+  it('rejects router.pull_v3 fake bytes32 values (32-char string or array)', async () => {
+    for (const fake of ['a'.repeat(32), Array.from({ length: 32 }, (_, i) => i)]) {
+      const bad = [
+        { __bytes: fake },
+        { __bytes: Buffer.alloc(32, 2) },
+        { __addr: 'CAGENT' },
+        { __amount: 500_000n },
+      ]
+      await expect(
+        assertRelayableTransaction(depositTx(ROUTER, 'pull_v3', bad), {
+          sdk: sdkAddr,
+          routerAddrs: [ROUTER],
+        })
+      ).rejects.toThrow(RelayError)
+    }
+  })
   it('rejects router.pull_v3 whose amount argument is not an i128 (schema mismatch)', async () => {
     const bad = [
       { __bytes: Buffer.alloc(32, 1) },
@@ -1713,6 +1756,13 @@ describe('assertRelayableTransaction — pinned agent: revoke / owner_withdraw /
       )
     ).rejects.toThrow(RelayError)
   })
+  it('rejects agent.set_exit_signer fake bytes32 values (32-char string or array)', async () => {
+    for (const fake of ['a'.repeat(32), Array.from({ length: 32 }, (_, i) => i)]) {
+      await expect(
+        assertRelayableTransaction(depositTx(AGENT, 'set_exit_signer', [{ __bytes: fake }]), cfg())
+      ).rejects.toThrow(RelayError)
+    }
+  })
   it('rejects an unrelayable function on an otherwise-pinned agent', async () => {
     await expect(
       assertRelayableTransaction(
@@ -1820,10 +1870,12 @@ describe('assertRelayableTransaction — token approve (SEP-41 revoke path)', ()
 })
 
 describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partial-withdraw leg 2)', () => {
+  const VALID_OWNER_G = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+  const VALID_OWNER_C = MESSENGER
   it('passes a token transfer from an allowlisted agent to a G-owner recipient', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CAGENT' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     await expect(
@@ -1833,7 +1885,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('rejects a token transfer from a G account (relayer is not a public gas faucet)', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'GSOMEONE' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     await expect(
@@ -1843,7 +1895,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('rejects a token transfer when tokenAddr is not configured (fail closed)', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CAGENT' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     await expect(
@@ -1853,7 +1905,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('rejects a non-allowlisted contract address (attacker custom account)', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CATTACKER' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     await expect(
@@ -1863,7 +1915,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('rejects every transfer when the allowlist is empty and no wasm pin is set (fail closed)', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CAGENT' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     await expect(
@@ -1873,7 +1925,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('accepts a multi-entry allowlist, matching any listed agent (trims whitespace, ignores empty segments)', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CAGENT2' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     const list = ' CAGENT1 , CAGENT2 ,,CAGENT3 '
@@ -1890,7 +1942,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('sponsors a transfer from a NON-allowlisted agent whose wasm hash matches the pin', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CDYNAMIC' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     const getWasmHash = vi.fn(async () => AGENT_HASH)
@@ -1907,7 +1959,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('rejects when the wasm hash does not match', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CEVIL' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     const getWasmHash = async () => 'deadbeef'.repeat(8)
@@ -1923,7 +1975,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('env-allowlisted agent still passes WITHOUT a wasm lookup', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CDEMO' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 10n },
     ])
     const getWasmHash = vi.fn()
@@ -1943,7 +1995,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('rejects a non-positive transfer amount', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CAGENT' },
-      { __addr: 'GOWNER' },
+      { __addr: VALID_OWNER_G },
       { __amount: 0n },
     ])
     await expect(
@@ -1953,7 +2005,7 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('rejects a transfer to a recipient that is neither a G account nor the pinned smart-account wasm', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CAGENT' },
-      { __addr: 'CRANDOMCONTRACT' },
+      { __addr: VALID_OWNER_C },
       { __amount: 10n },
     ])
     const getWasmHash = vi.fn(async () => 'deadbeef'.repeat(8)) // never the pinned SAK_WASM
@@ -1970,10 +2022,10 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
   it('passes a transfer to a C recipient running the pinned VF smart-account wasm (passkey owner)', async () => {
     const tx = depositTx(TOKEN, 'transfer', [
       { __addr: 'CAGENT' },
-      { __addr: 'CPASSKEYOWNER' },
+      { __addr: VALID_OWNER_C },
       { __amount: 10n },
     ])
-    const getWasmHash = vi.fn(async (addr) => (addr === 'CPASSKEYOWNER' ? SAK_WASM : null))
+    const getWasmHash = vi.fn(async (addr) => (addr === VALID_OWNER_C ? SAK_WASM : null))
     await expect(
       assertRelayableTransaction(tx, {
         sdk: sdkAddr,
@@ -1983,6 +2035,44 @@ describe('assertRelayableTransaction — token transfer (F11 exit-leg-2 / partia
         getWasmHash,
       })
     ).resolves.toBeUndefined()
+  })
+
+  it('rejects a malformed G-shaped recipient without trusting the G prefix', async () => {
+    const tx = depositTx(TOKEN, 'transfer', [
+      { __addr: 'CAGENT' },
+      { __addr: 'GNOTAREALADDRESS' },
+      { __amount: 10n },
+    ])
+    const getWasmHash = vi.fn()
+    await expect(
+      assertRelayableTransaction(tx, {
+        sdk: sdkAddr,
+        tokenAddr: TOKEN,
+        agentAllowlist: 'CAGENT',
+        accountWasmHash: SAK_WASM,
+        getWasmHash,
+      })
+    ).rejects.toThrow(RelayError)
+    expect(getWasmHash).not.toHaveBeenCalled()
+  })
+
+  it('rejects a malformed C-shaped recipient before any wasm lookup', async () => {
+    const tx = depositTx(TOKEN, 'transfer', [
+      { __addr: 'CAGENT' },
+      { __addr: 'CNOTACONTRACT' },
+      { __amount: 10n },
+    ])
+    const getWasmHash = vi.fn(async () => SAK_WASM)
+    await expect(
+      assertRelayableTransaction(tx, {
+        sdk: sdkAddr,
+        tokenAddr: TOKEN,
+        agentAllowlist: 'CAGENT',
+        accountWasmHash: SAK_WASM,
+        getWasmHash,
+      })
+    ).rejects.toThrow(RelayError)
+    expect(getWasmHash).not.toHaveBeenCalled()
   })
 })
 

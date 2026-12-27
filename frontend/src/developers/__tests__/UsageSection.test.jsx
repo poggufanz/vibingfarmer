@@ -96,6 +96,24 @@ describe('UsageSection', () => {
     }
   )
 
+  it('updates keys, labels, and usage rows when the injected read prop changes after mount', () => {
+    const next = {
+      ...readFor('current'),
+      keys: [{ id: 'k9', key_hint: 'vf_live_new99…', enabled: 1, rate_limit: 60 }],
+      usage: [{ key_id: 'k9', day: TODAY, endpoint: 'POST /new-route', count: 7 }],
+      cap: 9000,
+    }
+    const { rerender } = render(
+      <UsageSection session={SESSION} developersRead={readFor('current')} />
+    )
+    expect(screen.getByText('GET /prices')).toBeTruthy()
+    rerender(<UsageSection session={SESSION} developersRead={next} />)
+    expect(screen.getByText('POST /new-route')).toBeTruthy()
+    expect(screen.queryByText('GET /prices')).toBeNull()
+    expect(screen.getByRole('tab', { name: 'vf_live_new99…' })).toBeTruthy()
+    expect(screen.getAllByText('7')).toHaveLength(2)
+  })
+
   it('keeps the daily cap at the canonical amount boundary', () => {
     render(<UsageSection session={SESSION} developersRead={readFor('current')} />)
 

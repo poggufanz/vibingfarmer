@@ -182,13 +182,28 @@ export async function reserveSpendDurable(to, amount, { db, now = Date.now() } =
   return { ok: true }
 }
 
+function parseAmount(amount) {
+  try {
+    if (typeof amount === 'number') {
+      if (!Number.isSafeInteger(amount) || amount < 0) return null
+      return BigInt(amount)
+    }
+    if (typeof amount === 'string') return /^\d+$/.test(amount) ? BigInt(amount) : null
+    if (typeof amount === 'bigint') return amount >= 0n ? amount : null
+    return null
+  } catch {
+    return null
+  }
+}
+
+function clampAmount(value) {
+  if (value <= 0n) return DEFAULT_BASE_UNITS
+  return value > CAP_BASE_UNITS ? CAP_BASE_UNITS : value
+}
+
 /** Effective dispensed amount: clamp to [_, CAP_BASE_UNITS], default when unset/non-positive. */
 export function effectiveAmount(amount) {
-  return amount && BigInt(amount) > 0n
-    ? BigInt(amount) > CAP_BASE_UNITS
-      ? CAP_BASE_UNITS
-      : BigInt(amount)
-    : DEFAULT_BASE_UNITS
+  return clampAmount(parseAmount(amount) ?? 0n)
 }
 
 /**
@@ -266,7 +281,7 @@ export async function dispenseToken({
 }
 
 async function readBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body
+  if (req.body !== undefined) return req.body
   const chunks = []
   for await (const c of req) chunks.push(c)
   const raw = Buffer.concat(chunks).toString('utf8')
@@ -291,8 +306,9 @@ function faucetUnavailable(res, retryAfter = 60) {
   return res.end(JSON.stringify({ error: 'Faucet unavailable' }))
 }
 function ensureFaucetRetryAfter(res, fallback = 60) {
-  // durableRateLimit's fail-closed 503 carries no Retry-After; every 429/503 on this
-  // cost-bearing path must include one so clients back off instead of hammering.
+  // Every 429/503 on this cost-bearing path must include Retry-After so clients back off
+  // instead of hammering; never set a header after the response has already ended.
+  if (res?.headersSent || res?.writableEnded) return
   try {
     if (typeof res.getHeader === 'function' && res.getHeader('Retry-After') != null) return
   } catch {
@@ -358,7 +374,15 @@ export default async function handler(req, res) {
     return res.end(JSON.stringify({ error: 'Faucet not configured', configured: false }))
   }
   try {
-    const body = await readBody(req)
+    let body
+    try {
+      body = await readBody(req)
+    } catch {
+      return bad(res, 'Invalid request')
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return bad(res, 'Invalid request')
+    }
     if (body.action !== 'dispense') return bad(res, 'Unknown action')
     if (typeof body.to !== 'string' || !body.to) return bad(res, 'Invalid recipient')
     const token = TOKEN_ADDR(req)
@@ -375,7 +399,11 @@ export default async function handler(req, res) {
     const isC = mod.StrKey.isValidContract(body.to)
     const isG = mod.StrKey.isValidEd25519PublicKey(body.to)
     if (!isC && !isG) return bad(res, 'Invalid recipient')
-    if (!(await reserveSpend(req, res, body.to, effectiveAmount(body.amount)))) return
+    const hasAmount = body.amount !== undefined && body.amount !== null
+    const parsedAmount = hasAmount ? parseAmount(body.amount) : 0n
+    if (hasAmount && parsedAmount === null) return bad(res, 'Invalid amount')
+    const amount = clampAmount(parsedAmount ?? 0n)
+    if (!(await reserveSpend(req, res, body.to, amount))) return
     const sdk = {
       Keypair: mod.Keypair,
       TransactionBuilder: mod.TransactionBuilder,
@@ -390,7 +418,7 @@ export default async function handler(req, res) {
       secret,
       token,
       to: body.to,
-      amount: body.amount,
+      amount,
       passphrase: PASSPHRASE(req),
       sdk,
       rpcServer,

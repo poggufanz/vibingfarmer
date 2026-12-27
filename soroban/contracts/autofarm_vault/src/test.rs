@@ -30,6 +30,7 @@ mod mock_strategy {
         BalanceBricked, // hardening: once true, `balance` unconditionally traps
         ReportExtra, // hardening: `withdraw` over-reports its return by this much
         WithdrawCap, // lifeboat partial-exit: max underlying a single withdraw may return
+        LastMinOut, // Task R1: last min_out supplied to harvest()
     }
 
     #[contract]
@@ -128,9 +129,10 @@ mod mock_strategy {
         /// book `Principal` (the deposited amount) is untouched. Resets the configured gain
         /// to 0 so a second `harvest()` without reconfiguring yields nothing (mirrors real
         /// interest being consumed once realized).
-        pub fn harvest(e: Env, _min_out: i128) -> i128 {
+        pub fn harvest(e: Env, min_out: i128) -> i128 {
             let vault: Address = e.storage().instance().get(&DataKey::Vault).unwrap();
             vault.require_auth();
+            e.storage().instance().set(&DataKey::LastMinOut, &min_out);
             let bricked: bool = e
                 .storage()
                 .instance()
@@ -205,6 +207,10 @@ mod mock_strategy {
         /// illiquidity; raising it later models the pool's cash recovering).
         pub fn set_withdraw_cap(e: Env, v: i128) {
             e.storage().instance().set(&DataKey::WithdrawCap, &v);
+        }
+
+        pub fn last_min_out(e: Env) -> i128 {
+            e.storage().instance().get(&DataKey::LastMinOut).unwrap_or(0)
         }
     }
 }
@@ -757,6 +763,27 @@ fn compound_harvests_all_and_reinvests_idle_pro_rata() {
         MockStrategyClient::new(&env, &strat2).balance(),
         40 * U7 + 44 * U7
     );
+}
+
+#[test]
+fn compound_forwards_each_strategy_min_out_by_index() {
+    let env = Env::default();
+    let ctx = setup(&env);
+    let strat1 = deploy_mock_strategy(&env, &ctx);
+    let strat2 = deploy_mock_strategy(&env, &ctx);
+    ctx.vault.add_strategy(&strat1);
+    ctx.vault.add_strategy(&strat2);
+    fund_strategy(&env, &ctx, &strat1, 60 * U7);
+    fund_strategy(&env, &ctx, &strat2, 40 * U7);
+
+    let keeper = Address::generate(&env);
+    ctx.vault.set_keeper(&keeper);
+
+    let min_outs = Vec::from_array(&env, [11i128, 22i128]);
+    ctx.vault.compound(&min_outs);
+
+    assert_eq!(MockStrategyClient::new(&env, &strat1).last_min_out(), 11);
+    assert_eq!(MockStrategyClient::new(&env, &strat2).last_min_out(), 22);
 }
 
 #[test]
@@ -1956,6 +1983,16 @@ fn price_per_share_saturates_instead_of_trapping_on_hostile_report() {
     ctx.vault.deposit(&alice, &(100 * U7));
     let strat = deploy_mock_strategy(&env, &ctx);
     ctx.vault.add_strategy(&strat);
+    let keeper = Address::generate(&env);
+    ctx.vault.set_keeper(&keeper);
+    ctx.vault.set_compound_cooldown(&0u64);
+    // Sweep the deposit into the strategy first so the hostile-report compound below runs
+    // with idle == 0 (the post-sweep price_per_share/event path, not a sweep failure path).
+    ctx.vault.compound(&Vec::from_array(&env, [0i128]));
+    assert_eq!(
+        TokenClient::new(&env, &ctx.token).balance(&ctx.vault.address),
+        0
+    );
 
     // A hostile strategy reports i128::MAX. total_assets saturates; price_per_share must
     // NOT trap (overflow-checks = true would panic on a raw multiply) — a view never traps.
@@ -1966,9 +2003,10 @@ fn price_per_share_saturates_instead_of_trapping_on_hostile_report() {
     // compound reads price_per_share for its event — it must degrade cleanly, not panic,
     // preserving its per-strategy fault isolation. (Single strategy, idle == 0: the exact
     // path the reviewer flagged as trapping.)
-    let keeper = Address::generate(&env);
-    ctx.vault.set_keeper(&keeper);
-    let _ = ctx.vault.try_compound(&Vec::from_array(&env, [0i128]));
+    assert_eq!(
+        ctx.vault.try_compound(&Vec::from_array(&env, [0i128])),
+        Ok(Ok(0))
+    );
 }
 
 // ===== Upgrade timelock: schedule =====

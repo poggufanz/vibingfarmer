@@ -7,7 +7,7 @@ const terminalForStatus = (status) =>
   status === 'expired'
     ? ['blocked', 'authorization_unavailable']
     : status === 'done' || status === 'error' || status === 'uncertain' || status === 'blocked'
-      ? [status, status === 'done' ? 'job_error' : `job_${status}`]
+      ? [status, status === 'done' ? 'job_done' : `job_${status}`]
       : null
 const mismatch = () =>
   Object.assign(new Error('public identity mismatch'), { code: 'identity_mismatch' })
@@ -255,8 +255,14 @@ async function one(record, options, result) {
 }
 
 export async function resumePendingCctpTransfers(owner, options = {}) {
-  const records = listCctpTransfers(owner, options)
   const result = summary(owner)
+  let records
+  try {
+    records = listCctpTransfers(owner, options)
+  } catch (error) {
+    if (error?.code === 'journal_unavailable') return result
+    throw error
+  }
   try {
     const settled = await mapSettledWithConcurrency(
       records,

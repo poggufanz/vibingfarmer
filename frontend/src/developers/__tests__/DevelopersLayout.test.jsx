@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import DevelopersLayout from '../DevelopersLayout.jsx'
 
@@ -61,6 +61,21 @@ describe('DevelopersLayout', () => {
     renderAt('/developers/keys')
     expect(screen.getByRole('button', { name: /connect wallet/i })).toBeTruthy()
     sessionStorage.clear()
+  })
+
+  it('keeps the portal session in memory when sessionStorage write is blocked', async () => {
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('QuotaExceededError')
+    })
+    try {
+      renderAt('/developers/keys')
+      fireEvent.click(screen.getByRole('button', { name: /connect wallet/i }))
+      await waitFor(() => expect(screen.getByRole('heading', { name: /api keys/i })).toBeTruthy())
+      expect(screen.queryByRole('button', { name: /connect wallet/i })).toBeNull()
+    } finally {
+      setItem.mockRestore()
+      sessionStorage.clear()
+    }
   })
 
   it('marks the route heading and identifies the Stellar portal network', () => {

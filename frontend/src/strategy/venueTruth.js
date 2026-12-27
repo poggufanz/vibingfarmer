@@ -100,7 +100,9 @@ function normalizeYield(raw, venueKind, nowMs) {
     return UNAVAILABLE_YIELD
   }
   if (typeof y.asOf === 'number' && nowMs - y.asOf > MAX_LIVE_YIELD_AGE_MS) return UNAVAILABLE_YIELD
-  return { state: 'live', apy: y.apy }
+  return typeof y.asOf === 'number'
+    ? { state: 'live', apy: y.apy, asOf: y.asOf }
+    : { state: 'live', apy: y.apy }
 }
 
 /**

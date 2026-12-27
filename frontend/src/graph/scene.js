@@ -346,11 +346,17 @@ export function createScene(
   }
 
   const setReduced = (nextReduced) => {
-    reduced = !!nextReduced
+    const next = !!nextReduced
+    if (next === reduced) return
+    reduced = next
     if (reduced) {
       seedReducedParticles()
       views.forEach((v) => {
         if (v.node.kind === 'orchestrator') v.c.scale.set(1)
+      })
+    } else {
+      edges.forEach((e) => {
+        e.particles = []
       })
     }
   }

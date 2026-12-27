@@ -626,6 +626,32 @@ describe('orchestrator base leg — mixed run costs exactly ONE grant signature'
     ])
   })
 
+  it('accepts a cap-only bridge child and passes its reviewed amount to the Base leg', async () => {
+    const fixture = permissionedMixedFixture('run-cap-only')
+    const child = fixture.plan.agents[1].children[0]
+    child.cap = { token: 'USDC', units: '40000000', decimals: 6 }
+    delete child.allocation
+    executeBaseLegMock.mockResolvedValueOnce(successfulBaseLeg(fixture.plan.runId))
+
+    const summary = await permissionedOrchestrator().dispatch(fixture.plan, {
+      permissionDecision: fixture.permissionDecision,
+    })
+
+    expect(executeBaseLegMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        baseVaults: [
+          expect.objectContaining({
+            address: child.address,
+            allocationId: child.allocationId,
+            allocationAmount: { token: 'USDC', units: '40000000', decimals: 6 },
+            amountBaseUnits: 40_000_000n,
+          }),
+        ],
+      })
+    )
+    expect(summary.receipt.branches.base.status).toBe('succeeded')
+  })
+
   it('rejects a permissioned bridge without owner-bound Base context before the shared grant', async () => {
     const plan = {
       runId: 'run-preflight-base',

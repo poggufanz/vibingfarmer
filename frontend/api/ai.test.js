@@ -92,3 +92,27 @@ describe('AI proxy message validation', () => {
     expect(global.fetch).toHaveBeenCalledOnce()
   })
 })
+
+describe('AI proxy body validation', () => {
+  function rawReq(raw) {
+    return {
+      method: 'POST',
+      headers: { origin: 'http://localhost:5173', 'x-real-ip': '198.51.100.211' },
+      [Symbol.asyncIterator]: async function* () {
+        yield Buffer.from(raw)
+      },
+    }
+  }
+
+  it.each([
+    ['literal null', mockReq(null)],
+    ['malformed JSON', rawReq('{not-json')],
+    ['JSON null', rawReq('null')],
+  ])('returns 400 for %s instead of a 502', async (_label, req) => {
+    const res = mockRes()
+    await handler(req, res)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toEqual({ error: 'Invalid request' })
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+})

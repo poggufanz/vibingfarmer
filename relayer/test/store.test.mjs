@@ -223,6 +223,19 @@ function defineRelayStoreContract(label, makeHandle) {
 
     // Regression caught: duplicate retries bumped timestamps/reset evidence, breaking
     // "exact retry is idempotent" (invariant 5).
+    it('treats object-prototype names as ordinary execution ids', () => {
+      for (const execId of ['__proto__', 'constructor', 'toString']) {
+        const h = makeHandle();
+        expect(h.store.get(execId)).toBeNull();
+        expect(h.store.statusOf(execId)).toBeNull();
+        const record = h.store.enqueue(forwardIntent(execId));
+        expect(record.execId).toBe(execId);
+        expect(h.reopen().get(execId)).toEqual(pendingRecord(execId));
+        expect(h.store.enqueue(forwardIntent(execId))).toEqual(record);
+        expect(h.store.statusOf(execId)).toMatchObject({ execId, state: 'attestation_pending' });
+      }
+    });
+
     it('exact enqueue retry returns the existing row with timestamps and evidence unchanged', () => {
       const h = makeHandle();
       const first = enqueuePending(h.store);
@@ -262,6 +275,22 @@ function defineRelayStoreContract(label, makeHandle) {
         'RELAY_ENQUEUE_CONFLICT');
       throwsCode(() => h.store.enqueue(forwardIntent('exec-1', { burnTxHash: 'ee'.repeat(32) })),
         'RELAY_ENQUEUE_CONFLICT');
+      expect(h.reopen().get('exec-1')).toEqual(pendingRecord('exec-1'));
+    });
+
+    it('conflicting retries with malformed expectation or invalid domain classify as conflict before validation', () => {
+      const h = makeHandle();
+      enqueuePending(h.store);
+      throwsCode(
+        () => h.store.enqueue(forwardIntent('exec-1', {
+          expectation: { ...FORWARD_EXPECTATION, amount: 'not-decimal' },
+        })),
+        'RELAY_ENQUEUE_CONFLICT',
+      );
+      throwsCode(
+        () => h.store.enqueue(forwardIntent('exec-1', { sourceDomain: 99 })),
+        'RELAY_ENQUEUE_CONFLICT',
+      );
       expect(h.reopen().get('exec-1')).toEqual(pendingRecord('exec-1'));
     });
 
@@ -408,6 +437,56 @@ function defineRelayStoreContract(label, makeHandle) {
       ];
       for (const attempt of attempts) throwsCode(attempt, 'RELAY_CAS_CONFLICT');
       expect(h.reopen().get('exec-1')).toEqual(before);
+    });
+
+    it('rejects stale, wrong, and expired tokens on checkpoint, finish, and expired release/blocked transitions', () => {
+      const expiredNow = T0 + 2_000;
+      const h = makeHandle();
+      const submittingToken = seedSubmitting(h.store, 'submitting', {
+        now: T0, leaseMs: 1_000, burnTxHash: 'ab'.repeat(32),
+      });
+      const submittedToken = seedSubmitted(h.store, 'submitted', {
+        now: T0, leaseMs: 1_000, burnTxHash: 'ac'.repeat(32),
+      });
+      const attestedToken = seedAttested(h.store, 'attested', {
+        now: T0, leaseMs: 1_000, burnTxHash: 'ad'.repeat(32),
+      });
+      const assertRejected = (execId, attempts) => {
+        const before = h.reopen().get(execId);
+        for (const attempt of attempts) throwsCode(attempt, 'RELAY_CAS_CONFLICT');
+        expect(h.reopen().get(execId)).toEqual(before);
+      };
+      assertRejected('submitting', [
+        () => h.store.markMintSubmitted({ execId: 'submitting', leaseToken: 'wrong', mintTxHash: MINT_BASE, now: T0 }),
+        () => h.store.markMintSubmitted({ execId: 'submitting', leaseToken: submittingToken, mintTxHash: MINT_BASE, now: expiredNow }),
+        () => h.store.finishUncertain({
+          execId: 'submitting', leaseToken: 'wrong', mintTxHash: MINT_BASE, reasonCode: 'submission_unknown', now: T0,
+        }),
+        () => h.store.finishUncertain({
+          execId: 'submitting', leaseToken: submittingToken, mintTxHash: MINT_BASE, reasonCode: 'submission_unknown', now: expiredNow,
+        }),
+      ]);
+      assertRejected('submitted', [
+        () => h.store.markMintSubmitted({ execId: 'submitted', leaseToken: 'wrong', mintTxHash: MINT_BASE, now: T0 }),
+        () => h.store.markMintSubmitted({ execId: 'submitted', leaseToken: submittedToken, mintTxHash: MINT_BASE, now: expiredNow }),
+        () => h.store.finishMinted({ execId: 'submitted', leaseToken: 'wrong', mintTxHash: MINT_BASE, now: T0 }),
+        () => h.store.finishMinted({ execId: 'submitted', leaseToken: submittedToken, mintTxHash: MINT_BASE, now: expiredNow }),
+        () => h.store.finishUncertain({
+          execId: 'submitted', leaseToken: 'wrong', mintTxHash: MINT_BASE, reasonCode: 'submission_unknown', now: T0,
+        }),
+        () => h.store.finishUncertain({
+          execId: 'submitted', leaseToken: submittedToken, mintTxHash: MINT_BASE, reasonCode: 'submission_unknown', now: expiredNow,
+        }),
+      ]);
+      assertRejected('attested', [
+        () => h.store.finishBlocked({
+          execId: 'attested', leaseToken: 'wrong', reasonCode: 'message_mismatch', now: T0,
+        }),
+        () => h.store.finishBlocked({
+          execId: 'attested', leaseToken: attestedToken, reasonCode: 'message_mismatch', now: expiredNow,
+        }),
+        () => h.store.release({ execId: 'attested', leaseToken: attestedToken, now: expiredNow }),
+      ]);
     });
 
     // Regression caught: skipped/backward transitions (e.g. minted straight from pending)

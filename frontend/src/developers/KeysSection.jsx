@@ -166,7 +166,7 @@ export default function KeysSection({ session, developersRead, keysRead, read, p
   const view = presentation.facts?.keys || presentation
   const fact = view.fact
   const statusFact = factForPrimitive(view)
-  const displayedKeys = keys
+  const displayedKeys = injectedRead ? keysFrom(injectedRead) : keys
   const visibleError = injectedRead ? source.error || '' : error
 
   const filteredKeys = useMemo(() => {
@@ -442,7 +442,10 @@ export default function KeysSection({ session, developersRead, keysRead, read, p
                       type="button"
                       className="btn btn-text"
                       style={{ color: 'var(--danger)', fontSize: 12, padding: '4px 8px' }}
-                      onClick={() => setRevokeTarget(k)}
+                      onClick={() => {
+                        setError('')
+                        setRevokeTarget(k)
+                      }}
                     >
                       Revoke
                     </button>

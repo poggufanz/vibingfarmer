@@ -16,9 +16,8 @@ import {AaveV3Adapter4626} from "../src/AaveV3Adapter4626.sol";
 /// mainnet fork is where "real Aave supply" is honestly provable. These are the
 /// exact addresses the adapter is deployed against at the mainnet flip.
 ///
-/// Mirrors YieldRouter.fork.t.sol's convention: defaults to a public RPC and always
-/// runs; if the RPC is unreachable, forge reports a setup (fork-creation) failure,
-/// not a test failure.
+/// Fork tests run only when an explicit RPC URL is supplied via BASE_MAINNET_RPC_URL;
+/// otherwise they skip so deterministic offline suites stay hermetic.
 contract AaveV3AdapterForkTest is Test {
     // Aave v3 Base MAINNET (bgd-labs/aave-address-book · AaveV3Base.sol) — EIP-55 checksummed.
     address constant USDC = 0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913; // native Circle USDC, 6dp
@@ -27,9 +26,12 @@ contract AaveV3AdapterForkTest is Test {
 
     AaveV3Adapter4626 adapter;
     address user = address(0xBEEF);
+    bool forkEnabled;
 
     function setUp() public {
-        string memory rpc = vm.envOr("BASE_MAINNET_RPC_URL", string("https://mainnet.base.org"));
+        string memory rpc = vm.envOr("BASE_MAINNET_RPC_URL", string(""));
+        if (bytes(rpc).length == 0) return;
+        forkEnabled = true;
         vm.createSelectFork(rpc);
         // The live pool uses Cancun opcodes. Keep the adapter's pinned solc target
         // and enable those opcodes only when executing the fork.
@@ -41,6 +43,10 @@ contract AaveV3AdapterForkTest is Test {
     }
 
     function test_fork_deposit_and_withdraw_roundtrip() public {
+        if (!forkEnabled) {
+            vm.skip(true);
+            return;
+        }
         vm.startPrank(user);
         uint256 shares = adapter.deposit(50e6, user);
         assertGt(shares, 0, "shares minted");

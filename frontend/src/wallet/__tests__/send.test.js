@@ -8,6 +8,7 @@ import { SOROBAN_ACTIVE_VAULT_ADDRESS, STELLAR_NETWORK } from '../../stellar/con
 import { eligibility } from '../../vfapi/client.js'
 import { getVfApiKey } from '../vfKey.js'
 import { makeVfClient } from '../../vfapi/httpClient.js'
+import { withSecret } from '../classicAccount.js'
 
 // The catalog's one real venue points at the single deployed Soroban vault (a C-address), which
 // is not a valid classic-payment destination (Operation.payment only accepts G/M ed25519 account
@@ -321,6 +322,21 @@ describe('sendPayment', () => {
     expect(result).toEqual({ hash: 'deadbeef', status: 'SUCCESS' })
     expect(horizon.submitTransaction).toHaveBeenCalledTimes(1)
     expect(eligibility).not.toHaveBeenCalled()
+  })
+
+  it('binds local signing to the sender public key', async () => {
+    const horizon = stubHorizon()
+    const to = Keypair.random().publicKey()
+
+    await sendPayment({
+      from: FROM,
+      to,
+      asset: 'XLM',
+      amount: '1.0000000',
+      horizon,
+    })
+
+    expect(withSecret).toHaveBeenCalledWith(expect.any(Function), { expectedPublicKey: FROM })
   })
 
   it('fails closed on an ineligible vault destination - never builds or submits', async () => {

@@ -119,6 +119,23 @@ describe('/api/vf/keys', () => {
       delete process.env.VF_MAX_KEYS_PER_OWNER
     }
   })
+  it('does not count expired keys against the active owner key cap', async () => {
+    process.env.VF_MAX_KEYS_PER_OWNER = '1'
+    try {
+      const jwtExpired = await signJwt({ sub: 'GEXPIRED' }, 'keys-test-secret-000', 3600)
+      let res = mockRes()
+      await vfRouter(
+        mk('POST', '/keys', { scopes: ['market'], env: 'test', expiresAt: 1 }, jwtExpired),
+        res
+      )
+      expect(res.statusCode).toBe(200)
+      res = mockRes()
+      await vfRouter(mk('POST', '/keys', { scopes: ['market'], env: 'test' }, jwtExpired), res)
+      expect(res.statusCode).toBe(200)
+    } finally {
+      delete process.env.VF_MAX_KEYS_PER_OWNER
+    }
+  })
   it('throttles rapid issuance per session with 429 + Retry-After', async () => {
     const jwtT = await signJwt({ sub: 'GTHROTTLE' }, 'keys-test-secret-000', 3600)
     let last

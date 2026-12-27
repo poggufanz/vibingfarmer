@@ -535,3 +535,68 @@ describe('HistoryPanel unified activity tab', () => {
     })
   })
 })
+
+describe('HistoryPanel absolute timestamps', () => {
+  beforeEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+  })
+
+  it('includes the calendar date so different-day transactions are distinguishable', () => {
+    localStorage.setItem('yv_timestamp_format', JSON.stringify('absolute'))
+    const timestamp = Date.UTC(2026, 4, 30, 17, 0, 18)
+    renderHistory(
+      readResult('current', {
+        transactions: [{ ...localRow, id: 'dated-row', timestamp }],
+      })
+    )
+    const dateText = new Date(timestamp).toLocaleDateString('en-US', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    })
+    const age = document.querySelector('.tx-age')
+    expect(age.textContent).toContain(dateText)
+    expect(age.textContent).toMatch(/\d{2}:\d{2}:\d{2}/)
+  })
+})
+
+describe('HistoryPanel pagination bounds', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('clamps the page when refreshed rows shrink below the current page', () => {
+    const rows = (count) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...localRow,
+        id: `row-${index}`,
+        txHash: `HASH${String(index).padStart(4, '0')}abcdef1234567890`,
+      }))
+    const { rerender } = renderHistory(readResult('current', { transactions: rows(25) }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('Page 3 of 3')).toBeTruthy()
+
+    rerender(
+      <MemoryRouter initialEntries={['/history']}>
+        <HistoryPanel
+          connectedAddress="GOWNER"
+          historyRead={readResult('current', { transactions: rows(15) })}
+        />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByText('Page 2 of 2')).toBeTruthy()
+    expect(screen.queryByText('No transactions yet')).toBeNull()
+    expect(
+      document.querySelectorAll(
+        '.tx-table[aria-label="Recorded local transactions"] .tx-row-button'
+      )
+    ).toHaveLength(5)
+  })
+})

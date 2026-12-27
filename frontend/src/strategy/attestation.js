@@ -48,7 +48,7 @@ export async function attestStrategyOnChain(plan, { attester } = {}) {
     })
     return { strategyHash, txHash: r?.hash || null, explorerUrl: null }
   } catch (err) {
-    console.warn('[Attestation] Skipped (non-blocking):', err.message)
+    console.warn('[Attestation] Skipped (non-blocking):', err?.message ?? String(err))
     return null
   }
 }

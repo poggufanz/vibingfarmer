@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from 'vitest'
 import { createVfWalletProvider, CHANNEL } from './providerInject.js'
+import { CHANNEL as BRIDGE_CHANNEL } from './providerBridge.js'
 
 // Wires `post`/`listen` to a tiny in-memory loopback so we can drive the request/response
 // round-trip exactly like providerBridge.js would (post a `req`, provider awaits a `res`).
@@ -16,6 +17,10 @@ function loopback() {
 }
 
 describe('createVfWalletProvider', () => {
+  it('uses the same postMessage channel as providerBridge', () => {
+    expect(CHANNEL).toBe(BRIDGE_CHANNEL)
+  })
+
   it('getAddress posts a req and resolves once a matching res arrives', async () => {
     const io = loopback()
     io.listen = (fn) => {

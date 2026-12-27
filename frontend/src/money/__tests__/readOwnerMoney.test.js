@@ -922,6 +922,68 @@ describe('readOwnerMoney', () => {
     expect(new Set(identities).size).toBe(2) // React-key-worthy: each leg is distinguishable
   })
 
+  it('normalizes bogus Base custody locations in multi-leg per-agent and owner breakdowns', async () => {
+    const rows = [
+      agentRow({
+        address: 'CBOGUSLOC',
+        association: 'known',
+        baseChildren: [
+          baseChild({
+            allocationId: 'run1:a',
+            poolAddress: BASE_POOL_CATALOG[0].address,
+            executionStatus: 'deposited',
+            reportedAt: NOW - 5000,
+            custody: { location: 'bogus' },
+          }),
+          baseChild({
+            allocationId: 'run2:b',
+            poolAddress: BASE_POOL_CATALOG[1].address,
+            executionStatus: 'deposited',
+            reportedAt: NOW - 1000,
+            custody: { location: 'bogus' },
+            amount: { token: 'USDC', units: '200000', decimals: 6 },
+          }),
+        ],
+      }),
+    ]
+    const stellar = stellarDeps({ shares: { CBOGUSLOC: 0n }, idle: { CBOGUSLOC: 0n } })
+    const base = baseDeps({
+      status: 'known',
+      accounts: [
+        {
+          kernelAddress: '0xkernel',
+          positions: [
+            {
+              pool: BASE_POOL_CATALOG[0].address,
+              shares: 5n,
+              assets: 500_000n,
+              minAssets: 495_000n,
+            },
+            {
+              pool: BASE_POOL_CATALOG[1].address,
+              shares: 2n,
+              assets: 200_000n,
+              minAssets: 199_000n,
+            },
+          ],
+          idleUsdc: 0n,
+        },
+      ],
+    })
+    const result = await readOwnerMoney({
+      owner: OWNER,
+      discovery: discoveryOf(rows),
+      stellar,
+      base,
+      associationDelivery: { events: [] },
+      now: NOW,
+    })
+    const a = result.agents[0]
+    expect(a.custodyBreakdown).toHaveLength(2)
+    expect(a.custodyBreakdown.map((leg) => leg.location)).toEqual(['unknown', 'unknown'])
+    expect(result.ownerBaseCustodyBreakdown).toEqual({ unknown: 7_000_000n })
+  })
+
   // Review round 1, finding 1 (Critical): a landed sibling whose stored lifecycle status is still
   // in-flight (e.g. a 'minted' report stuck/dead-lettered in the relayer outbox after the deposit
   // already executed) must NOT be summed on top of the live on-chain balance that already contains

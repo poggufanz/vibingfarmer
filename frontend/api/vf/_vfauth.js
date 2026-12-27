@@ -112,10 +112,10 @@ export async function requireVfKey(
   }
 
   const touchTs = Math.floor(nowMs / 1000)
-  // lazy prune: drop windows older than 2 windows (keeps daily __global rows); the store runs
-  // this bounded DELETE at most once per interval, never on every request.
-  const pruneCutoff =
-    windowStart - 2 * WINDOW_MS > dayStart ? dayStart : windowStart - 2 * WINDOW_MS
+  // lazy prune: drop minute windows older than 2 windows and previous-day rows while keeping
+  // today's daily __global/__owner rows; the store runs this bounded DELETE at most once per
+  // interval, never on every request.
+  const pruneCutoff = windowStart - 2 * WINDOW_MS
   if (typeof store.recordRequest === 'function') {
     await store.recordRequest({
       keyId: v.keyId,
@@ -124,11 +124,12 @@ export async function requireVfKey(
       touchTs,
       nowMs,
       pruneCutoff,
+      pruneDayStart: dayStart,
     })
   } else {
     await store.usage.log(v.keyId, day, endpoint)
     await store.keys.touch(v.keyId, touchTs)
-    await store.counters.pruneBefore(pruneCutoff)
+    await store.counters.pruneBefore(pruneCutoff, undefined, dayStart)
   }
   return { keyId: v.keyId, scopes: v.scopes }
 }

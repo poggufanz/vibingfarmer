@@ -464,3 +464,47 @@ describe('faucet handler durable gating', () => {
     expect(Number(res.headers['Retry-After'])).toBeGreaterThanOrEqual(1)
   })
 })
+
+describe('/api/faucet body validation', () => {
+  function rawReq(raw) {
+    return {
+      method: 'POST',
+      headers: { origin: 'http://localhost:5173', 'x-real-ip': '198.51.100.214' },
+      [Symbol.asyncIterator]: async function* () {
+        yield Buffer.from(raw)
+      },
+    }
+  }
+
+  it.each([
+    ['literal null', mockReq(null)],
+    ['malformed JSON', rawReq('{not-json')],
+    ['JSON null', rawReq('null')],
+  ])('returns 400 for %s instead of a 502', async (_label, req) => {
+    process.env.VF_FAUCET_SECRET = 'SSECRET'
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = mockRes()
+    await handler(req, res)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toEqual({ error: 'Invalid request' })
+    log.mockRestore()
+  })
+})
+
+describe('/api/faucet amount validation', () => {
+  const TO = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+
+  it.each(['abc', 1.5, '1.5', ' 5', {}, -1])(
+    'returns 400 for invalid amount %j instead of a 502',
+    async (amount) => {
+      process.env.VF_FAUCET_SECRET = 'SSECRET'
+      process.env.SOROBAN_TOKEN_ADDRESS = 'CTOKEN'
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const res = mockRes()
+      await handler(mockReq({ action: 'dispense', to: TO, amount }), res)
+      expect(res.statusCode).toBe(400)
+      expect(JSON.parse(res.body)).toEqual({ error: 'Invalid amount' })
+      log.mockRestore()
+    }
+  )
+})

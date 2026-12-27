@@ -285,6 +285,27 @@ describe('buildMyMoneyModel — latent freshness-triple gaps (Fix 2, review loop
   })
 })
 
+describe('buildMyMoneyModel — corrupt known total amount', () => {
+  it('degrades to unavailable instead of throwing when confirmedTotal.amount is null', () => {
+    const money = {
+      ...knownMoney({ units: 100n }),
+      confirmedTotal: { state: 'known', amount: null },
+    }
+    let m
+    expect(() => {
+      m = buildMyMoneyModel({
+        owner: 'GOWNER',
+        discovery: discoveryOf('complete'),
+        money,
+        now: NOW,
+      })
+    }).not.toThrow()
+    expect(m.state).toBe('unavailable')
+    expect(m.state).not.toBe('empty')
+    expect(m.state).not.toBe('current')
+  })
+})
+
 describe('buildMyMoneyModel — current with a real position', () => {
   it('is current when discovery is complete, total is known and positive, and the read is fresh', () => {
     const money = knownMoney({ units: 1000_0000000n })

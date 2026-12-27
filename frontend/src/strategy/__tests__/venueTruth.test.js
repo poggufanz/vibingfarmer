@@ -49,9 +49,12 @@ describe('normalizeVenue — Stellar-live', () => {
   it('treats a flat catalog APY as unavailable and only accepts nested live evidence', () => {
     const stellar = { ...VAULT_CATALOG[0] }
     expect(venueYield({ ...stellar, apy: 4.8 })).toEqual({ state: 'unavailable', apy: null })
-    expect(
-      venueYield({ ...stellar, yield: { state: 'live', apy: 4.8, asOf: Date.now() } })
-    ).toEqual({ state: 'live', apy: 4.8 })
+    const asOf = Date.now()
+    expect(venueYield({ ...stellar, yield: { state: 'live', apy: 4.8, asOf } })).toEqual({
+      state: 'live',
+      apy: 4.8,
+      asOf,
+    })
   })
 
   it('documents that DeFiLlama APY is not execution-venue evidence', () => {
@@ -79,6 +82,19 @@ describe('normalizeVenue — Stellar-live', () => {
       { now }
     )
     expect(stale.yield).toEqual({ state: 'unavailable', apy: null })
+  })
+
+  it('preserves live asOf across re-normalization so stamped records still expire', () => {
+    const now = 1_800_000_000_000
+    const stamped = normalizeVenue(
+      { venueKind: 'stellar-live', yield: { state: 'live', apy: 5.5, asOf: now } },
+      { now }
+    )
+    expect(stamped.yield).toEqual({ state: 'live', apy: 5.5, asOf: now })
+    expect(normalizeVenue(stamped, { now: now + 6 * 60 * 60 * 1000 + 1 }).yield).toEqual({
+      state: 'unavailable',
+      apy: null,
+    })
   })
 
   it('never reports 0 for absent yield', () => {

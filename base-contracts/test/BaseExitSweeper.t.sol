@@ -330,21 +330,26 @@ contract BaseExitSweeperTest is Test {
         );
     }
 
-    function test_knownPoolBalanceOrAllowanceReadFailureIsIsolated() public {
-        MockViewGriefERC4626 griefer = new MockViewGriefERC4626(address(usdc));
-        router.setAllowed(address(griefer), true);
-        griefer.configure(false, false, false, true);
-        _fund(poolA, 100_000_000);
+    function test_knownPoolAssetBalanceAllowanceAndGasReadFailuresAreIsolated() public {
+        // mode 0 asset(), 1 balanceOf(), 2 allowance(), 3 balanceOf() gas grief.
+        for (uint256 mode; mode < 4; mode++) {
+            MockViewGriefERC4626 griefer = new MockViewGriefERC4626(address(usdc));
+            router.setAllowed(address(griefer), true);
+            griefer.configure(mode == 0, mode == 1, mode == 2, mode == 3);
+            MockERC4626 later = new MockERC4626(usdc);
+            router.setAllowed(address(later), true);
+            _fund(later, 100_000_000);
 
-        address[] memory pools = new address[](2);
-        pools[0] = address(griefer);
-        pools[1] = address(poolA);
-        uint256[] memory floors = new uint256[](2);
-        (uint256 burned, uint256 exited, uint256 skipped) = _call(pools, floors);
+            address[] memory pools = new address[](2);
+            pools[0] = address(griefer);
+            pools[1] = address(later);
+            uint256[] memory floors = new uint256[](2);
+            (uint256 burned, uint256 exited, uint256 skipped) = _call(pools, floors);
 
-        assertEq(burned, 100_000_000);
-        assertEq(exited, 1);
-        assertEq(skipped, 1);
+            assertEq(burned, 100_000_000);
+            assertEq(exited, 1);
+            assertEq(skipped, 1);
+        }
     }
 
     function test_malformedSuccessfulRedeemReturnsAreRolledBackAndSkipped() public {

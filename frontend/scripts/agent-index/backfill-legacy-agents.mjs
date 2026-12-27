@@ -28,8 +28,9 @@
 //     real production run needs a remote D1 connection this script does not build (ponytail:
 //     local-only; wire the Cloudflare D1 REST API here if a production run is ever needed).
 import { existsSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { hash } from '@stellar/stellar-sdk'
 import { rpcServer } from '../../src/stellar/client.js'
 import { readAgentScope } from '../../src/stellar/agentCache.js'
@@ -169,6 +170,41 @@ export function candidateFromRegistryEvent(creator, rec, wasmHash) {
   }
 }
 
+/** On-chain contract-instance wasm-hash reader for registry-authorized agents. Returns the
+ * lowercase hex wasm hash, null for a non-wasm executable, or undefined when the lookup fails. */
+export function buildRegistryWasmLookup({ server, sdk } = {}) {
+  return async (agentAddress) => {
+    try {
+      if (!server || typeof server.getContractData !== 'function') return undefined
+      const mod = sdk ?? await import('@stellar/stellar-sdk')
+      const entry = await server.getContractData(
+        agentAddress,
+        mod.xdr.ScVal.scvLedgerKeyContractInstance(),
+        mod.rpc.Durability.Persistent
+      )
+      const exec = entry?.val?.contractData?.()?.val?.()?.instance?.()?.executable?.()
+      if (!exec) return undefined
+      if (exec.switch().name !== 'contractExecutableWasm') return null
+      return exec.wasmHash().toString('hex')
+    } catch {
+      return undefined
+    }
+  }
+}
+
+export async function resolveRegistryCandidate(creator, rec, lookup) {
+  const preliminary = candidateFromRegistryEvent(creator, rec, null)
+  if (!preliminary) return null
+  if (typeof lookup !== 'function') return candidateFromRegistryEvent(creator, rec, undefined)
+  let wasmHash
+  try {
+    wasmHash = await lookup(preliminary.address)
+  } catch {
+    wasmHash = undefined
+  }
+  return candidateFromRegistryEvent(creator, rec, wasmHash)
+}
+
 /** Bounded, honest pager over one archival `StellarEventSourceV1` (same contract as
  * indexer.js/api/agent-index.js's live one — only `providerId`/`endpointClass`/retention differ).
  * Returns raw events only — decoding is the caller's job (candidateFromRouterEvent/
@@ -252,6 +288,10 @@ async function buildArchivalEventSource(creator) {
         ? configuredFloor
         : 1,
     latestAvailableLedger: latest.sequence,
+    getAgentWasmHash:
+      creator.kind === 'registry'
+        ? buildRegistryWasmLookup({ server, sdk: sdkMod })
+        : undefined,
     async getEvents({ startLedger, endLedger, cursor, limit }) {
       const res = await server.getEvents({
         startLedger,
@@ -264,8 +304,9 @@ async function buildArchivalEventSource(creator) {
   }
 }
 
-async function collectArchivalSource(creator) {
-  const eventSource = await buildArchivalEventSource(creator).catch(() => null)
+export async function collectArchivalSource(creator, { eventSource: providedEventSource } = {}) {
+  const eventSource =
+    providedEventSource ?? (await buildArchivalEventSource(creator).catch(() => null))
   if (!eventSource) {
     return {
       sourceEntry: {
@@ -281,10 +322,11 @@ async function collectArchivalSource(creator) {
       candidates: [],
     }
   }
+  const lookup = eventSource.getAgentWasmHash
   const decode =
     creator.kind === 'funding-router'
       ? (rec) => candidateFromRouterEvent(creator, rec)
-      : (rec) => candidateFromRegistryEvent(creator, rec, undefined) // registry wasm lookup: see ponytail note in module header
+      : (rec) => resolveRegistryCandidate(creator, rec, lookup)
 
   let page
   try {
@@ -292,6 +334,7 @@ async function collectArchivalSource(creator) {
   } catch {
     page = { events: [], contiguous: false, scannedThroughLedger: creator.coverageStartLedger - 1 }
   }
+  const candidates = (await Promise.all(page.events.map((event) => decode(event)))).filter(Boolean)
   return {
     sourceEntry: {
       kind: creator.kind,
@@ -310,7 +353,7 @@ async function collectArchivalSource(creator) {
         events: page.events.map((e) => ({ ledger: e.ledger, txHash: e.txHash, pagingToken: e.pagingToken })),
       }),
     },
-    candidates: page.events.map(decode).filter(Boolean),
+    candidates,
   }
 }
 
@@ -420,8 +463,15 @@ async function main() {
   console.log(`\ncommitted: ${JSON.stringify(out.body)}`)
 }
 
-const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`
-if (isMain) {
+export function isInvokedAsScript(
+  argv1 = process.argv[1],
+  scriptPath = fileURLToPath(import.meta.url)
+) {
+  const name = (value) => basename(String(value ?? '').replaceAll('\\', '/'))
+  return Boolean(argv1) && name(argv1) === name(scriptPath)
+}
+
+if (isInvokedAsScript()) {
   main().catch((e) => {
     console.error(e)
     process.exit(1)

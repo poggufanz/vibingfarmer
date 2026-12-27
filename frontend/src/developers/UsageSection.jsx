@@ -138,8 +138,8 @@ export default function UsageSection({ session, developersRead, usageRead, read,
   const capView = presentation.facts?.cap || presentation
   const fact = view.fact
   const statusFact = factForPrimitive(view)
-  const displayedKeys = keys
-  const displayedData = data
+  const displayedKeys = injectedRead ? keysOf(injectedSource) : keys
+  const displayedData = injectedRead ? dataOf(injectedSource) : data
   const rows = useMemo(() => {
     if (
       !displayedData ||

@@ -95,6 +95,14 @@ describe('selectCrewDecisions', () => {
     expect(selectCrewDecisions(logs)).toEqual([])
   })
 
+  it('A11-08: legacy auto-exit cleanup logs are not shown as Crew decisions', () => {
+    const logs = [
+      L(1, 'OrchestratorPlanned', 'Cleared 1 legacy auto-exit local record from this browser.'),
+      L(2, 'OrchestratorPlanned', 'Cleared 3 legacy auto-exit local records from this browser.'),
+    ]
+    expect(selectCrewDecisions(logs)).toEqual([])
+  })
+
   it('M3: the default limit is exactly 8', () => {
     const logs = Array.from({ length: 12 }, (_, i) => L(i, 'VaultRejected', `r${i}`))
     const out = selectCrewDecisions(logs)

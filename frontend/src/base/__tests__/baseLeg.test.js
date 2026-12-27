@@ -196,6 +196,19 @@ describe('executeBaseLeg — grant-covered burn (Task 7 rework: no ceremony, no 
     expect(events[0].data.allocationId).toBe('unrun:bridge:base')
   })
 
+  it('keeps the public session key address in baseleg-mandate evidence without leaking key material', async () => {
+    const deps = okDeps()
+    const events = []
+    await run({ deps, onEvent: (name, data) => events.push({ name, data }) })
+    const mandateEvent = events.find((event) => event.name === 'baseleg-mandate')
+    expect(mandateEvent.data).toMatchObject({
+      sessionKeyAddress: SESSION,
+      validUntilSeconds: 9_999_999_999,
+      reused: true,
+    })
+    expect(JSON.stringify(events)).not.toMatch(/sessionPrivateKey|sessionKeyMaterial|rawPublicKey/)
+  })
+
   it('threads bridgeAgentAddress through to runFarmFlow (postFarm wire field, recovery handle)', async () => {
     const deps = okDeps()
     await run({ deps })
@@ -829,6 +842,25 @@ describe('executeBaseLeg — grant-covered burn (Task 7 rework: no ceremony, no 
       stage: 'farm',
       error: 'base_farm_unavailable',
     })
+  })
+
+  it('settles failed allocations even when the fallback amount cannot be derived from a zero total', async () => {
+    const deps = okDeps()
+    deps.readStoredMandate.mockReturnValue(null)
+    const out = await run({
+      deps,
+      totalAmount: 0,
+      baseVaults: [
+        {
+          address: '0x389250872044368759D3db5C09b2706A6628d4e0',
+          allocationId: 'run-zero:bridge:pool-a',
+          allocation: 1,
+        },
+      ],
+    })
+    expect(out).toMatchObject({ success: false, stage: 'mandate' })
+    expect(out.allocations).toHaveLength(1)
+    expect(out.allocations[0].amount).toEqual({ token: 'USDC', units: '0', decimals: 6 })
   })
 })
 

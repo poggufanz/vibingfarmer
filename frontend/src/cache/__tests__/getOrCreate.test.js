@@ -74,4 +74,15 @@ describe('mapWithLimit', () => {
     expect(out).toEqual([2, 4, 6, 8, 10])
     expect(peak).toBeLessThanOrEqual(2)
   })
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['fractional', 1.5],
+    ['zero', 0],
+    ['negative', -1],
+  ])('rejects %s limit as an explicit positive-integer error', async (_label, limit) => {
+    await expect(mapWithLimit([1, 2], limit, async (n) => n)).rejects.toThrow(
+      /limit.*positive.*integer/i
+    )
+  })
 })

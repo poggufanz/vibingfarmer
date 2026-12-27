@@ -6,7 +6,7 @@ import { applyCors, rateLimit, runtimeValue } from './_guard.js'
 const TAVILY_URL = 'https://api.tavily.com/search'
 
 async function readBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body // pre-parsed (serverless)
+  if (req.body !== undefined) return req.body // pre-parsed (serverless)
   const chunks = []
   for await (const c of req) chunks.push(c)
   const raw = Buffer.concat(chunks).toString('utf8')
@@ -29,8 +29,21 @@ export default async function handler(req, res) {
     return res.end(JSON.stringify({ error: 'Search proxy not configured' }))
   }
 
+  let body
   try {
-    const { query, search_depth, max_results, include_answer } = await readBody(req)
+    body = await readBody(req)
+  } catch {
+    res.statusCode = 400
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ error: 'Invalid request' }))
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    res.statusCode = 400
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ error: 'Invalid request' }))
+  }
+  try {
+    const { query, search_depth, max_results, include_answer } = body
 
     // Input validation — reject oversized/malformed queries
     if (typeof query !== 'string' || query.length === 0 || query.length > 500) {

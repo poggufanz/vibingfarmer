@@ -173,7 +173,8 @@ export function StatusNotice({ fact, state = 'info', title, children, action }) 
     }
   }
 
-  const tone = model?.tone || LEGACY_STATUS_TONES[state] || 'info'
+  const tone =
+    model?.tone || (Object.hasOwn(LEGACY_STATUS_TONES, state) ? LEGACY_STATUS_TONES[state] : 'info')
   const role = tone === 'danger' || tone === 'warning' ? 'alert' : 'status'
   return (
     <div

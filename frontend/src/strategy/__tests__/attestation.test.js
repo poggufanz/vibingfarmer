@@ -57,6 +57,24 @@ describe('attestStrategyOnChain', () => {
   })
 })
 
+describe('attestStrategyOnChain non-blocking failures', () => {
+  it.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['string', 'wallet dismissed'],
+  ])('returns null when attestOnChain rejects with %s', async (_label, reason) => {
+    attestOnChain.mockImplementationOnce(() => Promise.reject(reason))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await expect(attestStrategyOnChain(strategy, { attester: 'GUSER' })).resolves.toBeNull()
+      expect(warn).toHaveBeenCalled()
+      expect(warn.mock.calls.flat().map(String).join(' ')).toContain(String(reason))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
 describe('formatAttestation', () => {
   it('adds a stellar.expert explorer link + on-chain label when txHash present', () => {
     const f = formatAttestation({ strategyHash: '0x' + 'a'.repeat(64), txHash: 'TX123' })

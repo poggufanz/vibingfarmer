@@ -106,4 +106,24 @@ describe('createEcosystemModel', () => {
     expect(Object.isFrozen(model.cards)).toBe(true)
     expect(model.cards.every((entry) => Object.isFrozen(entry))).toBe(true)
   })
+
+  it('fails closed to unavailable for an unknown or mistyped route state', () => {
+    for (const state of ['bogus', 42, null, {}]) {
+      const model = createEcosystemModel({ state })
+      expect(model.state).toBe('unavailable')
+      expect(model.fact.state).toBe('unavailable')
+      expect(model.fact.source).toBeNull()
+      expect(model.checkedAt).toBeNull()
+    }
+  })
+
+  it('freezes nested cards even when the custom cards container or a card is already frozen', () => {
+    const nested = { mutable: true }
+    const card = Object.freeze({ id: 'custom', name: 'Custom', nested })
+    const cards = Object.freeze([card])
+    const model = createEcosystemModel({ cards })
+
+    expect(Object.isFrozen(model.cards[0])).toBe(true)
+    expect(Object.isFrozen(model.cards[0].nested)).toBe(true)
+  })
 })

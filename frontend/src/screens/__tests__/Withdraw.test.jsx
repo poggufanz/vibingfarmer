@@ -579,7 +579,10 @@ describe('Withdraw (Base full exit)', () => {
       const journalKey = Object.keys(window.localStorage).find((key) =>
         key.startsWith('vf.cctpTransfer.v1:')
       )
-      expect(JSON.parse(window.localStorage.getItem(journalKey)).state).toBe('done')
+      expect(JSON.parse(window.localStorage.getItem(journalKey))).toMatchObject({
+        state: 'done',
+        reasonCode: 'job_done',
+      })
     } finally {
       vi.useRealTimers()
     }
@@ -769,6 +772,57 @@ describe('Withdraw injected adapter boundary', () => {
   })
 })
 
+describe('Withdraw (Base full exit) — settled skipped-count callouts', () => {
+  const doneWithSkipped = async (skipped) => {
+    signAndSubmitUnwind.mockImplementation(async ({ onSubmitted }) => {
+      await onSubmitted(USER_OP_HASH)
+      return {
+        userOpHash: USER_OP_HASH,
+        unwindTxHash: UNWIND_TX_HASH,
+        burned: 5_500_000n,
+        exited: 2,
+        skipped,
+        evidenceStatus: 'verified',
+      }
+    })
+    render(<_Withdraw {...baseProps} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Withdraw all' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy())
+  }
+
+  it('shows a neutral callout when skipped is null, never success or funds-arrived copy', async () => {
+    await doneWithSkipped(null)
+
+    expect(
+      screen.getByText(
+        'The unwind finished, but the pool results could not be read. Check your Stellar balance before trying again.'
+      )
+    ).toBeTruthy()
+    expect(screen.queryByText(/receipt and reconciliation confirm/i)).toBeNull()
+    expect(screen.queryByText(/arrived in your stellar wallet/i)).toBeNull()
+    expect(screen.queryByTestId('base-withdraw-partial')).toBeNull()
+    const route = screen.getByLabelText('Network route facts')
+    expect(route.textContent).toMatch(/Custody: Unknown network/)
+    expect(route.textContent).not.toMatch(/Transit: arrived/)
+  })
+
+  it('shows the success callout when skipped is 0', async () => {
+    await doneWithSkipped(0)
+
+    expect(screen.getByText(/receipt and reconciliation confirm/i)).toBeTruthy()
+    expect(screen.queryByText(/pool results could not be read/i)).toBeNull()
+    expect(screen.queryByTestId('base-withdraw-partial')).toBeNull()
+  })
+
+  it('shows the partial callout when skipped is greater than 0', async () => {
+    await doneWithSkipped(1)
+
+    expect(screen.getByTestId('base-withdraw-partial').textContent).toMatch(/1 pool/i)
+    expect(screen.queryByText(/receipt and reconciliation confirm/i)).toBeNull()
+    expect(screen.queryByText(/pool results could not be read/i)).toBeNull()
+  })
+})
+
 describe('Withdraw (Base full exit) — Task 6 evidence and handoff contract', () => {
   it('keeps the exact custody disclosure adjacent before any request starts', () => {
     const { container } = render(<_Withdraw {...baseProps} />)
@@ -841,6 +895,32 @@ describe('Withdraw (Base full exit) — Task 6 evidence and handoff contract', (
     expect(route.textContent).toMatch(/Transit: arrived/)
     expect(screen.getByText('Status detail: Arrived on Stellar testnet')).toBeTruthy()
   })
+
+  it.each([null, undefined, 'not-a-count', -1])(
+    'does not claim arrived when the skipped-pool count is missing or invalid (%s)',
+    async (skipped) => {
+      signAndSubmitUnwind.mockImplementation(async ({ onSubmitted }) => {
+        await onSubmitted(USER_OP_HASH)
+        return {
+          userOpHash: USER_OP_HASH,
+          unwindTxHash: UNWIND_TX_HASH,
+          burned: 5_500_000n,
+          exited: 2,
+          skipped,
+          evidenceStatus: 'verified',
+        }
+      })
+      render(<_Withdraw {...baseProps} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Withdraw all' }))
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy())
+
+      expect(screen.queryByText(/receipt and reconciliation confirm/i)).toBeNull()
+      expect(screen.queryByText(/arrived in your stellar wallet/i)).toBeNull()
+      const route = screen.getByLabelText('Network route facts')
+      expect(route.textContent).toMatch(/Custody: Unknown network/)
+      expect(route.textContent).not.toMatch(/Transit: arrived/)
+    }
+  )
 
   it('keeps an exact high-precision Base total without Number coercion', () => {
     render(

@@ -120,7 +120,7 @@ export async function sendPayment({ from, to, asset, amount, memo, horizon = hor
     throw new Error(`ineligible: ${(vault.reasons ?? []).join('; ')}`)
   }
   const { tx } = await buildPaymentXdr({ from, to, asset, amount, memo, horizon })
-  await withSecret(async (kp) => tx.sign(kp))
+  await withSecret(async (kp) => tx.sign(kp), { expectedPublicKey: from })
   const res = await horizon.submitTransaction(tx)
   return { hash: res.hash, status: 'SUCCESS' }
 }

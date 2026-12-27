@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { withJsonBody } from './_viteAdapter.js'
+import { withJsonBody, _test } from './_viteAdapter.js'
 import vfCrossProxy from './vf-cross.js'
 
 const LIMIT = 64 * 1024
@@ -147,6 +147,77 @@ describe('Vite raw Node JSON adapter', () => {
       headers: { 'content-length': String(LIMIT + 1) },
     })
 
+    expect(res.statusCode).toBe(413)
+    expect(JSON.parse(res.body)).toEqual({ error: 'Request body too large' })
+    expect(handler).not.toHaveBeenCalled()
+  })
+})
+
+function streamRequest(headers = {}) {
+  const req = new EventEmitter()
+  req.headers = { ...headers }
+  req.pause = vi.fn()
+  return req
+}
+
+describe('Vite raw Node body reader', () => {
+  it('accumulates chunked raw bodies without a declared content-length', async () => {
+    const req = streamRequest()
+    const pending = _test.readRawBody(req)
+    queueMicrotask(() => {
+      req.emit('data', Buffer.from('{"a":'))
+      req.emit('data', new Uint8Array([49, 125]))
+      req.emit('end')
+    })
+    await expect(pending).resolves.toEqual({ text: '{"a":1}' })
+  })
+
+  it('enforces the byte ceiling across streamed chunks and pauses the stream', async () => {
+    const req = streamRequest()
+    const pending = _test.readRawBody(req)
+    queueMicrotask(() => {
+      req.emit('data', Buffer.alloc(LIMIT))
+      req.emit('data', Buffer.from('x'))
+    })
+    await expect(pending).resolves.toEqual({ tooLarge: true })
+    expect(req.pause).toHaveBeenCalled()
+  })
+
+  it.each(['abc', '-1', '1.5', 'Infinity'])(
+    'rejects an invalid declared content-length (%s)',
+    async (length) => {
+      await expect(_test.readRawBody(streamRequest({ 'content-length': length }))).resolves.toEqual(
+        { error: 'invalid' }
+      )
+    }
+  )
+
+  it.each(['error', 'aborted'])(
+    'maps a %s stream failure to a generic invalid body',
+    async (event) => {
+      const req = streamRequest()
+      const pending = _test.readRawBody(req)
+      queueMicrotask(() => req.emit(event, new Error('transport failed')))
+      await expect(pending).resolves.toEqual({ error: 'stream' })
+    }
+  )
+
+  it('rejects a request that exposes no readable stream', async () => {
+    await expect(_test.readRawBody({ headers: {} })).resolves.toEqual({ error: 'invalid' })
+  })
+
+  it('returns 413 for a chunked body that crosses the ceiling without invoking the handler', async () => {
+    const handler = vi.fn()
+    const req = streamRequest({ 'content-type': 'application/json' })
+    req.method = 'POST'
+    req.url = '/api/test'
+    const res = response()
+    const pending = withJsonBody(handler)(req, res, vi.fn())
+    queueMicrotask(() => {
+      req.emit('data', Buffer.alloc(LIMIT))
+      req.emit('data', Buffer.from('x'))
+    })
+    await pending
     expect(res.statusCode).toBe(413)
     expect(JSON.parse(res.body)).toEqual({ error: 'Request body too large' })
     expect(handler).not.toHaveBeenCalled()

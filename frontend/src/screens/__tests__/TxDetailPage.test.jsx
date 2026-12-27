@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import TxDetailPage from '../TxDetailPage.jsx'
 
@@ -238,6 +238,30 @@ describe('TxDetailPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(mocks.navigateTo).toHaveBeenCalledWith('history')
+  })
+
+  it('does not claim Copied when the clipboard is missing or rejects', async () => {
+    renderTx(recordFor('current'))
+
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+
+    const writeText = vi.fn(() => Promise.reject(new Error('clipboard denied')))
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    expect(writeText).toHaveBeenCalledWith(TX_HASH)
+    await waitFor(() => expect(writeText).toHaveBeenCalled())
+    await Promise.resolve()
+    expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
   })
 
   it('hides legacy APY and clears stale prefill values', () => {

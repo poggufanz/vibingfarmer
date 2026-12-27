@@ -139,6 +139,37 @@ describe('durable Base child reporter protocol', () => {
     await expect(unavailable.reportBaseEvidence(evidence)).rejects.toBeInstanceOf(AgentIndexReporterRetryableError);
   });
 
+  it('fails permanently as not configured when batch or evidence has no endpoint/secret', async () => {
+    const fetchImpl = vi.fn();
+    const reporter = createAgentIndexReporter({ fetchImpl });
+    const batch = {
+      idempotencyKey: 'burn-intent-42',
+      burnUnits7: '10000000',
+      children: [child],
+    };
+    await expect(reporter.commitIntentBatch(batch)).rejects.toThrow(/not configured/i);
+    const evidence = {
+      schemaVersion: 1,
+      identity: recoveryIdentity,
+      expectedRecoveryVersion: 0,
+      event: {
+        eventId: 'a'.repeat(64), phase: 'base_deposit', state: 'submitting',
+        evidence: {
+          chainId: '84532', yieldRouterAddress: `0x${'11'.repeat(20)}`,
+          caller: `0x${'22'.repeat(20)}`, poolAddress: `0x${'33'.repeat(20)}`,
+          assets: '1000000', minShares: '900000',
+        },
+        observedAt: 2_000_000_000_000,
+      },
+    };
+    const batchErr = await reporter.commitIntentBatch(batch).catch((error) => error);
+    const evidenceErr = await reporter.reportBaseEvidence(evidence).catch((error) => error);
+    expect(batchErr).not.toBeInstanceOf(AgentIndexBatchRetryableError);
+    expect(evidenceErr).not.toBeInstanceOf(AgentIndexReporterRetryableError);
+    expect(evidenceErr.message).toMatch(/not configured/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['batch recovery version', (ack) => { delete ack.children[0].recoveryVersion; }],
     ['batch extra field', (ack) => { ack.internal = true; }],

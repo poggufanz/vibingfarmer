@@ -21,6 +21,7 @@ contract YieldRouterHandler is Test {
     bool public everKnownA;
     bool public everKnownB;
     bool public crossActorMutation;
+    bool public actingActorDeltaViolation;
     bool public unauthorizedAdminMutation;
     bool public slippageBoundaryViolation;
     bool public unexpectedActionFailure;
@@ -65,13 +66,22 @@ contract YieldRouterHandler is Test {
         uint256 bal = usdc.balanceOf(actor);
         if (bal == 0) return;
         uint256 amount = bound(amountSeed, 1, bal);
+        uint256 actorUsdcBefore = usdc.balanceOf(actor);
+        uint256 actorSharesBefore = selected.balanceOf(actor);
         uint256[9] memory beforeState = _actorState();
 
         vm.prank(actor);
         usdc.approve(address(router), amount);
         vm.prank(actor);
         (bool ok,) = address(router).call(abi.encodeCall(router.deposit, (address(selected), amount, amount)));
-        if (!ok) unexpectedActionFailure = true;
+        if (!ok) {
+            unexpectedActionFailure = true;
+        } else if (
+            usdc.balanceOf(actor) != actorUsdcBefore - amount
+                || selected.balanceOf(actor) != actorSharesBefore + amount
+        ) {
+            actingActorDeltaViolation = true;
+        }
         _checkOtherActors(actor, beforeState);
         _observeKnown();
     }
@@ -82,13 +92,22 @@ contract YieldRouterHandler is Test {
         uint256 heldShares = selected.balanceOf(actor);
         if (heldShares == 0) return;
         uint256 shares = bound(shareSeed, 1, heldShares);
+        uint256 actorUsdcBefore = usdc.balanceOf(actor);
+        uint256 actorSharesBefore = selected.balanceOf(actor);
         uint256[9] memory beforeState = _actorState();
 
         vm.prank(actor);
         selected.approve(address(router), shares);
         vm.prank(actor);
         (bool ok,) = address(router).call(abi.encodeCall(router.withdraw, (address(selected), shares, shares)));
-        if (!ok) unexpectedActionFailure = true;
+        if (!ok) {
+            unexpectedActionFailure = true;
+        } else if (
+            usdc.balanceOf(actor) != actorUsdcBefore + shares
+                || selected.balanceOf(actor) != actorSharesBefore - shares
+        ) {
+            actingActorDeltaViolation = true;
+        }
         _checkOtherActors(actor, beforeState);
         _observeKnown();
     }

@@ -32,6 +32,7 @@ const CANONICAL_EVM_HASH = /^0x[0-9a-f]{64}$/
 const UNWIND_RESERVE_FIELDS = ['jobId', 'capability', 'kernelAddress', 'recipientHint']
 const UNWIND_ATTACH_FIELDS = ['jobId', 'userOpHash', 'unwindTxHash']
 const UNWIND_STATUS_FIELDS = ['jobId']
+const MANDATE_STATUS_FIELDS = ['mandateId', 'jobId']
 const FARM_ATTACH_FIELDS = ['mandateId', 'jobId', 'burnTxHash']
 const FARM_RECOVERY_FIELDS = ['mandateId', 'identity', 'action', 'evidenceVersion', 'leaseToken']
 const BASE_RECOVERY_IDENTITY_FIELDS = [
@@ -276,7 +277,10 @@ export default async function handler(
   let body = req.method === 'GET' || req.method === 'HEAD' ? null : (req.body ?? null)
   if (
     (route.exactFields && !isValidUnwindBody(path, body)) ||
-    (route.unwindFields && body?.mandateId === undefined && !isValidUnwindBody(path, body))
+    (route.unwindFields &&
+      (body?.mandateId === undefined
+        ? !isValidUnwindBody(path, body)
+        : !hasExactFields(body, MANDATE_STATUS_FIELDS)))
   ) {
     return sendJson(res, 400, { error: 'invalid request' })
   }

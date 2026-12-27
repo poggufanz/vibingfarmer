@@ -1,5 +1,13 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { describe, it, expect } from 'vitest'
-import { memoryStore, storeFrom } from './_db.js'
+import { memoryStore, storeFrom, d1Store } from './_db.js'
+
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
+const MIGRATION = readFileSync(
+  new URL('../../migrations/0001_vf_gate.sql', import.meta.url),
+  'utf8'
+)
 
 const row = (over = {}) => ({
   id: 'vfk_1',
@@ -119,6 +127,61 @@ describe('usage.listForOwner', () => {
     expect(rows).toEqual([
       { key_id: 'k1', day: '2026-07-11', endpoint: 'POST /scan', count: 1 },
       { key_id: 'k1', day: '2026-07-10', endpoint: 'GET /prices', count: 2 },
+    ])
+  })
+})
+
+describe('counter pruning retention', () => {
+  const DAY_MS = 86_400_000
+  const WINDOW_MS = 60_000
+  it('D1 recordRequest retains today daily rows while pruning old minute and previous-day rows', async () => {
+    const sqlite = new DatabaseSync(':memory:')
+    sqlite.exec(MIGRATION)
+    const db = {
+      prepare(sql) {
+        return {
+          bind(...params) {
+            return {
+              async run() {
+                return sqlite.prepare(sql).run(...params)
+              },
+              async first() {
+                return sqlite.prepare(sql).get(...params)
+              },
+              async all() {
+                return { results: sqlite.prepare(sql).all(...params) }
+              },
+            }
+          },
+        }
+      },
+      async batch(stmts) {
+        for (const stmt of stmts) await stmt.run()
+      },
+    }
+    const dayStart = Date.UTC(2026, 0, 1)
+    const nowMs = dayStart + 5 * WINDOW_MS
+    const pruneCutoff = nowMs - 2 * WINDOW_MS
+    const insert = sqlite.prepare(
+      'INSERT INTO usage_counters (key_id, window_start, count) VALUES (?,?,?)'
+    )
+    insert.run('__global:market', dayStart, 4)
+    insert.run('__global:market', dayStart - DAY_MS, 2)
+    insert.run('vfk_1', dayStart + WINDOW_MS, 3)
+    insert.run('vfk_1', dayStart - WINDOW_MS, 1)
+
+    await d1Store(db).recordRequest({
+      keyId: 'vfk_1',
+      day: '2026-01-01',
+      endpoint: 'market',
+      touchTs: 1,
+      nowMs,
+      pruneCutoff,
+      pruneDayStart: dayStart,
+    })
+
+    expect(sqlite.prepare('SELECT key_id, window_start FROM usage_counters').all()).toEqual([
+      { key_id: '__global:market', window_start: dayStart },
     ])
   })
 })
