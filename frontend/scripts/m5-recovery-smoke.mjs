@@ -47,9 +47,10 @@ import { rpc } from '@stellar/stellar-sdk'
 
 import { SOROBAN_RPC_URL, SOROBAN_VAULT_ADDRESS } from '../src/stellar/config.js'
 import { newSessionKey } from '../src/stellar/sessionKey.js'
-import { buildAgentDeposit, signAgentDepositEntries } from '../src/stellar/agentDeposit.js'
+import { buildAgentDeposit } from '../src/stellar/agentDeposit.js'
 import { getRelayerAddress, submitViaRelay } from '../src/stellar/relay.js'
 import { addRecoverySigner, rotateToNewPasskey } from '../src/wallet/recovery.js'
+import { isExpectedOnChainRejection } from './smoke-failure.mjs'
 
 const SUBMIT = process.argv.includes('--submit')
 const DEPOSIT_AMOUNT = 1n // 1 base unit — the NEGATIVE recovery-deposit attempt
@@ -189,24 +190,29 @@ async function main() {
   //       deposit attempt with the VF_RECOVERY_G credentials so the trap directly
   //       exercises the recovery signer's scope (not just an unknown key).
   console.log('NEGATIVE: an UNAUTHORIZED key attempts a vault deposit (must be rejected)…')
+  const relayer = await getRelayerAddress()
+  if (!relayer) {
+    console.error('NEGATIVE FAILED: relayer not configured — cannot submit the unauthorized-key deposit.')
+    process.exit(1)
+  }
   try {
     const sessionKey = newSessionKey() // a random key — NOT the recovery credentials
-    const tx = await buildAgentDeposit({
-      source: smartAccountId,
+    const { xdr } = await buildAgentDeposit({
+      agentAddress: smartAccountId,
       vault: SOROBAN_VAULT_ADDRESS,
       amount: DEPOSIT_AMOUNT,
-    })
-    const ledger = await server.getLatestLedger()
-    const { xdr: signed } = await signAgentDepositEntries({
-      tx,
+      relayer,
       sessionKey,
-      validUntilLedger: ledger.sequence + 360,
-      agentAddress: smartAccountId,
+      server,
     })
-    await submitViaRelay({ xdr: signed })
-    console.error('NEGATIVE FAILED: deposit was ACCEPTED by an unauthorized key!')
+    const result = await submitViaRelay({ xdr })
+    console.error('NEGATIVE FAILED: deposit was not rejected on-chain!', JSON.stringify(result))
     process.exit(1)
   } catch (err) {
+    if (!isExpectedOnChainRejection(err)) {
+      console.error('NEGATIVE FAILED: rejection was not an on-chain policy/auth rejection:', err?.message || err)
+      process.exit(1)
+    }
     console.log('NEGATIVE PASSED: unauthorized-key deposit rejected on-chain as expected.')
     console.log('  (recovery-scope deposit-exclusion is carried by the unit invariant)')
     console.log('  reason:', err.message)
