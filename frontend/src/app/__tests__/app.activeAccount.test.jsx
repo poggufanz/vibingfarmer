@@ -2246,7 +2246,7 @@ describe('owner action error copy', () => {
   const agentAddress = 'CAGENT1'
   const amount = { token: 'USDC', units: '200000000', decimals: 7 }
 
-  async function mountAction(kind) {
+  async function mountAction() {
     const agent = {
       address: agentAddress,
       amount,
@@ -2299,7 +2299,7 @@ describe('owner action error copy', () => {
   it.each(['full', 'partial', 'revoke'])(
     'unknown submission during %s shows uncertain copy without retry instruction',
     async (kind) => {
-      await mountAction(kind)
+      await mountAction()
       const error = Object.assign(
         new Error('The exit was not confirmed: PENDING. Check the chain before retrying.'),
         { code: 'VF_SUBMISSION_UNKNOWN', submission: 'unknown' }
@@ -2321,7 +2321,7 @@ describe('owner action error copy', () => {
   it.each(['full', 'partial', 'revoke'])(
     'ordinary failure during %s shows action-specific copy',
     async (kind) => {
-      await mountAction(kind)
+      await mountAction()
       await triggerFailure(kind, new Error('Simulated failure on chain.'))
       const expected =
         kind === 'revoke'
