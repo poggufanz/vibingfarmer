@@ -1881,6 +1881,8 @@ const App = () => {
       }
     }
 
+    if (ev.kind === 'risk_fact') return
+
     if (ev.kind === 'position') {
       // A monitor read STARTED before a withdraw can be DELIVERED after it. mergePositions only
       // ever raises balances, so committing that snapshot resurrects the swept position as a

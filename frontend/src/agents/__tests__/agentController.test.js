@@ -48,6 +48,46 @@ beforeEach(() => {
   sweepAgents.mockResolvedValue({ swept: [], txHashes: [], errors: [] })
 })
 
+describe('background agent worker routing', () => {
+  it('emits a risk_fact event for a worker RISK_FACT message', async () => {
+    const instances = []
+    class FakeWorker {
+      constructor() {
+        this.onmessage = null
+        instances.push(this)
+      }
+      postMessage() {}
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', FakeWorker)
+    try {
+      const { startBackgroundAgent, stopBackgroundAgent, onAgentEvent } = await import(
+        '../agentController.js'
+      )
+      const events = []
+      const off = onAgentEvent((event) => events.push(event))
+      startBackgroundAgent({ userAddress: USER, activeVaults: [], thresholds: {} })
+      const worker = instances.at(-1)
+      const payload = {
+        vaultName: 'Autofarm',
+        vaultAddress: 'CVAULT',
+        protocol: 'blend-usdc',
+        state: 'known',
+        apy: 7.5,
+        tvlUsd: 100,
+        source: 'defillama',
+        checkedAt: 123,
+      }
+      await worker.onmessage({ data: { type: 'RISK_FACT', payload } })
+      expect(events).toContainEqual({ kind: 'risk_fact', ...payload })
+      off()
+      stopBackgroundAgent()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('withdrawFromVault', () => {
   it('sweeps the agent the caller names, to the user wallet', async () => {
     ownerWithdraw.mockResolvedValueOnce({ hash: 'h1', status: 'SUCCESS', channel: 'direct' })
