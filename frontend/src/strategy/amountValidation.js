@@ -190,16 +190,6 @@ export function validateExecutionAllocations({ plan, vaultTotalShares }) {
   const depositTotal = agents
     .filter((a) => a.kind === 'deposit')
     .reduce((s, a) => s + toBigIntUnits(a.allocation?.units), 0n)
-  const total = agents.reduce((s, a) => s + toBigIntUnits(a.allocation?.units), 0n)
-  if (total <= 0n) {
-    return {
-      ok: false,
-      code: 'NON_POSITIVE_TOTAL',
-      field: 'agents',
-      message: 'The plan must allocate a positive total to execute.',
-      units: depositTotal,
-    }
-  }
 
   return { ok: true, code: 'OK', field: null, message: null, units: depositTotal }
 }

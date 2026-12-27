@@ -147,7 +147,7 @@ describe('validateExecutionAllocations', () => {
     expect(r.units).toBe(0n)
   })
 
-  test('allows a bridge-only plan whose total allocation is positive', () => {
+  test('allows a bridge-only plan with positive agent amounts', () => {
     const plan = {
       agents: [
         {
