@@ -30,8 +30,8 @@ stellar keys address vf-deployer >/dev/null 2>&1 || \
 ADMIN=$(stellar keys address vf-deployer)
 
 ( cd "$SOROBAN" && stellar contract build )
-WASM_DIR="$SOROBAN/target/wasm32-unknown-unknown/release"
-[ -f "$WASM_DIR/autofarm_vault.wasm" ] || WASM_DIR="$SOROBAN/target/wasm32v1-none/release"
+WASM_DIR="$SOROBAN/target/wasm32v1-none/release"
+[ -f "$WASM_DIR/autofarm_vault.wasm" ] || WASM_DIR="$SOROBAN/target/wasm32-unknown-unknown/release"
 VAULT_WASM_HASH=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WASM_DIR/autofarm_vault.wasm")
 STRATEGY_WASM_HASH=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$WASM_DIR/blend_strategy.wasm")
 

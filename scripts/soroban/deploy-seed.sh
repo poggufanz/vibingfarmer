@@ -19,8 +19,8 @@ stellar keys address vf-deployer >/dev/null 2>&1 || \
 ADMIN=$(stellar keys address vf-deployer)
 
 ( cd "$SOROBAN" && stellar contract build )
-WASM_DIR="$SOROBAN/target/wasm32-unknown-unknown/release"
-[ -f "$WASM_DIR/registry.wasm" ] || WASM_DIR="$SOROBAN/target/wasm32v1-none/release"
+WASM_DIR="$SOROBAN/target/wasm32v1-none/release"
+[ -f "$WASM_DIR/autofarm_vault.wasm" ] || WASM_DIR="$SOROBAN/target/wasm32-unknown-unknown/release"
 
 # 1a (registry + demo agent account) + the relayer pubkey already live on testnet —
 # reuse, do NOT redeploy (would orphan the existing 1a contracts and churn addresses).

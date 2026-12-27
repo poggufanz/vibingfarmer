@@ -511,3 +511,33 @@ test('upgrade timelock smoke requires the expected multisig rejection text', () 
   assert.match(source, /ONE_SIG_OUT.*grep -qiE 'TxBadAuth\|insufficient/)
   assert.match(source, /not for insufficient signing weight \(TxBadAuth\)/)
 })
+
+test('deploy scripts prefer fresh wasm32v1-none artifacts over stale unknown-target wasm', () => {
+  const fixture = makeFixture()
+  try {
+    const freshDir = path.join(fixture.root, 'soroban', 'target', 'wasm32v1-none', 'release')
+    mkdirSync(freshDir, { recursive: true })
+    const fresh = {
+      'autofarm_vault.wasm': 'fresh-vault-wasm-bytes',
+      'blend_strategy.wasm': 'fresh-strategy-wasm-bytes',
+      'attestation.wasm': 'fresh-attestation-wasm-bytes',
+      'registry.wasm': 'fresh-registry-wasm-bytes',
+    }
+    for (const [name, content] of Object.entries(fresh)) {
+      writeFileSync(path.join(freshDir, name), content)
+    }
+    const result = runBash(fixture, 'scripts/soroban/deploy-autofarm.sh', [], {
+      KEEPER_ADDRESS: 'GKEEPER',
+    })
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    const log = readLog(fixture)
+    assert.match(log, /wasm32v1-none\/release\/autofarm_vault\.wasm/)
+    assert.match(log, /wasm32v1-none\/release\/blend_strategy\.wasm/)
+    assert.doesNotMatch(log, /wasm32-unknown-unknown\/release\/(?:autofarm_vault|blend_strategy)\.wasm/)
+    const data = readDeployments(fixture)
+    assert.equal(data.autofarmVault.wasmHash, sha256Hex(fresh['autofarm_vault.wasm']))
+    assert.equal(data.strategy1.wasmHash, sha256Hex(fresh['blend_strategy.wasm']))
+  } finally {
+    cleanup(fixture)
+  }
+})
