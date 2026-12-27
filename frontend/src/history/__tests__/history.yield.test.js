@@ -154,3 +154,19 @@ describe('history storage validation', () => {
     expect(getStrategies()).toEqual([])
   })
 })
+
+describe('history vault labeling', () => {
+  beforeEach(() => clearAllHistory())
+
+  it('prefers the matching catalog address over an earlier protocol match for vaultName', () => {
+    saveTransaction({
+      txHash: 'live-address-only',
+      vaultAddress: 'CLive',
+      protocol: 'blend-usdc',
+      amountUsdc: '10',
+    })
+
+    const positions = positionsFromHistory(catalog)
+    expect(positions.clive.vaultName).toBe('Autofarm live')
+  })
+})
