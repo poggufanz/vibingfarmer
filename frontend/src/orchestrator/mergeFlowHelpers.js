@@ -24,9 +24,9 @@ import {
 } from '../wallet/baseBinding.js'
 import { toBaseMandateView } from '../strategy/baseMandateView.js'
 import {
+  completeBaseMandateRecord,
   isVerifiedBaseMandateStatus,
   materialBaseMandateStatusChange,
-  publicBaseMandateEvidence,
 } from '../base/mandateStatus.js'
 
 export function baseMandateRequiresReview(previous, next) {
@@ -192,7 +192,15 @@ export async function setupBaseMandate({ connectedAddress, deps = {} }) {
   if (!isVerifiedBaseMandateStatus(evidence)) {
     throw new Error('Base mandate activation did not return verified active evidence')
   }
-  const record = publicBaseMandateEvidence(evidence)
+  let record
+  try {
+    record = completeBaseMandateRecord(evidence, {
+      mandateId,
+      expectedValidUntilSeconds: mandate.expiry,
+    })
+  } catch {
+    throw new Error('Base mandate activation expiry evidence is invalid')
+  }
   if (storage) {
     storage.setItem(baseMandateStorageKey(connectedAddress), JSON.stringify(record))
   }

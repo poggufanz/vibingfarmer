@@ -1027,6 +1027,37 @@ describe('getMandateStatus', () => {
     expect(result).toEqual(canonical)
   })
 
+  test('composes known mandateId and maps relayer expiresAt to validUntilSeconds', async () => {
+    const canonical = verifiedActive()
+    const { mandateId: _mandateId, validUntilSeconds, ...relayerRest } = canonical
+    const relayerResponse = { ...relayerRest, expiresAt: validUntilSeconds }
+    const fetchMock = vi.fn(async () => ({ ok: true, json: async () => relayerResponse }))
+    const result = await getMandateStatus(MANDATE_ID, {
+      stellarOwner: STELLAR_OWNER,
+      kernelAddress: KERNEL,
+      baseUrl: BASE_URL,
+      deps: { fetchImpl: fetchMock },
+    })
+    expect(result).toEqual(canonical)
+    expect(result).not.toHaveProperty('expiresAt')
+  })
+
+  test('rejects contradictory expiresAt and validUntilSeconds in a relayer response', async () => {
+    const canonical = verifiedActive()
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ ...canonical, expiresAt: canonical.validUntilSeconds + 1 }),
+    }))
+    await expect(
+      getMandateStatus(MANDATE_ID, {
+        stellarOwner: STELLAR_OWNER,
+        kernelAddress: KERNEL,
+        baseUrl: BASE_URL,
+        deps: { fetchImpl: fetchMock },
+      })
+    ).rejects.toThrow(/expiry/i)
+  })
+
   test('fails legacy {valid, expiresAt} responses closed as unknown evidence', async () => {
     const fetchTrue = vi.fn(async () => ({
       ok: true,

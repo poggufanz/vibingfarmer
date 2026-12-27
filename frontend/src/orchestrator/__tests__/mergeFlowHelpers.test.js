@@ -86,6 +86,11 @@ const okDeps = () => ({
   cryptoImpl: deterministicCrypto(),
 })
 
+const realRelayerActiveEvidence = ({ expiresAt = NOW + 7_200 } = {}) => {
+  const { mandateId: _mandateId, validUntilSeconds: _validUntilSeconds, ...rest } = activeEvidence()
+  return { ...rest, expiresAt }
+}
+
 const activeEvidence = (overrides = {}) => ({
   version: 3,
   mandateId: MANDATE_ID,
@@ -240,15 +245,30 @@ describe('setupBaseMandate v3 lifecycle', () => {
     )
   })
 
-  it('drops extra non-secret relayer fields so the active record survives readBaseMandate', async () => {
+  it('composes a complete stored record from known mandateId and real relayer expiresAt, then reads it back', async () => {
     const deps = okDeps()
     const storage = fakeStorage()
-    deps.waitForMandateActivation.mockResolvedValue(activeEvidence({ expiresAt: NOW + 7_200 }))
+    deps.waitForMandateActivation.mockResolvedValue(realRelayerActiveEvidence())
 
-    await setupBaseMandate({ connectedAddress: OWNER, deps: { ...deps, storage } })
+    const out = await setupBaseMandate({ connectedAddress: OWNER, deps: { ...deps, storage } })
 
+    expect(out).toEqual(activeEvidence())
     expect(readBaseMandate(OWNER, storage)).toEqual(activeEvidence())
     expect(JSON.stringify(storage.dump())).not.toContain('expiresAt')
+  })
+
+  it('rejects a relayer expiresAt that conflicts with registration expiry', async () => {
+    const deps = okDeps()
+    const storage = fakeStorage()
+    deps.waitForMandateActivation.mockResolvedValue(
+      realRelayerActiveEvidence({ expiresAt: NOW + 9_999 })
+    )
+
+    await expect(
+      setupBaseMandate({ connectedAddress: OWNER, deps: { ...deps, storage } })
+    ).rejects.toThrow(/Base mandate/i)
+    const raw = JSON.parse(storage.dump()[`vf_base_mandate_v3:${OWNER}`])
+    expect(raw.status).toBe('pending_activation')
   })
 
   it('createMandate is asked for a future expiry and at least one pool', async () => {

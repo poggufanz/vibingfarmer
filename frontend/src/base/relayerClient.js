@@ -9,11 +9,7 @@
 // flows must never bypass the proxy's cookie translation boundary.
 import { toBaseChainUnits, BASE_USDC_DECIMALS, assertBaseCrossChainAvailable } from './config.js'
 import { BASE_POOL_CATALOG } from '../config.js'
-import {
-  isVerifiedBaseMandateStatus,
-  normalizeBaseMandateStatus,
-  publicBaseMandateEvidence,
-} from './mandateStatus.js'
+import { completeBaseMandateRecord, isVerifiedBaseMandateStatus } from './mandateStatus.js'
 import { assertStellarStrKey } from './hookData.js'
 
 const DEFAULT_BASE_URL = '/api/vf-cross'
@@ -796,7 +792,7 @@ export async function getMandateStatus(
       status: res.status,
     })
   }
-  return publicBaseMandateEvidence(normalizeBaseMandateStatus(await res.json()))
+  return completeBaseMandateRecord(await res.json(), { mandateId })
 }
 
 /**
