@@ -1,0 +1,4 @@
+# Pinned local static-analysis toolchain for base-contracts. Not wired into release-gate while
+# existing Slither findings remain (see SECURITY.md).
+slither-analyzer==0.11.6
+solc-select==1.2.0

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Opt-in pre-commit hook; contributor docs show how to enable it explicitly.
+set -euo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+exec "$ROOT/scripts/quick-checks.sh"

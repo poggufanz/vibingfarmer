@@ -70,6 +70,8 @@ jobs:
           npm run lint:ci
           npm run format:check
           npm run brand:check
+          npm run lint:backend
+          node --test ../scripts/ci/lint-backend.test.mjs ../scripts/ci/artifact-checksums.test.mjs ../scripts/ci/slither-config.test.mjs ../scripts/ci/quick-checks.test.mjs
       - name: Build web and extension bundles and check manifest and remote resources
         if: matrix.shard == 2
         run: |
@@ -77,6 +79,15 @@ jobs:
           npm run build:ext
           npm run manifest:check
           node ../scripts/ci/extension-banned-scan.mjs extension-dist
+          node ../scripts/ci/artifact-checksums.mjs --web dist --extension extension-dist --out ../artifact-checksums/web-extension-SHA256SUMS.txt
+      - name: Upload web and extension SHA-256 manifest
+        if: matrix.shard == 2
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-checksums-web-extension
+          path: artifact-checksums/web-extension-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
 
   relayer:
     runs-on: ubuntu-latest
@@ -187,6 +198,15 @@ jobs:
           cargo --version | grep -F '1.93.0'
           stellar --version | grep -F '26.1.0'
       - run: stellar contract build
+      - name: Record built Soroban WASM SHA-256 manifest
+        run: node ../scripts/ci/artifact-checksums.mjs --soroban target/wasm32v1-none/release --out ../artifact-checksums/soroban-SHA256SUMS.txt
+      - name: Upload Soroban WASM SHA-256 manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifact-checksums-soroban
+          path: artifact-checksums/soroban-SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
 
