@@ -442,7 +442,10 @@ export default function KeysSection({ session, developersRead, keysRead, read, p
                       type="button"
                       className="btn btn-text"
                       style={{ color: 'var(--danger)', fontSize: 12, padding: '4px 8px' }}
-                      onClick={() => setRevokeTarget(k)}
+                      onClick={() => {
+                        setError('')
+                        setRevokeTarget(k)
+                      }}
                     >
                       Revoke
                     </button>

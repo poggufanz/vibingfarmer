@@ -106,6 +106,21 @@ describe('KeysSection', () => {
     expect(listKeys).toHaveBeenCalled()
   })
 
+  it('does not show a previous create error under the revoke dialog', async () => {
+    createKey.mockRejectedValueOnce(new Error('create failed'))
+    render(<KeysSection session={SESSION} />)
+    await waitFor(() => expect(screen.getByText('vf_test_ab12…')).toBeTruthy())
+    fireEvent.click(screen.getAllByRole('button', { name: /create secret key/i })[0])
+    fireEvent.click(screen.getByRole('button', { name: /^create key$/i }))
+    await waitFor(() => expect(screen.getAllByText('create failed').length).toBeGreaterThan(0))
+    fireEvent.click(screen.getByRole('button', { name: /^cancel$/i }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: /^revoke$/i }))
+    const dialog = screen.getByRole('dialog', { name: /revoke api key/i })
+    expect(dialog.textContent).not.toContain('create failed')
+    expect(dialog.textContent).not.toContain('Could not revoke key')
+  })
+
   it('renders settled key evidence through Foundation primitives', async () => {
     render(<KeysSection session={SESSION} developersRead={keysRead} />)
 
