@@ -527,7 +527,7 @@ describe('PlanStage — reviewed plan (Stellar-only)', () => {
     return { onGenerate, onAcceptPlan }
   }
 
-  it('G2: keeps the long plan fact label readable at 320px in a real layout engine', async () => {
+  it('G2: keeps the long plan fact label readable at 320, 390, 768 and 1280px in a real layout engine', async () => {
     const onGenerate = vi.fn().mockResolvedValue({
       source: 'deepseek',
       sourceState: 'live-ai',
@@ -549,41 +549,45 @@ describe('PlanStage — reviewed plan (Stellar-only)', () => {
     const browser = await launchRealChromium()
     try {
       const page = await browser.newPage()
-      await page.setViewportSize({ width: 320, height: 900 })
-      await page.setContent(buildLayoutHarnessHtml(container.innerHTML))
-      const geometry = await page.evaluate(() => {
-        const expectedLabel = 'Planned for Autofarm Vault → Blend Capital v2'
-        const row = Array.from(document.querySelectorAll('.pc-fact-row')).find((candidate) =>
-          candidate.textContent.includes(expectedLabel)
+      for (const width of [320, 390, 768, 1280]) {
+        await page.setViewportSize({ width, height: 900 })
+        await page.setContent(buildLayoutHarnessHtml(container.innerHTML))
+        const geometry = await page.evaluate(() => {
+          const expectedLabel = 'Planned for Autofarm Vault → Blend Capital v2'
+          const row = Array.from(document.querySelectorAll('.pc-fact-row')).find((candidate) =>
+            candidate.textContent.includes(expectedLabel)
+          )
+          const label = Array.from(row.children).find((candidate) =>
+            candidate.textContent.includes(expectedLabel)
+          )
+          const routeSurface = document.querySelector('.pc-route-stack')
+          const routeRect = routeSurface.getBoundingClientRect()
+          const rowRects = [row, ...row.querySelectorAll('*')].map((element) =>
+            element.getBoundingClientRect()
+          )
+          const labelRect = label.getBoundingClientRect()
+          const valueRect = row.querySelector('.pc-fact-value').getBoundingClientRect()
+          return {
+            labelWidth: labelRect.width,
+            labelHeight: labelRect.height,
+            labelBottom: labelRect.bottom,
+            valueTop: valueRect.top,
+            scrollWidth: document.documentElement.scrollWidth,
+            minRowLeft: Math.min(...rowRects.map((rect) => rect.left)),
+            maxRowRight: Math.max(...rowRects.map((rect) => rect.right)),
+            routeLeft: routeRect.left,
+            routeRight: routeRect.right,
+          }
+        })
+        expect(geometry.labelWidth, `${width}px label width`).toBeGreaterThanOrEqual(100)
+        expect(geometry.labelHeight, `${width}px label height`).toBeLessThan(150)
+        expect(geometry.valueTop, `${width}px value below label`).toBeGreaterThanOrEqual(
+          geometry.labelBottom - 0.5
         )
-        const label = Array.from(row.children).find((candidate) =>
-          candidate.textContent.includes(expectedLabel)
-        )
-        const routeSurface = document.querySelector('.pc-route-stack')
-        const routeRect = routeSurface.getBoundingClientRect()
-        const rowRects = [row, ...row.querySelectorAll('*')].map((element) =>
-          element.getBoundingClientRect()
-        )
-        const labelRect = label.getBoundingClientRect()
-        const valueRect = row.querySelector('.pc-fact-value').getBoundingClientRect()
-        return {
-          labelWidth: labelRect.width,
-          labelHeight: labelRect.height,
-          labelBottom: labelRect.bottom,
-          valueTop: valueRect.top,
-          scrollWidth: document.documentElement.scrollWidth,
-          minRowLeft: Math.min(...rowRects.map((rect) => rect.left)),
-          maxRowRight: Math.max(...rowRects.map((rect) => rect.right)),
-          routeLeft: routeRect.left,
-          routeRight: routeRect.right,
-        }
-      })
-      expect(geometry.labelWidth).toBeGreaterThanOrEqual(100)
-      expect(geometry.labelHeight).toBeLessThan(150)
-      expect(geometry.valueTop).toBeGreaterThanOrEqual(geometry.labelBottom - 0.5)
-      expect(geometry.scrollWidth).toBe(320)
-      expect(geometry.minRowLeft).toBeGreaterThanOrEqual(geometry.routeLeft - 0.5)
-      expect(geometry.maxRowRight).toBeLessThanOrEqual(geometry.routeRight + 0.5)
+        expect(geometry.scrollWidth, `${width}px scrollWidth`).toBe(width)
+        expect(geometry.minRowLeft).toBeGreaterThanOrEqual(geometry.routeLeft - 0.5)
+        expect(geometry.maxRowRight).toBeLessThanOrEqual(geometry.routeRight + 0.5)
+      }
     } finally {
       await browser.close()
     }
