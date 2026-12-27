@@ -128,3 +128,29 @@ describe('history yield evidence', () => {
     expect(rows['legacy-without-channel'].channel).toBeNull()
   })
 })
+
+describe('history storage validation', () => {
+  beforeEach(() => clearAllHistory())
+
+  it('treats non-array stored JSON as empty instead of throwing from getTransactions/positions', () => {
+    localStorage.setItem('yv_history_transactions', JSON.stringify({ not: 'an array' }))
+    expect(getTransactions()).toEqual([])
+    expect(positionsFromHistory(catalog)).toEqual({})
+
+    expect(() =>
+      saveTransaction({
+        txHash: 'after-corrupt',
+        vaultName: 'V',
+        vaultAddress: 'CLive',
+        protocol: 'blend-usdc',
+        amountUsdc: '1',
+      })
+    ).not.toThrow()
+    expect(getTransactions()).toHaveLength(1)
+  })
+
+  it('treats a stored JSON null as an empty list', () => {
+    localStorage.setItem('yv_history_strategies', 'null')
+    expect(getStrategies()).toEqual([])
+  })
+})
