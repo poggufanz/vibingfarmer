@@ -21,10 +21,15 @@ export default function ReceiveScreen({ publicKey }) {
     }
   }, [publicKey])
 
-  const handleCopy = () => {
-    navigator.clipboard?.writeText(publicKey)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1500)
+  const handleCopy = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) return
+      await navigator.clipboard.writeText(publicKey)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      /* clipboard blocked — no false confirmation */
+    }
   }
 
   return (
