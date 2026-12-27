@@ -139,7 +139,9 @@ if [ "$MULTISIG" = "1" ]; then
   # (accepts 1-of-2) multisig.
   [ "$ONE_SIG_RC" -eq 0 ] && SCHEDULED=1
   [ "$ONE_SIG_RC" -ne 0 ] || fail "phase (a): schedule_upgrade with 1 signature was ACCEPTED — expected rejection (insufficient signing weight). Output: $ONE_SIG_OUT"
-  pass "phase (a).1: 1-of-2 signature rejected as expected"
+  echo "$ONE_SIG_OUT" | grep -qiE 'TxBadAuth|insufficient.*(weight|signature)|signature.*insufficient' \
+    || fail "phase (a): schedule_upgrade with 1 signature failed but not for insufficient signing weight (TxBadAuth) — got: $ONE_SIG_OUT"
+  pass "phase (a).1: 1-of-2 signature rejected with TxBadAuth (insufficient signing weight)"
 
   TWO_SIG="$TMP/schedule.2sig.xdr"
   stellar tx sign "$ONE_SIG" --sign-with-key "$SIGNER_2" --rpc-url "$RPC" > "$TWO_SIG"

@@ -502,3 +502,12 @@ test('redeploy rejects unknown phase and invalid --from values instead of exitin
     }
   }
 })
+
+test('upgrade timelock smoke requires the expected multisig rejection text', () => {
+  const source = readFileSync(
+    path.join(repoRoot, 'scripts/soroban/upgrade-timelock-smoke.sh'),
+    'utf8'
+  )
+  assert.match(source, /ONE_SIG_OUT.*grep -qiE 'TxBadAuth\|insufficient/)
+  assert.match(source, /not for insufficient signing weight \(TxBadAuth\)/)
+})
