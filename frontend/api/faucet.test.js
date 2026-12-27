@@ -315,6 +315,77 @@ describe('reserveSpendDurable (D1 daily caps)', () => {
     ).rejects.toThrow()
   })
 
+  function faultingDb({ onFirst } = {}) {
+    const base = faucetD1WithSqlite()
+    const db = {
+      sqlite: base.sqlite,
+      prepare(sql) {
+        const stmt = base.prepare(sql)
+        return {
+          bind(...params) {
+            const bound = stmt.bind(...params)
+            return {
+              async first() {
+                return onFirst ? onFirst({ sql, params, next: () => bound.first() }) : bound.first()
+              },
+              async run() {
+                return bound.run()
+              },
+            }
+          },
+        }
+      },
+    }
+    return db
+  }
+
+  it('compensates the recipient reservation when the returned recipient row is malformed', async () => {
+    const db = faultingDb({
+      async onFirst({ sql, params, next }) {
+        const row = await next()
+        if (sql.includes('INSERT INTO vf_faucet_daily_spend') && params[0] === 'rBad') {
+          return { ...row, total_base_units: 'not-an-integer' }
+        }
+        return row
+      },
+    })
+    await expect(reserveSpendDurable('rBad', tok(100), { db, now: T })).rejects.toThrow(/malformed/)
+    expect(spendTotal(db, 'rBad') ?? 0).toBe(0)
+    expect(spendTotal(db, FAUCET_GLOBAL_SPEND_KEY) ?? 0).toBe(0)
+  })
+
+  it('compensates the recipient reservation when reserving the global row throws', async () => {
+    const db = faultingDb({
+      async onFirst({ params, next }) {
+        if (params[0] === FAUCET_GLOBAL_SPEND_KEY) throw new Error('transient D1 failure')
+        return next()
+      },
+    })
+    await expect(reserveSpendDurable('rThrow', tok(100), { db, now: T })).rejects.toThrow()
+    expect(spendTotal(db, 'rThrow') ?? 0).toBe(0)
+    expect(spendTotal(db, FAUCET_GLOBAL_SPEND_KEY) ?? 0).toBe(0)
+  })
+
+  it('compensates both recipient and global mutations when the global row is malformed', async () => {
+    const db = faultingDb({
+      async onFirst({ sql, params, next }) {
+        const row = await next()
+        if (
+          sql.includes('INSERT INTO vf_faucet_daily_spend') &&
+          params[0] === FAUCET_GLOBAL_SPEND_KEY
+        ) {
+          return { ...row, recipient: 'unexpected-key' }
+        }
+        return row
+      },
+    })
+    await expect(reserveSpendDurable('rBadGlobal', tok(100), { db, now: T })).rejects.toThrow(
+      /malformed/
+    )
+    expect(spendTotal(db, 'rBadGlobal') ?? 0).toBe(0)
+    expect(spendTotal(db, FAUCET_GLOBAL_SPEND_KEY) ?? 0).toBe(0)
+  })
+
   it('caps are unchanged: 100/tx, 300/recipient/day, 5000 global/day', () => {
     expect(CAP_BASE_UNITS).toBe(tok(100))
     expect(PER_RECIPIENT_DAILY_CAP).toBe(tok(300))

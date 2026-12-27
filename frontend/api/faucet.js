@@ -135,27 +135,48 @@ export async function reserveSpendDurable(to, amount, { db, now = Date.now() } =
     throw new Error('faucet spend recipient invalid')
   const reserve = async (key) =>
     db.prepare(FAUCET_SPEND_UPSERT_SQL).bind(key, windowStartMs, amountNum, nowMs).first()
+  const compensationWindow = (row, fallback) => {
+    const window = Number(row?.window_start_ms)
+    return Number.isSafeInteger(window) && window >= 0 && window % DAY_MS === 0 ? window : fallback
+  }
   const recRow = await reserve(recipient)
-  if (!spendRowValid(recRow, recipient, windowStartMs))
-    throw new Error('faucet spend row malformed')
-  if (BigInt(recRow.total_base_units) > PER_RECIPIENT_DAILY_CAP) {
-    await compensateSpend(db, recipient, Number(recRow.window_start_ms), amountNum, nowMs)
-    return { ok: false, scope: 'recipient', retryAfterSecs: faucetDayRetryAfter(nowMs) }
-  }
-  const gloRow = await reserve(FAUCET_GLOBAL_SPEND_KEY)
-  if (!spendRowValid(gloRow, FAUCET_GLOBAL_SPEND_KEY, windowStartMs)) {
-    await compensateSpend(db, recipient, Number(recRow.window_start_ms), amountNum, nowMs)
-    throw new Error('faucet spend row malformed')
-  }
-  if (BigInt(gloRow.total_base_units) > GLOBAL_DAILY_CAP) {
-    await compensateSpend(db, recipient, Number(recRow.window_start_ms), amountNum, nowMs)
+  if (!spendRowValid(recRow, recipient, windowStartMs)) {
     await compensateSpend(
       db,
-      FAUCET_GLOBAL_SPEND_KEY,
-      Number(gloRow.window_start_ms),
+      recipient,
+      compensationWindow(recRow, windowStartMs),
       amountNum,
       nowMs
     )
+    throw new Error('faucet spend row malformed')
+  }
+  const recWindow = Number(recRow.window_start_ms)
+  if (BigInt(recRow.total_base_units) > PER_RECIPIENT_DAILY_CAP) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    return { ok: false, scope: 'recipient', retryAfterSecs: faucetDayRetryAfter(nowMs) }
+  }
+  let gloRow
+  try {
+    gloRow = await reserve(FAUCET_GLOBAL_SPEND_KEY)
+  } catch (error) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    throw error
+  }
+  if (!spendRowValid(gloRow, FAUCET_GLOBAL_SPEND_KEY, windowStartMs)) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    await compensateSpend(
+      db,
+      FAUCET_GLOBAL_SPEND_KEY,
+      compensationWindow(gloRow, windowStartMs),
+      amountNum,
+      nowMs
+    )
+    throw new Error('faucet spend row malformed')
+  }
+  const gloWindow = Number(gloRow.window_start_ms)
+  if (BigInt(gloRow.total_base_units) > GLOBAL_DAILY_CAP) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    await compensateSpend(db, FAUCET_GLOBAL_SPEND_KEY, gloWindow, amountNum, nowMs)
     return { ok: false, scope: 'global', retryAfterSecs: faucetDayRetryAfter(nowMs) }
   }
   return { ok: true }
