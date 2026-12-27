@@ -52,7 +52,10 @@ export async function createKey(req, res) {
   const scopeCap = Math.min(...scopes.map((s) => SCOPE_RATE_CAP[s] ?? 60))
   if (rateLimit > scopeCap) return json(res, 400, { error: 'Invalid key request' })
   const store = storeFrom(req)
-  const active = (await store.keys.list(session.sub)).filter((k) => k.enabled).length
+  const nowMs = Date.now()
+  const active = (await store.keys.list(session.sub)).filter(
+    (k) => k.enabled && !(k.expires_at && nowMs / 1000 > k.expires_at)
+  ).length
   if (active >= maxKeysPerOwner(req)) return json(res, 403, { error: 'Key limit reached' })
   const out = await issueKey(store, {
     owner: session.sub,
