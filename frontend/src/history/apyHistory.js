@@ -31,15 +31,16 @@ export async function fetchApyHistory(poolId) {
       const res = await fetch(`${CHART_ENDPOINT}/${encodeURIComponent(poolId)}`, {
         signal: controller.signal,
       })
-      clearTimeout(timeoutId)
       if (!res.ok) return null
 
       const json = await res.json()
-      const history = (json.data || []).slice(-HISTORY_DAYS)
-      return history
+      if (json?.data == null) return []
+      if (!Array.isArray(json.data)) return null
+      return json.data.slice(-HISTORY_DAYS)
     } catch {
-      clearTimeout(timeoutId)
       return null
+    } finally {
+      clearTimeout(timeoutId)
     }
   })
 }

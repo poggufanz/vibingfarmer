@@ -38,6 +38,9 @@ export async function getTestUsdc({ to, amount = PER_CALL_BASE_UNITS, fetchImpl 
     if (!res.ok) throw new Error(`Faucet failed (${res.status}): ${await res.text()}`)
     const out = await res.json()
     if (out?.configured === false) throw new Error('Faucet is not configured on this server.')
+    if (out?.status !== 'SUCCESS') {
+      throw new Error(`Faucet transfer was not confirmed (${out?.status ?? 'unknown'}).`)
+    }
     dispensed += perCall
     calls += 1
     lastHash = out?.hash ?? lastHash

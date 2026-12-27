@@ -159,6 +159,16 @@ if (typeof window !== 'undefined' && globalThis.chrome?.storage?.session) {
       // acts on (origin, method, params, account) comes from the snapshot background.js stashed
       // against that rid from Chrome-verified sender + the resolved active account.
       const rid = new URLSearchParams(location.search).get('rid')
+      // Wire Cancel/Reject before any await so a load failure can never leave the window with
+      // dead static buttons until the TTL or manual close.
+      const rejectBtn = document.getElementById('reject')
+      if (rejectBtn) {
+        rejectBtn.onclick = () => {
+          chrome.runtime.sendMessage(rejectionResult(rid))
+          setStatus(submissionStatusText(SUBMISSION_STATE.REJECTED))
+          window.close()
+        }
+      }
       const got = await chrome.storage.session.get(`vf_req_${rid}`)
       const req = got[`vf_req_${rid}`]
       if (!req || Date.now() > req.expiresAt) {
@@ -187,12 +197,6 @@ if (typeof window !== 'undefined' && globalThis.chrome?.storage?.session) {
         approveBtn: document.getElementById('approve'),
         detailsEl: document.getElementById('raw-details'),
       })
-
-      document.getElementById('reject').onclick = () => {
-        chrome.runtime.sendMessage(rejectionResult(rid))
-        setStatus(submissionStatusText(SUBMISSION_STATE.REJECTED))
-        window.close()
-      }
 
       if (view.approveLabel == null) return // blocked-origin: no confirming action to wire up
 
@@ -244,11 +248,30 @@ if (typeof window !== 'undefined' && globalThis.chrome?.storage?.session) {
             )
           )
           if (kind === 'classic' && !(await isUnlocked(address))) {
+            let pw = document.getElementById('pw')
+            if (!pw) {
+              const lockedView = buildApprovalView(
+                { method: req.method, params: req.params, origin: req.requester?.origin },
+                {
+                  address,
+                  summary,
+                  kind,
+                  unlocked: false,
+                  submissionState: SUBMISSION_STATE.WAITING_PASSWORD,
+                }
+              )
+              render(lockedView)
+              wireAcknowledgmentGate(lockedView, {
+                approveBtn: document.getElementById('approve'),
+                detailsEl: document.getElementById('raw-details'),
+              })
+              setStatus(submissionStatusText(SUBMISSION_STATE.WAITING_PASSWORD))
+              return
+            }
             try {
-              await unlockWallet(address, document.getElementById('pw')?.value ?? '')
+              await unlockWallet(address, pw.value ?? '')
             } catch {
-              const pw = document.getElementById('pw')
-              if (pw) pw.value = ''
+              pw.value = ''
               setStatus(
                 submissionStatusText(SUBMISSION_STATE.WAITING_PASSWORD, {
                   detail: 'Wrong password.',

@@ -77,44 +77,45 @@ export async function signWithTimeout(xdr, label) {
 
 /**
  * Ensure the owner's classic Stellar account has a trustline for the token's
- * underlying asset (SAC-wrapped classic assets require a trustline before
- * transfer).  If the token is Soroban-native (no underlying_asset method) or
- * the trustline already exists, this is a no-op.
+ * underlying classic asset. A SAC's `name()` returns `CODE:ISSUER` for a wrapped classic asset;
+ * native tokens or names that are not a valid `CODE:ISSUER` need no trustline. RPC/Horizon
+ * failures are never swallowed.
  */
-async function ensureUserTrustline(owner) {
-  let underlying
-  try {
-    underlying = await readContract({
-      contract: SOROBAN_TOKEN_ADDRESS,
-      method: 'underlying_asset',
-      args: [],
-    })
-  } catch {
-    // Token is Soroban-native — no trustline needed.
-    return
-  }
-  if (!underlying) return
+async function ensureUserTrustline(owner, { server } = {}) {
+  const tokenName = await readContract({
+    contract: SOROBAN_TOKEN_ADDRESS,
+    method: 'name',
+    args: [],
+    server,
+  })
+  if (typeof tokenName !== 'string') return
+  const sep = tokenName.indexOf(':')
+  if (sep <= 0 || sep !== tokenName.lastIndexOf(':')) return
+  const code = tokenName.slice(0, sep)
+  const issuer = tokenName.slice(sep + 1)
+  if (!/^G[A-Z2-7]{55}$/.test(issuer)) return
 
-  const { Horizon, Asset, TransactionBuilder, Operation, BASE_FEE } =
+  const { Horizon, Asset, StrKey, TransactionBuilder, Operation, BASE_FEE } =
     await import('@stellar/stellar-sdk')
-  const horizon = new Horizon.Server(HORIZON_URL)
-  let acct
+  if (!StrKey.isValidEd25519PublicKey(issuer)) return
+  let asset
   try {
-    acct = await horizon.loadAccount(owner)
+    asset = new Asset(code, issuer)
   } catch {
     return
   }
+  const horizon = new Horizon.Server(HORIZON_URL)
+  const acct = await horizon.loadAccount(owner)
   const hasTrust = acct.balances.some(
     (b) =>
       b.asset_type !== 'native' &&
-      String(b.asset_code) === String(underlying.code) &&
-      String(b.asset_issuer) === String(underlying.issuer)
+      String(b.asset_code) === String(asset.getCode()) &&
+      String(b.asset_issuer) === String(asset.getIssuer())
   )
   if (hasTrust) return
 
-  const asset = new Asset(String(underlying.code), String(underlying.issuer))
-  const server = await rpcServer()
-  const source = await server.getAccount(owner)
+  const rpc = server ?? (await rpcServer())
+  const source = await rpc.getAccount(owner)
   const tx = new TransactionBuilder(source, {
     fee: BASE_FEE,
     networkPassphrase: NETWORK_PASSPHRASE,
@@ -123,7 +124,7 @@ async function ensureUserTrustline(owner) {
     .setTimeout(30)
     .build()
   const xdr = tx.toEnvelope().toXDR('base64')
-  const signed = await signTxXdr(xdr)
+  const signed = await signWithTimeout(xdr, 'trustline')
   const built = TransactionBuilder.fromXDR(signed, NETWORK_PASSPHRASE)
   await horizon.submitTransaction(built)
 }
@@ -196,7 +197,7 @@ export async function deployAgentForSession({
  */
 export async function registryAuthorizeAgent({ owner, agentAddress, server }) {
   // Step 0: establish trustline (SAC-wrapped assets need one before transfer).
-  await ensureUserTrustline(owner)
+  await ensureUserTrustline(owner, { server })
 
   const { xdr } = await buildInvokeTx({
     source: owner,
@@ -220,6 +221,7 @@ export async function registryAuthorizeAgent({ owner, agentAddress, server }) {
  * @returns {Promise<{hash:string, status:string}>}
  */
 export async function fundAgent({ owner, agentAddress, amount, server }) {
+  await ensureUserTrustline(owner, { server })
   const { xdr } = await buildInvokeTx({
     source: owner,
     contract: SOROBAN_TOKEN_ADDRESS,

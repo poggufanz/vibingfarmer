@@ -115,7 +115,11 @@ export function normalizeLedgerRows(entries) {
 function amountText(value, symbol) {
   if (value != null && typeof value === 'object') {
     try {
-      const n = Number(value.units) / 10 ** Number(value.decimals ?? 0)
+      const { units } = value
+      if (units == null || (typeof units === 'string' && units.trim() === '')) return null
+      if (typeof units !== 'number' && typeof units !== 'bigint' && typeof units !== 'string')
+        return null
+      const n = Number(units) / 10 ** Number(value.decimals ?? 0)
       if (Number.isFinite(n) && typeof value.token === 'string') return `${n} ${value.token}`
     } catch {
       /* fall through */
@@ -288,6 +292,9 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
     baseAccount ? settle(() => fetchBase({ account: baseAccount, limit: 40 })) : [],
   ])
 
+  const agentsPartial = Boolean(
+    agentsRaw && !Array.isArray(agentsRaw) && agentsRaw.status === 'partial'
+  )
   const agents =
     agentsRaw != null
       ? Array.isArray(agentsRaw)
@@ -316,9 +323,10 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
   const sources = Object.fromEntries(
     Object.entries(raws).map(([source, raw]) => [source, statusOf(raw)])
   )
+  if (agentsPartial) sources.grant = 'partial'
   return {
     rows: mergeActivityRows(lists),
     sources,
-    partial: Object.values(sources).some((s) => s === 'unavailable'),
+    partial: Object.values(sources).some((s) => s === 'unavailable' || s === 'partial'),
   }
 }

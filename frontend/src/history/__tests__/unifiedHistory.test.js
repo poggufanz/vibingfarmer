@@ -271,3 +271,58 @@ describe('fetchUnifiedActivity', () => {
     expect(seen.agents).toBe('GOWNER')
   })
 })
+
+describe('amount formatting truthfulness', () => {
+  it('treats null or blank object units as unavailable, never zero USDC', () => {
+    const rows = normalizeReceiptRows([
+      { txHash: 'H1', amountUsdc: { token: 'USDC', units: null, decimals: 7 } },
+      { txHash: 'H2', amountUsdc: { token: 'USDC', units: '   ', decimals: 7 } },
+    ])
+    for (const row of rows) {
+      expect(row.detail).toMatch(/Amount unavailable/)
+      expect(row.detail).not.toMatch(/0 USDC/)
+    }
+  })
+
+  it('still renders a real zero or non-zero numeric unit object', () => {
+    const [zero, one] = normalizeReceiptRows([
+      { txHash: 'H0', amountUsdc: { token: 'USDC', units: '0', decimals: 7 } },
+      { txHash: 'H1', amountUsdc: { token: 'USDC', units: '10000000', decimals: 7 } },
+    ])
+    expect(zero.detail).toBe('0 USDC')
+    expect(one.detail).toBe('1 USDC')
+  })
+})
+
+describe('partial agent index status', () => {
+  it('keeps partial grant rows but reports the source as partial and marks the feed partial', async () => {
+    const out = await fetchUnifiedActivity({
+      owner: 'GOWNER',
+      deps: {
+        fetchHistory: async () => [],
+        getTransactions: () => [],
+        loadDepositLedger: () => [],
+        fetchAgents: async () => ({ status: 'partial', agents: [{ address: 'CAGENT9' }] }),
+        fetchKeeper: async () => [],
+      },
+    })
+    expect(out.rows.map((r) => r.id)).toContain('grant:CAGENT9')
+    expect(out.sources.grant).toBe('partial')
+    expect(out.partial).toBe(true)
+  })
+
+  it('reports partial even when the partial agent index returned no rows yet', async () => {
+    const out = await fetchUnifiedActivity({
+      owner: 'GOWNER',
+      deps: {
+        fetchHistory: async () => [],
+        getTransactions: () => [],
+        loadDepositLedger: () => [],
+        fetchAgents: async () => ({ status: 'partial', agents: [] }),
+        fetchKeeper: async () => [],
+      },
+    })
+    expect(out.sources.grant).toBe('partial')
+    expect(out.partial).toBe(true)
+  })
+})

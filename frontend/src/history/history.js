@@ -15,7 +15,8 @@ const MAX_ENTRIES = 50
 
 function readStore(key) {
   try {
-    return JSON.parse(localStorage.getItem(key) || '[]')
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]')
+    return Array.isArray(parsed) ? parsed : []
   } catch {
     return []
   }

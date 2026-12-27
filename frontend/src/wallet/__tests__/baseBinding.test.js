@@ -151,6 +151,18 @@ describe('v3 mandate storage', () => {
     expect(JSON.stringify(storage.dump())).not.toMatch(/GLOBAL-APPROVAL|OWNER-APPROVAL/)
   })
 
+  it('removes records missing mandatory fields instead of trusting a partial allowlist match', () => {
+    const { relayerOrigin: _origin, ...withoutOrigin } = activeRecord()
+    storage.setItem(baseMandateStorageKey(OWNER_A), JSON.stringify(withoutOrigin))
+    expect(readBaseMandate(OWNER_A, storage)).toBeNull()
+    expect(storage.getItem(baseMandateStorageKey(OWNER_A))).toBeNull()
+
+    const { validUntilSeconds: _expiry, ...withoutExpiry } = activeRecord()
+    storage.setItem(baseMandateStorageKey(OWNER_A), JSON.stringify(withoutExpiry))
+    expect(readBaseMandate(OWNER_A, storage)).toBeNull()
+    expect(storage.getItem(baseMandateStorageKey(OWNER_A))).toBeNull()
+  })
+
   it('never falls back to another owner or a global mandate during a wallet switch', () => {
     storage = fakeStorage({
       vf_base_mandate: JSON.stringify(activeRecord()),
@@ -197,6 +209,28 @@ describe('v3 mandate storage', () => {
     expect(validateBaseMandate(activeRecord({ status }), { stellarOwner: OWNER_A, now: NOW })).toBe(
       expected
     )
+  })
+
+  it('fails closed when expected origin cannot be checked because the record omitted it', () => {
+    const { relayerOrigin: _origin, ...withoutOrigin } = activeRecord()
+    expect(
+      validateBaseMandate(withoutOrigin, {
+        stellarOwner: OWNER_A,
+        relayerOrigin: 'https://relayer.example',
+        now: NOW,
+      })
+    ).toBe('mismatched')
+  })
+
+  it('fails closed when the record omitted its expiry timestamp', () => {
+    const { validUntilSeconds: _expiry, ...withoutExpiry } = activeRecord()
+    expect(
+      validateBaseMandate(withoutExpiry, {
+        stellarOwner: OWNER_A,
+        relayerOrigin: 'https://relayer.example',
+        now: NOW,
+      })
+    ).toBe('unavailable')
   })
 
   it('requires remotely verified active evidence rather than a local active label', () => {

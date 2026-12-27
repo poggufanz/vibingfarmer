@@ -32,6 +32,21 @@ describe('format (7-dp)', () => {
     })
   })
 
+  it('derives exact CCTP units without float drift (0.57 never burns more than requested)', () => {
+    expect(format.deriveCctpTransferUnits(0.57)).toEqual({
+      requestedUnits7: 5_700_000n,
+      baseTargetUnits6: 570_000n,
+      burnUnits7: 5_700_000n,
+      retainedDustUnits7: 0n,
+    })
+    expect(format.deriveCctpTransferUnits('0.57')).toEqual({
+      requestedUnits7: 5_700_000n,
+      baseTargetUnits6: 570_000n,
+      burnUnits7: 5_700_000n,
+      retainedDustUnits7: 0n,
+    })
+  })
+
   it('rejects a transfer too small to produce one six-decimal CCTP unit', () => {
     expect(() => format.deriveCctpTransferUnits(0.00000009)).toThrow(
       /at least one six-decimal CCTP unit/i

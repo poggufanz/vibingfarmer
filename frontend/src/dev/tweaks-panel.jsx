@@ -238,6 +238,7 @@ function TweakToggle({ label, value, onChange }) {
 
 function TweakRadio({ label, value, options, onChange }) {
   const trackRef = React.useRef(null)
+  const buttonsRef = React.useRef([])
   const [dragging, setDragging] = React.useState(false)
   // The active value is read by pointer-move handlers attached for the lifetime
   // of a drag — ref it so a stale closure doesn't fire onChange for every move.
@@ -282,6 +283,13 @@ function TweakRadio({ label, value, options, onChange }) {
     return opts[Math.max(0, Math.min(n - 1, i))].value
   }
 
+  const selectAt = (index, { focus = false } = {}) => {
+    const bounded = Math.max(0, Math.min(n - 1, index))
+    const next = opts[bounded].value
+    if (next !== valueRef.current) onChange(next)
+    if (focus) buttonsRef.current[bounded]?.focus()
+  }
+
   const onPointerDown = (e) => {
     setDragging(true)
     const v0 = segAt(e.clientX)
@@ -300,12 +308,37 @@ function TweakRadio({ label, value, options, onChange }) {
     window.addEventListener('pointerup', up)
   }
 
+  const onKeyDown = (e) => {
+    let target
+    switch (e.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        target = idx + 1 >= n ? 0 : idx + 1
+        break
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        target = idx - 1 < 0 ? n - 1 : idx - 1
+        break
+      case 'Home':
+        target = 0
+        break
+      case 'End':
+        target = n - 1
+        break
+      default:
+        return
+    }
+    e.preventDefault()
+    selectAt(target, { focus: true })
+  }
+
   return (
     <TweakRow label={label}>
       <div
         ref={trackRef}
         role="radiogroup"
         onPointerDown={onPointerDown}
+        onKeyDown={onKeyDown}
         className={dragging ? 'twk-seg dragging' : 'twk-seg'}
       >
         <div
@@ -315,8 +348,20 @@ function TweakRadio({ label, value, options, onChange }) {
             width: `calc((100% - 4px) / ${n})`,
           }}
         />
-        {opts.map((o) => (
-          <button key={o.value} type="button" role="radio" aria-checked={o.value === value}>
+        {opts.map((o, i) => (
+          <button
+            key={o.value}
+            ref={(node) => {
+              buttonsRef.current[i] = node
+            }}
+            type="button"
+            role="radio"
+            aria-checked={o.value === value}
+            tabIndex={i === idx ? 0 : -1}
+            onClick={() => {
+              if (o.value !== valueRef.current) onChange(o.value)
+            }}
+          >
             {o.label}
           </button>
         ))}

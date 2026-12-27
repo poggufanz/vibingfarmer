@@ -81,3 +81,55 @@ describe('fetchApyHistory cache gate', () => {
     }
   })
 })
+
+describe('fetchApyHistory timeout handling', () => {
+  beforeEach(() => _test.clear())
+
+  it('keeps the timeout active while reading the response body', async () => {
+    const originalFetch = globalThis.fetch
+    vi.useFakeTimers()
+    try {
+      let signal
+      let rejectBody
+      const fetchImpl = vi.fn((_url, init) => {
+        signal = init.signal
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            new Promise((_, reject) => {
+              rejectBody = reject
+            }),
+        })
+      })
+      globalThis.fetch = fetchImpl
+      const request = fetchApyHistory('stalled-body')
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(signal).toBeTruthy()
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(signal.aborted).toBe(true)
+      rejectBody(new Error('aborted'))
+      await expect(request).resolves.toBeNull()
+      fetchImpl.mockResolvedValueOnce(ok([{ apy: 4 }]))
+      await expect(fetchApyHistory('stalled-body')).resolves.toEqual([{ apy: 4 }])
+    } finally {
+      vi.useRealTimers()
+      globalThis.fetch = originalFetch
+    }
+  })
+})
+
+describe('fetchApyHistory payload validation', () => {
+  beforeEach(() => _test.clear())
+
+  it('returns null instead of slicing a non-array data value', async () => {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn(async () => ok('not-an-array'))
+    try {
+      await expect(fetchApyHistory('bad-shape')).resolves.toBeNull()
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+})

@@ -195,6 +195,38 @@ describe('proveCurrentAllowance - getLatestLedger outage never rejects the promi
     })
   })
 
+  test('a throwing allowance event scan resolves to unproven, never rejects', async () => {
+    const syncEvents = vi.fn(async () => {
+      throw new Error('event scan failed')
+    })
+    await expect(proveCurrentAllowance(baseDeps({ syncEvents }))).resolves.toEqual({
+      proven: false,
+      reason: 'gapped',
+      proof: null,
+    })
+  })
+
+  test('a throwing second allowance event scan after L2 resolves to unproven', async () => {
+    let latestCall = 0
+    const getLatestLedger = vi.fn(async () => (++latestCall === 1 ? 1000 : 1010))
+    const syncEvents = vi
+      .fn()
+      .mockResolvedValueOnce({
+        approvals: [ownApproval()],
+        indexedFromLedger: 1000,
+        indexedThroughLedger: 1000,
+        gapFree: true,
+      })
+      .mockRejectedValueOnce(new Error('second scan failed'))
+    await expect(proveCurrentAllowance(baseDeps({ getLatestLedger, syncEvents }))).resolves.toEqual(
+      {
+        proven: false,
+        reason: 'gapped',
+        proof: null,
+      }
+    )
+  })
+
   test('an RPC outage on the L2 capture resolves to unproven, never throws', async () => {
     let n = 0
     const getLatestLedger = vi.fn(async () => {

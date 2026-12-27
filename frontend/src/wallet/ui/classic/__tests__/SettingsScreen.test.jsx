@@ -128,3 +128,48 @@ describe('SettingsScreen — reset requires an explicit, visible confirm step (n
     expect(onReset).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('SettingsScreen — VF API key save truthfulness', () => {
+  it('saves the key and shows the Saved gateway message on success', () => {
+    render(
+      <SettingsScreen
+        onLock={noop}
+        onExport={noop}
+        onReset={noop}
+        autoLockMin={10}
+        onSetAutoLock={noop}
+      />
+    )
+    fireEvent.change(screen.getByLabelText('VF API key (F8 gate)'), {
+      target: { value: 'vf_saved' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(localStorage.getItem('vf_wallet_api_key')).toBe('vf_saved')
+    expect(screen.getByText(/Saved\./)).toBeTruthy()
+  })
+
+  it('does not claim the gateway key was Saved when localStorage throws', () => {
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    try {
+      render(
+        <SettingsScreen
+          onLock={noop}
+          onExport={noop}
+          onReset={noop}
+          autoLockMin={10}
+          onSetAutoLock={noop}
+        />
+      )
+      fireEvent.change(screen.getByLabelText('VF API key (F8 gate)'), {
+        target: { value: 'vf_not_saved' },
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(screen.queryByText(/Saved\./)).toBeNull()
+      expect(screen.queryByText(/now checks via the VF gateway/)).toBeNull()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})

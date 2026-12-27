@@ -2,7 +2,11 @@ import { describe, it, expect, vi } from 'vitest'
 import { getTestUsdc, PER_CALL_BASE_UNITS } from '../faucet.js'
 
 const tok = (n) => BigInt(n) * 10n ** 7n
-const okRes = (hash = 'H') => ({ ok: true, status: 200, json: async () => ({ hash }) })
+const okRes = (hash = 'H') => ({
+  ok: true,
+  status: 200,
+  json: async () => ({ hash, status: 'SUCCESS' }),
+})
 
 describe('getTestUsdc (client loop over the 100-cap faucet)', () => {
   it('loops to reach a >100 amount, one call per 100 cap', async () => {
@@ -48,5 +52,30 @@ describe('getTestUsdc (client loop over the 100-cap faucet)', () => {
     const out = await getTestUsdc({ to: 'GDEST', amount: 0n, fetchImpl })
     expect(out.calls).toBe(1)
     expect(out.dispensed).toBe(PER_CALL_BASE_UNITS)
+  })
+})
+
+describe('getTestUsdc status verification', () => {
+  it('throws on a FAILED transfer status instead of counting it as dispensed', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ hash: 'FAILED-HASH', status: 'FAILED' }),
+    }))
+    await expect(getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })).rejects.toThrow(
+      /FAILED|not confirm/i
+    )
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
+  })
+
+  it('throws on a PENDING transfer status instead of reporting success', async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ hash: 'PENDING-HASH', status: 'PENDING' }),
+    }))
+    await expect(getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })).rejects.toThrow(
+      /PENDING|not confirm/i
+    )
   })
 })

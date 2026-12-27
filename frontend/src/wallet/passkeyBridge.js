@@ -42,14 +42,25 @@ export async function ensureBaseOwner({ connectedAddress, preferLogin = false, d
   }
 
   // A corrupt/tampered record must self-heal into a fresh register ceremony, not crash resolution.
-  let stored = null
+  let legacy = null
   try {
-    stored = JSON.parse(localStorage.getItem(OWNER_KEY) || 'null')
+    legacy = JSON.parse(localStorage.getItem(OWNER_KEY) || 'null')
   } catch {
-    stored = null
+    legacy = null
   }
-  const mode = stored || preferLogin ? 'login' : 'register'
-  const passkeyName = stored?.passkeyName || `vibing-farmer-base-${connectedAddress.slice(0, 8)}`
+  const scoped = readBaseOwner(connectedAddress)
+  const legacyIsRecord = Boolean(legacy && typeof legacy === 'object' && !Array.isArray(legacy))
+  const legacyOwner =
+    legacyIsRecord && typeof legacy.stellarOwner === 'string' ? legacy.stellarOwner : null
+  const legacyProvenSame = legacyIsRecord && legacyOwner === connectedAddress
+  // Old vf_base_owner records had no stellarOwner. They still prove a passkey ceremony existed
+  // (start login), but their passkeyName is unproven and must never be reused across owners.
+  const legacyHintPresent = legacyIsRecord && (legacyOwner == null || legacyProvenSame)
+  const mode = scoped || legacyHintPresent || preferLogin ? 'login' : 'register'
+  const provenLegacyName =
+    legacyProvenSame && typeof legacy.passkeyName === 'string' ? legacy.passkeyName : null
+  const passkeyName =
+    scoped?.passkeyName || provenLegacyName || `vibing-farmer-base-${connectedAddress.slice(0, 8)}`
 
   // Two-way fallback — the OWNER_KEY record is a per-browser hint, not the truth. The truth is
   // the passkey itself (synced/phone-held), and login is DISCOVERABLE: the same credential
@@ -72,13 +83,16 @@ export async function ensureBaseOwner({ connectedAddress, preferLogin = false, d
   }
 
   const ownerMode = 'ceremony'
-  localStorage.setItem(OWNER_KEY, JSON.stringify({ mode: ownerMode, passkeyName }))
+  localStorage.setItem(
+    OWNER_KEY,
+    JSON.stringify({ mode: ownerMode, passkeyName, stellarOwner: connectedAddress })
+  )
   // Persisted separately from OWNER_KEY so the dashboard can read positions (dashboardPositions.js)
   // without ever touching the passkey — only an actual withdraw calls back into this ceremony.
   localStorage.setItem('vf_base_owner_address', account.address)
   // Owner-scoped v2 record (VF Wallet Task 6) — dual-written beside the legacy keys above.
   // Preserves createdAt across a login-mode re-resolution; only updatedAt moves.
-  const existingV2 = readBaseOwner(connectedAddress)
+  const existingV2 = scoped
   const now = Date.now()
   localStorage.setItem(
     baseOwnerStorageKey(connectedAddress),

@@ -118,7 +118,12 @@ export async function proveCurrentAllowance({
   } catch {
     return { proven: false, reason: 'gapped', proof: null }
   }
-  let scan = await scanAllTokens({ receipt, targetLedger: L1, server, storage, syncEvents })
+  let scan
+  try {
+    scan = await scanAllTokens({ receipt, targetLedger: L1, server, storage, syncEvents })
+  } catch {
+    return { proven: false, reason: 'gapped', proof: null }
+  }
 
   // The strict current-allowance read for every budgeted token, capturing RPC failure distinctly
   // (readAllowanceStrict throws rather than coercing to 0 — see grant.js).
@@ -152,7 +157,11 @@ export async function proveCurrentAllowance({
   let boundary = L1
   if (L2 > L1) {
     boundary = L2
-    scan = await scanAllTokens({ receipt, targetLedger: L2, server, storage, syncEvents })
+    try {
+      scan = await scanAllTokens({ receipt, targetLedger: L2, server, storage, syncEvents })
+    } catch {
+      return { proven: false, reason: 'gapped', proof: null }
+    }
   }
   if (!scan.gapFree) return { proven: false, reason: 'gapped', proof: null }
 
