@@ -40,8 +40,23 @@ if [ -n "${USDC_TOKEN:-}" ]; then
   echo "Using external token as vault underlying: $TOKEN (real-yield cutover)"
 else
   ASSET="VFUSD:$ADMIN"
-  stellar contract asset deploy --asset "$ASSET" --source vf-deployer --network "$NET" 2>/dev/null || true
-  TOKEN=$(stellar contract id asset --asset "$ASSET" --network "$NET")
+  if ! stellar contract asset deploy --asset "$ASSET" --source vf-deployer --network "$NET"; then
+    TOKEN=$(stellar contract id asset --asset "$ASSET" --network "$NET" 2>/dev/null) || {
+      echo "ERROR: failed to deploy asset $ASSET and could not derive an existing asset id" >&2
+      exit 1
+    }
+    if ! stellar contract invoke --id "$TOKEN" --source vf-deployer --network "$NET" -- decimals >/dev/null 2>&1; then
+      echo "ERROR: failed to deploy or reach existing asset contract $TOKEN for $ASSET" >&2
+      exit 1
+    fi
+    echo "Asset $ASSET already deployed at $TOKEN"
+  else
+    TOKEN=$(stellar contract id asset --asset "$ASSET" --network "$NET") || {
+      echo "ERROR: asset deploy succeeded but asset id could not be derived for $ASSET" >&2
+      exit 1
+    }
+  fi
+  [ -n "$TOKEN" ] || { echo "ERROR: empty asset contract id for $ASSET" >&2; exit 1; }
 fi
 
 # ---- yield vault (stable-NAV, daily-dividend yield) ----

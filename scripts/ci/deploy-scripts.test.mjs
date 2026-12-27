@@ -37,6 +37,10 @@ if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "id" ] && [ "\${3:-}" = "asset" ]
   exit 0
 fi
 if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "asset" ]; then
+  if [ "\${FAIL_ASSET_DEPLOY:-0}" = "1" ]; then
+    echo "fake asset deploy failure" >&2
+    exit 1
+  fi
   exit 0
 fi
 if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "deploy" ]; then
@@ -47,6 +51,10 @@ if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "deploy" ]; then
   exit 0
 fi
 if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "invoke" ]; then
+  if [ "\${FAIL_ASSET_PROBE:-0}" = "1" ] && [[ " $* " == *" decimals "* ]]; then
+    echo "fake asset probe failure" >&2
+    exit 1
+  fi
   if [ "\${FAIL_AUTHORIZE:-0}" = "1" ] && [[ " $* " == *" authorize "* ]]; then
     echo "fake authorize failure" >&2
     exit 1
@@ -150,7 +158,7 @@ function makeFixture() {
     FAKE_STELLAR_LOG: logFile,
     FAKE_STELLAR_DIR: stateDir,
   }
-  for (const key of ['BLEND_POOL', 'BLEND_USDC', 'USDC_TOKEN', 'KEEPER_ADDRESS', 'FAIL_AUTHORIZE']) {
+  for (const key of ['BLEND_POOL', 'BLEND_USDC', 'USDC_TOKEN', 'KEEPER_ADDRESS', 'FAIL_AUTHORIZE', 'FAIL_ASSET_DEPLOY', 'FAIL_ASSET_PROBE']) {
     delete env[key]
   }
   return { root, env, logFile }
@@ -441,4 +449,41 @@ test('blend roundtrip smoke asserts USDC principal recovery within tolerance', (
   assert.match(source, /python3 - "\$USDC0" "\$USDC1"/)
   assert.match(source, /after \+ 2 < before/)
   assert.match(source, /principal not recovered/)
+})
+
+test('deploy-seed fails when asset deploy fails and no live asset contract exists', () => {
+  const fixture = makeFixture()
+  try {
+    const before = readDeployments(fixture)
+    const result = runBash(fixture, 'scripts/soroban/deploy-seed.sh', [], {
+      FAIL_ASSET_DEPLOY: '1',
+      FAIL_ASSET_PROBE: '1',
+    })
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}\n${result.stderr}`
+    assert.match(output, /failed to deploy or reach existing asset/i)
+    assert.equal(readLog(fixture).includes('--wasm'), false)
+    assert.deepEqual(readDeployments(fixture), before)
+    assertAtomicNoTempFiles(fixture)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
+test('deploy-seed accepts a preexisting live asset contract when deploy reports already deployed', () => {
+  const fixture = makeFixture()
+  try {
+    const result = runBash(fixture, 'scripts/soroban/deploy-seed.sh', [], {
+      FAIL_ASSET_DEPLOY: '1',
+    })
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    const log = readLog(fixture)
+    assert.match(log, /contract invoke .*CASSETTOKEN000000000000000000000000000000000000000000000.* decimals/)
+    const data = readDeployments(fixture)
+    assert.equal(data.vault.address, 'CDEPLOY1')
+    assert.equal(data.vault.token, 'CASSETTOKEN000000000000000000000000000000000000000000000')
+    assert.equal(registryAuthorizeLines(log).length, 1)
+  } finally {
+    cleanup(fixture)
+  }
 })
