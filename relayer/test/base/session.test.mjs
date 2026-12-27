@@ -49,8 +49,8 @@ describe('reconstructSessionClient', () => {
   });
 });
 
-describe('validateMandateBinding default config', () => {
-  it('passes pinned config checks and reaches approval validation when config is omitted', () => {
+describe('validateMandateBinding config requirement', () => {
+  it('fails closed with POLICY_MISMATCH when config is omitted', () => {
     const owner = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
     const sessionPrivateKey = `0x${'11'.repeat(32)}`;
     const result = validateMandateBinding({
@@ -65,7 +65,7 @@ describe('validateMandateBinding default config', () => {
       bindingHash: 'a'.repeat(64),
       now: 1_000,
     });
-    expect(result).toMatchObject({ ok: false, code: 'APPROVAL_MALFORMED' });
+    expect(result).toMatchObject({ ok: false, code: 'POLICY_MISMATCH' });
   });
 });
 
