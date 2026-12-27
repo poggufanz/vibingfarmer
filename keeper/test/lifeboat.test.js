@@ -466,4 +466,14 @@ describe('defaultConfig', () => {
     expect(defaultConfig({ LIFEBOAT_ALL_CLEAR_LEDGERS: '10' }).allClearLedgers).toBe(10);
     expect(defaultConfig({ LIFEBOAT_ALL_CLEAR_LEDGERS: 'nope' }).allClearLedgers).toBe(100);
   });
+  it('ignores empty or whitespace env values instead of zeroing thresholds', () => {
+    expect(defaultConfig({
+      LIFEBOAT_UTIL_ENGAGE_BPS: '',
+      LIFEBOAT_UTIL_RESUME_BPS: '   ',
+      LIFEBOAT_LIQ_DROP_ENGAGE_BPS: '',
+      LIFEBOAT_ORACLE_DIV_ENGAGE_BPS: '',
+      LIFEBOAT_ORACLE_DIV_RESUME_BPS: ' ',
+      LIFEBOAT_ALL_CLEAR_LEDGERS: '',
+    })).toEqual(cfg);
+  });
 });
