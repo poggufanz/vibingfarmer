@@ -742,6 +742,7 @@ export function planPresetWithdraw({
       legs: [],
       excludedAgents: [],
       unknownScopeAgents: [],
+      unknownBalanceAgents: [],
       baseFullUnwindOnly: true,
       baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
     }
@@ -780,6 +781,7 @@ export function planPresetWithdraw({
         legs: [],
         excludedAgents: [],
         unknownScopeAgents: [],
+        unknownBalanceAgents: [],
         baseFullUnwindOnly: true,
         baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
       }
@@ -796,6 +798,7 @@ export function planPresetWithdraw({
       legs: [],
       excludedAgents: [],
       unknownScopeAgents: [],
+      unknownBalanceAgents: [],
       baseFullUnwindOnly: true,
       baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
     }
@@ -816,6 +819,7 @@ export function planPresetWithdraw({
       skipped: 0,
       excludedAgents: [],
       unknownScopeAgents: [],
+      unknownBalanceAgents: [],
       baseFullUnwindOnly: true,
       baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
     }
@@ -824,6 +828,7 @@ export function planPresetWithdraw({
   const eligibleRows = []
   const excludedAgents = []
   const unknownScopeAgents = []
+  const unknownBalanceAgents = []
 
   for (const agent of deduped) {
     if (agent.scopeReadStatus !== 'ok') {
@@ -855,9 +860,15 @@ export function planPresetWithdraw({
     }
 
     const maxUnits = resolveAgentMaxUnits(agent)
-    if (maxUnits != null) {
-      eligibleRows.push({ address: agent.address, maxUnits })
+    if (maxUnits == null) {
+      unknownBalanceAgents.push({
+        address: agent.address,
+        reason: 'balance-unavailable',
+        message: "This agent's withdrawable balance could not be read — retry or use full exit.",
+      })
+      continue
     }
+    eligibleRows.push({ address: agent.address, maxUnits })
   }
 
   if (eligibleRows.length === 0) {
@@ -873,6 +884,7 @@ export function planPresetWithdraw({
       skipped: 0,
       excludedAgents,
       unknownScopeAgents,
+      unknownBalanceAgents,
       baseFullUnwindOnly: true,
       baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
     }
@@ -892,6 +904,7 @@ export function planPresetWithdraw({
       skipped: proportional.skipped,
       excludedAgents,
       unknownScopeAgents,
+      unknownBalanceAgents,
       baseFullUnwindOnly: true,
       baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
     }
@@ -909,6 +922,7 @@ export function planPresetWithdraw({
     skipped: proportional.skipped,
     excludedAgents,
     unknownScopeAgents,
+    unknownBalanceAgents,
     baseFullUnwindOnly: true,
     baseCrossChainAvailable: BASE_CROSS_CHAIN_AVAILABLE,
   }
@@ -956,6 +970,7 @@ export async function recordPartialWithdrawPnl({
   const { applyPartialWithdrawalOutcome = _applyPartialWithdrawalOutcome } = deps
   const syncedPnlHashes = []
   const pnlSyncErrors = []
+  const batchSeen = new Set()
 
   for (const r of results || []) {
     if (!r || !r.agentAddress) continue
@@ -968,8 +983,8 @@ export async function recordPartialWithdrawPnl({
     const evidence = extractConfirmedRedeemEvidence(r)
     if (!evidence || !evidence.redeemHash) continue
     const dedupeKey = `${String(owner || '').toLowerCase()}:${evidence.redeemHash}`
-    if (syncedHashes.has(dedupeKey)) continue
-    syncedHashes.add(dedupeKey)
+    if (syncedHashes.has(dedupeKey) || batchSeen.has(dedupeKey)) continue
+    batchSeen.add(dedupeKey)
 
     const payload = {
       networkId,
@@ -981,6 +996,7 @@ export async function recordPartialWithdrawPnl({
     try {
       if (typeof onRedeemConfirmed === 'function') await onRedeemConfirmed(payload)
       if (typeof syncPnlTx === 'function') await syncPnlTx(payload)
+      syncedHashes.add(dedupeKey)
       syncedPnlHashes.push(evidence.redeemHash)
     } catch (error) {
       pnlSyncErrors.push({

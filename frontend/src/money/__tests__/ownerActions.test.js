@@ -1034,6 +1034,59 @@ describe('planPresetWithdraw (#36 — 25% / 50% / 75% / Max)', () => {
     expect(plan.unknownScopeAgents).toEqual([
       expect.objectContaining({ address: 'CA_UNKNOWN', reason: 'scope-unknown' }),
     ])
+    expect(plan.unknownBalanceAgents).toEqual([])
+  })
+
+  test('exposes active agents with unreadable balances explicitly in unknownBalanceAgents[]', () => {
+    const plan = planPresetWithdraw({
+      agents: [
+        activeAgent('CA_KNOWN', 100_000_000n),
+        {
+          address: 'CA_UNREAD_BAL',
+          scopeReadStatus: 'ok',
+          revoked: false,
+          expiry: NOW_SEC + 3600,
+          maxUnits: null,
+          custodyBreakdown: [],
+        },
+      ],
+      pctBps: 5000,
+      nowSec: NOW_SEC,
+      relayAvailable: true,
+    })
+
+    expect(plan.ok).toBe(true)
+    expect(plan.legs).toEqual([{ agentAddress: 'CA_KNOWN', amountUnits: 50_000_000n }])
+    expect(plan.unknownBalanceAgents).toEqual([
+      expect.objectContaining({
+        address: 'CA_UNREAD_BAL',
+        reason: 'balance-unavailable',
+      }),
+    ])
+
+    // When ONLY unreadable-balance active agents exist, plan fails honestly with no-eligible-agents + unknownBalanceAgents populated.
+    const onlyUnknown = planPresetWithdraw({
+      agents: [
+        {
+          address: 'CA_UNREAD_ONLY',
+          scopeReadStatus: 'ok',
+          revoked: false,
+          expiry: NOW_SEC + 3600,
+          maxUnits: null,
+        },
+      ],
+      pctBps: 2500,
+      nowSec: NOW_SEC,
+      relayAvailable: true,
+    })
+    expect(onlyUnknown.ok).toBe(false)
+    expect(onlyUnknown.reason).toBe('no-eligible-agents')
+    expect(onlyUnknown.unknownBalanceAgents).toEqual([
+      expect.objectContaining({
+        address: 'CA_UNREAD_ONLY',
+        reason: 'balance-unavailable',
+      }),
+    ])
   })
 
   test('preset 10000 bps (Max) routes to full-exit (exit_router.sweep), NOT partialWithdrawMulti, and includes revoked/expired agents', () => {
@@ -1214,6 +1267,72 @@ describe('executePresetPartialWithdraw & PnL idempotency (#36 / #39 readiness)',
         results: multiResult.results,
       })
       expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('750')
+    })
+  })
+
+  test('transient syncPnlTx failure does not poison syncedHashes: retry succeeds and third call is deduplicated', async () => {
+    await withMemoryLocalStorage(async () => {
+      recordDepositLedger(OWNER, {
+        agent: AGENT,
+        shares: '100',
+        assetsIn: '1000',
+        ppsAtDeposit: '10000000',
+        txHash: 'H_DEP_RETRY',
+      })
+
+      const results = [
+        {
+          agentAddress: AGENT,
+          amountUnits: 50_000_000n,
+          ok: true,
+          sharesBefore: 100n,
+          redeemedShares: 50n,
+          redeemHash: 'H_REDEEM_TRANSIENT',
+          transferHash: 'H_TRANSFER_TRANSIENT',
+        },
+      ]
+
+      const syncedHashes = new Set()
+      const syncPnlTx = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('transient network timeout'))
+        .mockResolvedValueOnce(undefined)
+
+      // 1st attempt: syncPnlTx fails transiently -> recorded in pnlSyncErrors, NOT added to syncedHashes.
+      const first = await recordPartialWithdrawPnl({
+        owner: OWNER,
+        results,
+        syncPnlTx,
+        syncedHashes,
+      })
+      expect(first.syncedPnlHashes).toEqual([])
+      expect(first.pnlSyncErrors).toHaveLength(1)
+      expect(first.pnlSyncErrors[0].txHash).toBe('H_REDEEM_TRANSIENT')
+      expect(syncPnlTx).toHaveBeenCalledTimes(1)
+      expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('500')
+
+      // 2nd attempt (retry with same syncedHashes Set): succeeds and adds to syncedHashes; principal unchanged.
+      const second = await recordPartialWithdrawPnl({
+        owner: OWNER,
+        results,
+        syncPnlTx,
+        syncedHashes,
+      })
+      expect(second.syncedPnlHashes).toEqual(['H_REDEEM_TRANSIENT'])
+      expect(second.pnlSyncErrors).toEqual([])
+      expect(syncPnlTx).toHaveBeenCalledTimes(2)
+      expect(loadDepositLedger(OWNER)[0].assetsIn).toBe('500')
+
+      // 3rd attempt (same syncedHashes Set): deduplicated, syncPnlTx not called again.
+      const third = await recordPartialWithdrawPnl({
+        owner: OWNER,
+        results,
+        syncPnlTx,
+        syncedHashes,
+      })
+      expect(third.syncedPnlHashes).toEqual([])
+      expect(third.pnlSyncErrors).toEqual([])
+      expect(syncPnlTx).toHaveBeenCalledTimes(2)
     })
   })
 })

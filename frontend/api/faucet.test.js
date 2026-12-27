@@ -628,5 +628,82 @@ describe('NO_USDC_TRUSTLINE detection', () => {
     expect(caught).toBeInstanceOf(FaucetError)
     expect(caught.code).toBe('NO_USDC_TRUSTLINE')
     expect(caught.statusCode).toBe(400)
+    expect(caught.preSubmit).toBe(true)
+  })
+
+  it('400 NO_USDC_TRUSTLINE refunds D1 recipient and global daily quota so subsequent valid requests keep full quota', async () => {
+    process.env.VF_FAUCET_SECRET = 'SSECRET'
+    process.env.SOROBAN_TOKEN_ADDRESS = 'CTOKEN'
+    const db = faucetD1WithSqlite()
+    const mkReq = (amount) => ({
+      method: 'POST',
+      headers: { origin: 'http://localhost:5173', 'cf-connecting-ip': '198.51.100.77' },
+      body: { action: 'dispense', to: G_ADDR, amount: amount.toString() },
+      env: {
+        VF_DB: db,
+        ALLOWED_ORIGIN: 'http://localhost:5173',
+        VF_FAUCET_SECRET: 'SSECRET',
+        SOROBAN_TOKEN_ADDRESS: 'CTOKEN',
+      },
+    })
+
+    // 1. Pre-submit NO_USDC_TRUSTLINE failure (100 USDC) returns 400 and refunds quota.
+    const res1 = mockRes()
+    await handler(mkReq(tok(100)), res1, {
+      dispense: async () => {
+        throw new FaucetError('Recipient account is missing a USDC trustline', {
+          code: 'NO_USDC_TRUSTLINE',
+          statusCode: 400,
+          preSubmit: true,
+        })
+      },
+    })
+    expect(res1.statusCode).toBe(400)
+    expect(JSON.parse(res1.body)).toMatchObject({ code: 'NO_USDC_TRUSTLINE' })
+    expect(spendTotal(db, G_ADDR)).toBe(0)
+    expect(spendTotal(db, FAUCET_GLOBAL_SPEND_KEY)).toBe(0)
+
+    // 2. Subsequent valid requests still have the full 300/day recipient quota (3 × 100 USDC).
+    for (let i = 0; i < 3; i++) {
+      const resOk = mockRes()
+      await handler(mkReq(tok(100)), resOk, {
+        dispense: async () => ({ hash: `H_OK_${i}`, status: 'SUCCESS' }),
+      })
+      expect(resOk.statusCode).toBe(200)
+      expect(JSON.parse(resOk.body)).toEqual({ hash: `H_OK_${i}`, status: 'SUCCESS' })
+    }
+    expect(spendTotal(db, G_ADDR)).toBe(Number(tok(300)))
+    expect(spendTotal(db, FAUCET_GLOBAL_SPEND_KEY)).toBe(Number(tok(300)))
+  })
+
+  it('post-submit failure (preSubmit: false) does NOT refund D1 quota', async () => {
+    process.env.VF_FAUCET_SECRET = 'SSECRET'
+    process.env.SOROBAN_TOKEN_ADDRESS = 'CTOKEN'
+    const db = faucetD1WithSqlite()
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const res = mockRes()
+    await handler(
+      {
+        method: 'POST',
+        headers: { origin: 'http://localhost:5173', 'cf-connecting-ip': '198.51.100.78' },
+        body: { action: 'dispense', to: G_ADDR, amount: tok(100).toString() },
+        env: {
+          VF_DB: db,
+          ALLOWED_ORIGIN: 'http://localhost:5173',
+          VF_FAUCET_SECRET: 'SSECRET',
+          SOROBAN_TOKEN_ADDRESS: 'CTOKEN',
+        },
+      },
+      res,
+      {
+        dispense: async () => {
+          throw new FaucetError('RPC rejected after send', { preSubmit: false })
+        },
+      }
+    )
+    log.mockRestore()
+    expect(res.statusCode).toBe(502)
+    expect(spendTotal(db, G_ADDR)).toBe(Number(tok(100)))
+    expect(spendTotal(db, FAUCET_GLOBAL_SPEND_KEY)).toBe(Number(tok(100)))
   })
 })

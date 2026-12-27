@@ -225,6 +225,17 @@ function reserveDailyDetailed(to, amount, now = Date.now()) {
   return { ok: true }
 }
 
+function refundDaily(to, amount, now = Date.now()) {
+  if (now - _globalWindowStart <= DAY_MS) {
+    _globalTotal = _globalTotal > amount ? _globalTotal - amount : 0n
+  }
+  const rec = _spent.get(to)
+  if (rec && now - rec.windowStart <= DAY_MS) {
+    const nextTotal = rec.total > amount ? rec.total - amount : 0n
+    _spent.set(to, { total: nextTotal, windowStart: rec.windowStart })
+  }
+}
+
 /**
  * Reserve `amount` for `to` against daily caps. Returns false (and records nothing) if exceeded.
  * DEV-ONLY fallback: plain non-production Vite development without a D1 binding. Rolling
@@ -236,11 +247,12 @@ export function reserveDaily(to, amount, now = Date.now()) {
 }
 
 export class FaucetError extends Error {
-  constructor(message, { code = 'VF_FAUCET_FAILED', statusCode = 502 } = {}) {
+  constructor(message, { code = 'VF_FAUCET_FAILED', statusCode = 502, preSubmit = false } = {}) {
     super(message)
     this.name = 'FaucetError'
     this.code = code
     this.statusCode = statusCode
+    this.preSubmit = Boolean(preSubmit)
   }
 }
 
@@ -301,9 +313,10 @@ export async function dispenseToken({
       throw new FaucetError('Recipient account is missing a USDC trustline', {
         code: 'NO_USDC_TRUSTLINE',
         statusCode: 400,
+        preSubmit: true,
       })
     }
-    throw new FaucetError(`faucet sim failed: ${sim.error}`)
+    throw new FaucetError(`faucet sim failed: ${sim.error}`, { preSubmit: true })
   }
   const prepared = rpc.assembleTransaction(raw, sim).build()
   prepared.sign(kp)
@@ -370,7 +383,9 @@ function ensureFaucetRetryAfter(res, fallback = 60) {
 /**
  * Reserve `amount` for `to`: durable D1 caps whenever a binding is available, dev-only
  * in-memory reserveDaily otherwise. Sends 429 (cap) or 503 (fail-closed without VF_DB in
- * Pages/prod/staging) with Retry-After and returns false when nothing may be dispensed.
+ * Pages/prod/staging) with Retry-After and returns null when nothing may be dispensed.
+ * Returns a `{ refund }` handle on success so pre-submit failures (e.g. simulation failure /
+ * NO_USDC_TRUSTLINE) can compensate the reservation without burning daily quota.
  */
 async function reserveSpend(req, res, to, amount) {
   const now = Date.now()
@@ -378,7 +393,7 @@ async function reserveSpend(req, res, to, amount) {
   if (!db) {
     if (faucetHasPagesEnv(req) || faucetProduction(req)) {
       faucetUnavailable(res, 60, 'FAUCET_UNAVAILABLE')
-      return false
+      return null
     }
     const devOut = reserveDailyDetailed(to, amount, now)
     if (!devOut.ok) {
@@ -397,16 +412,23 @@ async function reserveSpend(req, res, to, amount) {
           'FAUCET_RECIPIENT_DAILY_CAP'
         )
       }
-      return false
+      return null
     }
-    return true
+    let refunded = false
+    return {
+      async refund() {
+        if (refunded) return
+        refunded = true
+        refundDaily(to, amount, now)
+      },
+    }
   }
   let out
   try {
     out = await reserveSpendDurable(to, amount, { db, now })
   } catch {
     faucetUnavailable(res, 60, 'FAUCET_UNAVAILABLE')
-    return false
+    return null
   }
   if (!out.ok) {
     if (out.scope === 'global') {
@@ -419,12 +441,23 @@ async function reserveSpend(req, res, to, amount) {
     } else {
       tooMany(res, 'Daily faucet cap reached', out.retryAfterSecs, 'FAUCET_RECIPIENT_DAILY_CAP')
     }
-    return false
+    return null
   }
-  return true
+  const windowStartMs = Math.floor(now / DAY_MS) * DAY_MS
+  const amountNum = Number(amount)
+  let refunded = false
+  return {
+    async refund() {
+      if (refunded) return
+      refunded = true
+      const refundNow = Date.now()
+      await compensateSpend(db, String(to), windowStartMs, amountNum, refundNow)
+      await compensateSpend(db, FAUCET_GLOBAL_SPEND_KEY, windowStartMs, amountNum, refundNow)
+    },
+  }
 }
 
-export default async function handler(req, res) {
+export default async function handler(req, res, { dispense = dispenseToken } = {}) {
   if (req.method !== 'POST') {
     res.statusCode = 405
     return res.end(JSON.stringify({ error: 'Method not allowed' }))
@@ -445,6 +478,7 @@ export default async function handler(req, res) {
       configured: false,
     })
   }
+  let reservation = null
   try {
     let body
     try {
@@ -475,7 +509,8 @@ export default async function handler(req, res) {
     const parsedAmount = hasAmount ? parseAmount(body.amount) : 0n
     if (hasAmount && parsedAmount === null) return bad(res, 'Invalid amount')
     const amount = clampAmount(parsedAmount ?? 0n)
-    if (!(await reserveSpend(req, res, body.to, amount))) return
+    reservation = await reserveSpend(req, res, body.to, amount)
+    if (!reservation) return
     const sdk = {
       Keypair: mod.Keypair,
       TransactionBuilder: mod.TransactionBuilder,
@@ -486,7 +521,7 @@ export default async function handler(req, res) {
       rpc: mod.rpc,
     }
     const rpcServer = new mod.rpc.Server(RPC_URL(req))
-    const out = await dispenseToken({
+    const out = await dispense({
       secret,
       token,
       to: body.to,
@@ -497,6 +532,11 @@ export default async function handler(req, res) {
     })
     return res.end(JSON.stringify(out))
   } catch (err) {
+    // Only refund when the error happened strictly before tx submission (e.g. simulation
+    // failure / NO_USDC_TRUSTLINE). Never refund after broadcast may have occurred.
+    if (err instanceof FaucetError && err.preSubmit === true && reservation) {
+      await reservation.refund()
+    }
     if (err instanceof FaucetError && err.statusCode === 400 && err.code === 'NO_USDC_TRUSTLINE') {
       res.statusCode = 400
       return res.end(
