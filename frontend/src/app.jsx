@@ -132,9 +132,11 @@ import {
 } from './store/positionsStore.js'
 import { getViewAsAddress } from './dev/viewAs.js'
 import {
+  canStartCouncilAiAttempt,
   diffMarket,
   fastReeval,
   loadLatestSnapshot,
+  recordCouncilAiAttempt,
   saveSnapshot,
 } from './strategy/councilMonitor.js'
 import SkillDrawer from './components/SkillDrawer.jsx'
@@ -1546,6 +1548,7 @@ const App = () => {
   strategyRef.current = strategy
   const marketLiveRef = useR(marketLive)
   marketLiveRef.current = marketLive
+  const councilAiInFlightRef = useR(new Set())
   const handleAgentEventRef = useR(null)
   // vf-autofarm KeeperPanel state — populated by the SAME 15s poll that already fetches
   // keeper events below (keeperLedgerRef), never a second interval.
@@ -1887,16 +1890,12 @@ const App = () => {
         currentSettings.riskMonitoring &&
         Object.keys(currentPositions).length
       ) {
-        try {
-          const apyByVault = {}
-          for (const addr of Object.keys(currentPositions)) {
-            const meta = VAULT_CATALOG.find((v) => v.address.toLowerCase() === addr.toLowerCase())
-            if (meta?.apy) apyByVault[addr] = meta.apy
-          }
-          await runCouncilMonitorCheck(currentSettings, apyByVault)
-        } catch (e) {
-          console.warn('[council] monitor check failed:', e)
+        const apyByVault = {}
+        for (const addr of Object.keys(currentPositions)) {
+          const meta = VAULT_CATALOG.find((v) => v.address.toLowerCase() === addr.toLowerCase())
+          if (meta?.apy) apyByVault[addr] = meta.apy
         }
+        scheduleCouncilMonitorCheck(currentSettings, apyByVault, captured)
       }
     }
     // ponytail: 15s poll. A Soroban event subscription would make it instant if needed.
@@ -1978,7 +1977,7 @@ const App = () => {
       // 15s poll handles council monitor even without strategy (page refresh).
       // Only run the check here when a strategy exists (normal session flow).
       if (strategy?.agents?.length) {
-        runCouncilMonitorCheck(settings, ev.apyByVault)
+        scheduleCouncilMonitorCheck(settings, ev.apyByVault)
       }
       return
     }
@@ -2499,7 +2498,27 @@ const App = () => {
     }
   }
 
-  const runCouncilMonitorCheck = async (settings, apyByVault = {}) => {
+  const scheduleCouncilMonitorCheck = (settings, apyByVault = {}, capturedAccount) => {
+    const account = capturedAccount || activeAccountRef.current
+    if (!account?.address || account !== activeAccountRef.current) return
+    const key = account.address.toLowerCase()
+    const inFlight = councilAiInFlightRef.current
+    if (inFlight.has(key)) return
+    if (!canStartCouncilAiAttempt(account.address)) return
+    inFlight.add(key)
+    Promise.resolve(runCouncilMonitorCheck(settings, apyByVault, account))
+      .catch((e) => {
+        console.warn('[council] monitor check failed:', e)
+      })
+      .finally(() => {
+        inFlight.delete(key)
+      })
+  }
+
+  const runCouncilMonitorCheck = async (settings, apyByVault = {}, capturedAccount) => {
+    const account = capturedAccount || activeAccountRef.current
+    if (!account?.address || account !== activeAccountRef.current) return
+    const isCurrentAccount = () => account === activeAccountRef.current
     const currentStrategy = strategyRef.current
     const currentPositions = agentDataRef.current.positions
     if (!currentStrategy?.agents?.length && Object.keys(currentPositions).length === 0) return
@@ -2518,11 +2537,15 @@ const App = () => {
     const safeLevel =
       !currentStrategy?.agents?.length && diff.level === 'full' ? 'fast' : diff.level
     if (safeLevel === 'skip') return
+    if (!isCurrentAccount()) return
+    if (!canStartCouncilAiAttempt(account.address)) return
+    recordCouncilAiAttempt(account.address)
 
     if (safeLevel === 'fast') {
       const result = await fastReeval(currentStrategy, snapshot?.result || null, currentData, {
         devApiKey: devApiKey || null,
       })
+      if (!isCurrentAccount()) return
       if (result.passed) {
         saveSnapshot(result, currentData)
         if (settings.autoApprove) return
@@ -2573,6 +2596,7 @@ const App = () => {
           maxIterations: settings.maxIterations || 5,
           convergenceThreshold: 0.15,
         })
+        if (!isCurrentAccount()) return
         saveSnapshot(result, currentData)
         addLog({
           event: result.verdict === 'keep' ? 'OrchestratorPlanned' : 'AgentFailed',

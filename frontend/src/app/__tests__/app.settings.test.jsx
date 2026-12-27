@@ -23,6 +23,7 @@ const harness = vi.hoisted(() => ({
   getMandateStatus: vi.fn(async () => null),
   checkRelayerHealth: vi.fn(async () => false),
   fastReeval: vi.fn(async () => ({ passed: true, confidence: 0.9 })),
+  saveSnapshot: vi.fn(),
 }))
 
 const ACCOUNT_A = `G${'A'.repeat(55)}`
@@ -209,7 +210,7 @@ vi.mock('../../strategy/councilMonitor.js', async (importOriginal) => {
   return {
     ...actual,
     loadLatestSnapshot: vi.fn(() => null),
-    saveSnapshot: vi.fn(),
+    saveSnapshot: (...args) => harness.saveSnapshot(...args),
     fastReeval: (...args) => harness.fastReeval(...args),
   }
 })
@@ -242,6 +243,7 @@ import { SOROBAN_ACTIVE_VAULT_ADDRESS } from '../../stellar/config.js'
 import { readLifeboatState, readSupplyAprBps } from '../../stellar/vaultReads.js'
 import { discoverOwnerScopes } from '../../stellar/ownerDiscovery.js'
 import { loadDeviceBasePositions } from '../../base/dashboardPositions.js'
+import { recordCouncilAiAttempt } from '../../strategy/councilMonitor.js'
 
 beforeEach(() => {
   localStorage.clear()
@@ -261,6 +263,7 @@ beforeEach(() => {
   grantHarness.revokeGrant.mockReset().mockResolvedValue({ hash: 'HREVOKE', status: 'SUCCESS' })
   grantHarness.clearResume.mockReset()
   harness.fastReeval.mockReset().mockResolvedValue({ passed: true, confidence: 0.9 })
+  harness.saveSnapshot.mockReset()
   readLifeboatState.mockReset().mockResolvedValue(null)
   readSupplyAprBps.mockReset().mockResolvedValue(null)
   discoverOwnerScopes.mockReset()
@@ -527,6 +530,9 @@ describe('App hidden-tab polling split (Stitch 14 correction)', () => {
       grantHarness.loadActiveGrant.mockClear()
       readSupplyAprBps.mockClear()
       loadDeviceBasePositions.mockClear()
+      // Let the AI cooldown expire before hiding so this still proves the hidden monitor
+      // attempts exactly one new AI check once allowed, while the next hidden tick stays gated.
+      recordCouncilAiAttempt(ACCOUNT_A, Date.now() - 16 * 60 * 1000)
 
       await act(async () => {
         setDocumentVisibility('hidden')
@@ -537,7 +543,7 @@ describe('App hidden-tab polling split (Stitch 14 correction)', () => {
       await flushAsync()
 
       expect(readLifeboatState).toHaveBeenCalledTimes(2)
-      expect(harness.fastReeval).toHaveBeenCalledTimes(2)
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
       expect(discoverOwnerScopes).not.toHaveBeenCalled()
       expect(grantHarness.loadActiveGrant).not.toHaveBeenCalled()
       expect(readSupplyAprBps).not.toHaveBeenCalled()
@@ -558,6 +564,228 @@ describe('App hidden-tab polling split (Stitch 14 correction)', () => {
       view.unmount()
     } finally {
       setDocumentVisibility('visible')
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('App council monitor AI cooldown (Stitch final)', () => {
+  async function flushAsync(turns = 8) {
+    for (let i = 0; i < turns; i += 1) {
+      await act(async () => {
+        await Promise.resolve()
+      })
+    }
+  }
+
+  async function settleMount() {
+    await flushAsync()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await flushAsync()
+  }
+
+  function seedPositions(account = ACCOUNT_A) {
+    localStorage.setItem(
+      `yv_positions_${account.toLowerCase()}`,
+      JSON.stringify({
+        [SOROBAN_ACTIVE_VAULT_ADDRESS]: { vaultName: 'Test Vault', balance: '10000000' },
+      })
+    )
+  }
+
+  it('makes exactly one AI call while the AI keeps failing for 10 minutes', async () => {
+    vi.useFakeTimers()
+    try {
+      seedPositions()
+      harness.fastReeval.mockResolvedValue({
+        passed: false,
+        error: 'AI unavailable',
+        confidence: 0,
+      })
+      const view = renderApp('/home')
+      await settleMount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('allows exactly one new AI attempt after 15 minutes and keeps the cooldown across remount', async () => {
+    vi.useFakeTimers()
+    try {
+      seedPositions()
+      harness.fastReeval.mockResolvedValue({ passed: false, error: 'AI unavailable' })
+      let view = renderApp('/home')
+      await settleMount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      view.unmount()
+      await flushAsync()
+      harness.fastReeval.mockClear()
+
+      view = renderApp('/home')
+      await settleMount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).not.toHaveBeenCalled()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15 * 60 * 1000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the cooldown per account', async () => {
+    vi.useFakeTimers()
+    try {
+      seedPositions(ACCOUNT_A)
+      seedPositions(ACCOUNT_B)
+      harness.fastReeval.mockResolvedValue({ passed: false, error: 'AI unavailable' })
+      const view = renderApp('/home')
+      await settleMount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        harness.accountListener({ ...harness.account, address: ACCOUNT_B, epoch: 10 })
+      })
+      await flushAsync()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(2)
+
+      await act(async () => {
+        harness.accountListener({ ...harness.account, address: ACCOUNT_A, epoch: 11 })
+      })
+      await flushAsync()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(2)
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps reading Lifeboat state every 15s while a council AI call hangs', async () => {
+    vi.useFakeTimers()
+    try {
+      seedPositions()
+      const pending = deferred()
+      harness.fastReeval.mockReturnValue(pending.promise)
+      const view = renderApp('/home')
+      await settleMount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      readLifeboatState.mockClear()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000)
+      })
+      await flushAsync()
+      expect(readLifeboatState).toHaveBeenCalledTimes(3)
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      view.unmount()
+      pending.resolve({ passed: false, error: 'late' })
+      await flushAsync()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('discards an in-flight AI result after the account switches', async () => {
+    vi.useFakeTimers()
+    try {
+      seedPositions()
+      const pending = deferred()
+      harness.fastReeval.mockReturnValue(pending.promise)
+      const view = renderApp('/home')
+      await settleMount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        harness.accountListener({ ...harness.account, address: ACCOUNT_B, epoch: 10 })
+      })
+      await flushAsync()
+      harness.saveSnapshot.mockClear()
+
+      await act(async () => {
+        pending.resolve({ passed: true, confidence: 0.9 })
+        await pending.promise
+      })
+      await flushAsync()
+      expect(harness.saveSnapshot).not.toHaveBeenCalled()
+      view.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('discards an in-flight AI result after unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      seedPositions()
+      const pending = deferred()
+      harness.fastReeval.mockReturnValue(pending.promise)
+      const view = renderApp('/home')
+      await settleMount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000)
+      })
+      await flushAsync()
+      expect(harness.fastReeval).toHaveBeenCalledTimes(1)
+
+      view.unmount()
+      harness.saveSnapshot.mockClear()
+      pending.resolve({ passed: true, confidence: 0.9 })
+      await flushAsync()
+      expect(harness.saveSnapshot).not.toHaveBeenCalled()
+    } finally {
       vi.useRealTimers()
     }
   })

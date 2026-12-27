@@ -568,3 +568,49 @@ describe('councilDebate carries simulation VaR/CVaR forward', () => {
     expect(result.CVaR).toBe(-2.5)
   })
 })
+
+describe('buildDebateInput — null strategy on a fresh page with positions', () => {
+  it('does not throw and does not invent zero amounts, vault counts, or yield', () => {
+    const input = buildDebateInput(null, null)
+    expect(input.amountUsdc).toBeNull()
+    expect(input.numVaults).toBeNull()
+    expect(input.blendedApy).toBeNull()
+    expect(input.projectedAnnualUsdc).toBeNull()
+    expect(input.projection).toEqual({ state: 'unavailable', value: null })
+    expect(input.vaults).toEqual([])
+  })
+})
+
+describe('fastReeval — null strategy prompts stay honest', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('does not throw and never fabricates zeros or a default risk tier for missing strategy data', async () => {
+    const bodies = []
+    let call = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url, init) => {
+        bodies.push(String(init?.body || ''))
+        call += 1
+        return aiResponse(call === 1 ? rawRisk('HOLD', 0.5, true) : rawValidator(true, 0.5))
+      })
+    )
+    const result = await fastReeval(null, null, {
+      apyByVault: { CVAULT: 4.8 },
+      turbulence: 'calm',
+      gasGwei: 10,
+      estimatedVaR: null,
+      estimatedCVaR: null,
+    })
+    expect(result.passed).toBe(true)
+    expect(bodies).toHaveLength(2)
+    for (const body of bodies) {
+      expect(body).not.toMatch(/Proposed deposit: 0 USDC across 0 vault/)
+      expect(body).not.toMatch(/Profile risk: medium/)
+    }
+    expect(bodies[0]).not.toMatch(/Max drawdown: 0%/)
+    expect(bodies[0]).toMatch(/not available|no strategy/i)
+  })
+})

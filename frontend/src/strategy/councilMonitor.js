@@ -3,6 +3,60 @@ import { buildDebateInput, DEBATE_SYSTEM, summarizeToSentence } from './councilR
 
 const STORAGE_KEY = 'yv_council_snapshot'
 const MAX_HISTORY = 20
+const ATTEMPT_KEY_PREFIX = 'yv_council_ai_last_attempt_'
+
+export const COUNCIL_AI_COOLDOWN_MS = 15 * 60 * 1000
+
+function attemptStorageKey(address) {
+  return `${ATTEMPT_KEY_PREFIX}${String(address || 'unknown').toLowerCase()}`
+}
+
+function readStorage(key) {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    return localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(key, value) {
+  try {
+    if (typeof localStorage === 'undefined') return
+    localStorage.setItem(key, value)
+  } catch {
+    /* localStorage full or unavailable */
+  }
+}
+
+export function loadCouncilAiAttemptAt(address) {
+  const raw = readStorage(attemptStorageKey(address))
+  if (raw == null) return null
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
+export function recordCouncilAiAttempt(address, attemptedAt = Date.now()) {
+  writeStorage(attemptStorageKey(address), String(attemptedAt))
+}
+
+export function councilAiCooldownRemaining(
+  address,
+  now = Date.now(),
+  cooldownMs = COUNCIL_AI_COOLDOWN_MS
+) {
+  const lastAttempt = loadCouncilAiAttemptAt(address)
+  if (lastAttempt == null) return 0
+  return Math.max(0, lastAttempt + cooldownMs - now)
+}
+
+export function canStartCouncilAiAttempt(
+  address,
+  now = Date.now(),
+  cooldownMs = COUNCIL_AI_COOLDOWN_MS
+) {
+  return councilAiCooldownRemaining(address, now, cooldownMs) === 0
+}
 
 export function saveSnapshot(result, marketData) {
   const entry = {
@@ -134,22 +188,34 @@ export async function fastReeval(strategy, input, currentData, deps = {}) {
     probProfit: currentData.probProfit,
   })
 
+  const proposedDeposit =
+    debateInput.amountUsdc != null && debateInput.numVaults != null
+      ? `${debateInput.amountUsdc} USDC across ${debateInput.numVaults} vault(s)`
+      : 'not available (no active strategy)'
+  const apySnapshot =
+    currentData.apyByVault && Object.keys(currentData.apyByVault).length
+      ? JSON.stringify(currentData.apyByVault)
+      : 'not available'
+  const maxDrawdown =
+    currentData.maxDrawdown != null ? `${currentData.maxDrawdown}%` : 'not available'
+  const riskTier = debateInput.riskTier ?? 'not available'
+
   const riskCompRules = ROLE_RULES['risk-compliance'] || []
   const riskCompAllowedIds = riskCompRules.map((r) => r.id)
 
   const riskCompResult = await riskComplianceVerdict({
     systemPrompt: DEBATE_SYSTEM['risk-compliance'],
-    userPrompt: `Proposed deposit: ${debateInput.amountUsdc} USDC across ${debateInput.numVaults} vault(s)
-Market regime: ${currentData.turbulence || 'calm'}
-Max drawdown: ${currentData.maxDrawdown ?? 0}%
-Profile risk: ${debateInput.riskTier}
+    userPrompt: `Proposed deposit: ${proposedDeposit}
+Market regime: ${currentData.turbulence || 'not available'}
+Max drawdown: ${maxDrawdown}
+Profile risk: ${riskTier}
 
 Previous council verdict: ${input?.verdict || 'keep'}
 Permission: ${input?.permissionSentence || 'none'}
 
-Current market data: APY per vault = ${JSON.stringify(currentData.apyByVault)}
-VaR: ${currentData.estimatedVaR ?? 'n/a'}
-CVaR: ${currentData.estimatedCVaR ?? 'n/a'}
+Current market data: APY per vault = ${apySnapshot}
+VaR: ${currentData.estimatedVaR ?? 'not available'}
+CVaR: ${currentData.estimatedCVaR ?? 'not available'}
 
 Has anything changed materially? Is the previous permission still safe?`,
     allowedRuleIds: riskCompAllowedIds,
@@ -188,15 +254,15 @@ Has anything changed materially? Is the previous permission still safe?`,
 
   const validatorResult = await validatorVerdict({
     systemPrompt: DEBATE_SYSTEM.validator,
-    userPrompt: `Proposed deposit: ${debateInput.amountUsdc} USDC across ${debateInput.numVaults} vault(s)
-Expected value (30d): ${currentData.expectedValue ?? 'n/a'} USDC
-VaR: ${currentData.estimatedVaR ?? 'n/a'} USDC
-CVaR: ${currentData.estimatedCVaR ?? 'n/a'} USDC
-Probability of profit: ${currentData.probProfit != null ? (currentData.probProfit * 100).toFixed(1) : 'n/a'}%
+    userPrompt: `Proposed deposit: ${proposedDeposit}
+Expected value (30d): ${currentData.expectedValue != null ? `${currentData.expectedValue} USDC` : 'not available'}
+VaR: ${currentData.estimatedVaR != null ? `${currentData.estimatedVaR} USDC` : 'not available'}
+CVaR: ${currentData.estimatedCVaR != null ? `${currentData.estimatedCVaR} USDC` : 'not available'}
+Probability of profit: ${currentData.probProfit != null ? `${(currentData.probProfit * 100).toFixed(1)}%` : 'not available'}
 
 Previous permission: ${input?.permissionSentence || 'none'}
 
-Are these numbers still consistent? Does the VaR/CVaR stay within acceptable range for a ${debateInput.riskTier} risk profile?`,
+Are these numbers still consistent? Does the VaR/CVaR stay within acceptable range for a ${riskTier} risk profile?`,
     devApiKey: deps.devApiKey || null,
     signal: deps.signal || null,
   })
