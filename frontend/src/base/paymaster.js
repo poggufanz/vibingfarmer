@@ -6,7 +6,8 @@
 // wiring, rather than each hand-rolling it.
 import { http } from 'viem'
 import { createZeroDevPaymasterClient, createKernelAccountClient } from '@zerodev/sdk'
-import { BASE_CHAIN, zerodevRpcUrl, ZERODEV_PROJECT_ID } from './config.js'
+import { BASE_CHAIN } from './sdkChain.js'
+import { zerodevRpcUrl, ZERODEV_PROJECT_ID } from './config.js'
 
 /**
  * @param {{ account: object, publicClient: object, projectId?: string, deps?: { makePaymasterClient?: Function, makeAccountClient?: Function } }} p

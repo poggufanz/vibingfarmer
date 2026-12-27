@@ -126,9 +126,9 @@ export async function setupBaseMandate({ connectedAddress, deps = {} }) {
     cryptoImpl = globalThis.crypto,
     storage = typeof localStorage !== 'undefined' ? localStorage : null,
   } = deps
+  const createMandateImpl = createMandate ?? (await import('../wallet/mandate.js')).createMandate
   const owner = await ensureBaseOwner({ connectedAddress })
   const expiry = Math.floor(Date.now() / 1000) + MANDATE_WINDOW_SECONDS
-  const createMandateImpl = createMandate ?? (await import('../wallet/mandate.js')).createMandate
   const mandate = await createMandateImpl({
     kernelAccount: owner.kernelAccount,
     publicClient: owner.publicClient,

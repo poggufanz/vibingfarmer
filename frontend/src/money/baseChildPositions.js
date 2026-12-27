@@ -19,7 +19,7 @@
 // normalizeBaseChildren just takes "an array in" (the full concatenation of every page, whenever
 // pagination exists) and is provably order-independent; it never fetches, never pages, never
 // touches store.js/associations.js.
-import { ERC20_ABI, ERC4626_ABI, BASE_CHAIN } from '../base/config.js'
+import { ERC20_ABI, ERC4626_ABI, BASE_CHAIN_ID } from '../base/config.js'
 
 const TERMINAL_BASE_STATUSES = new Set(['deposited', 'held'])
 
@@ -64,7 +64,7 @@ function groupKeyFor(child) {
   const kernel = String(child.kernelAddress ?? '').toLowerCase()
   const vault = String(child.poolAddress ?? '').toLowerCase()
   const asset = String(child.amount?.token ?? '').toLowerCase()
-  return `${BASE_CHAIN.id}:${kernel}:${vault}:${asset}`
+  return `${BASE_CHAIN_ID}:${kernel}:${vault}:${asset}`
 }
 
 const byString = (a, b) => (a < b ? -1 : a > b ? 1 : 0)

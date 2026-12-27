@@ -28,11 +28,11 @@ import {
 } from '@zerodev/webauthn-key'
 import { encodeAbiParameters } from 'viem'
 import {
-  BASE_CHAIN,
   BASE_SEPOLIA_RPC_URL,
   ZERODEV_PASSKEY_SERVER_URL,
   ZERODEV_PASSKEY_RP_ID,
 } from '../base/config.js'
+import { BASE_CHAIN } from '../base/sdkChain.js'
 import { createGaslessKernelClient } from '../base/paymaster.js'
 import {
   requireCanonicalUserOperationHash,

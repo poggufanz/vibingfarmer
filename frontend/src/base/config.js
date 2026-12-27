@@ -3,47 +3,13 @@
 // use on a missing/malformed address rather than silently building against nothing. Every
 // address here is a VITE_ env override synced from deployments/base-sepolia.json (SP1) — see
 // docs/deploy-checklist.md for the sync step.
-import { keccak_256 } from '@noble/hashes/sha3'
+import { getAddress } from 'viem'
 import { RECORDED_BASE_DEPLOYMENT } from './deploymentFacts.js'
 
-// Lightweight chain descriptor for Base Sepolia (chainId 84532). Kept as a plain object so the
-// eager app graph never imports viem just to read BASE_CHAIN.id or validate an address; the
-// Base/ZeroDev SDK chunks consume this same descriptor when a Base ceremony actually runs.
-export const BASE_CHAIN = Object.freeze({
-  id: 84532,
-  network: 'base-sepolia',
-  name: 'Base Sepolia',
-  nativeCurrency: { name: 'Sepolia Ether', symbol: 'ETH', decimals: 18 },
-  rpcUrls: { default: { http: ['https://sepolia.base.org'] } },
-  blockExplorers: {
-    default: {
-      name: 'Basescan',
-      url: 'https://sepolia.basescan.org',
-      apiUrl: 'https://api-sepolia.basescan.org/api',
-    },
-  },
-  testnet: true,
-  sourceId: 11155111,
-})
-
-const ADDRESS_HEX_RE = /^0x[0-9a-fA-F]{40}$/
-const ADDRESS_ASCII = new TextEncoder()
-
-// EIP-55 checksum normalization matching viem's getAddress for the eager validation paths.
-function getAddress(address) {
-  if (typeof address !== 'string' || !ADDRESS_HEX_RE.test(address)) {
-    throw new Error(`Invalid address: ${String(address)}`)
-  }
-  const lower = address.slice(2).toLowerCase()
-  const digest = keccak_256(ADDRESS_ASCII.encode(lower))
-  let checksummed = '0x'
-  for (let index = 0; index < lower.length; index += 1) {
-    const char = lower[index]
-    const nibble = index % 2 === 0 ? digest[index >> 1] >> 4 : digest[index >> 1] & 0xf
-    checksummed += nibble >= 8 ? char.toUpperCase() : char
-  }
-  return checksummed
-}
+// Numeric Base Sepolia chain id for eager callers that only need the id. The full viem chain
+// object (contracts/formatters/serializers) lives in ./sdkChain.js and is imported only by the
+// lazy Base/ZeroDev SDK modules.
+export const BASE_CHAIN_ID = 84532
 export const ENTRY_POINT_VERSION = '0.7'
 // Kernel v3.1 — the version spikes/smart-sessions/session-test.mjs proved the drain-proof
 // session policy against (SP0-GATE.md). Do not bump without re-running that gate.
@@ -332,7 +298,7 @@ export const BASE_SEPOLIA_RPC_URL =
   import.meta.env?.VITE_BASE_SEPOLIA_RPC_URL || 'https://sepolia.base.org'
 
 // ZeroDev's unified v3 RPC serves as BOTH bundler and paymaster transport (proven in SP0).
-export function zerodevRpcUrl(chainId = BASE_CHAIN.id, projectId = ZERODEV_PROJECT_ID) {
+export function zerodevRpcUrl(chainId = BASE_CHAIN_ID, projectId = ZERODEV_PROJECT_ID) {
   if (!projectId) {
     throw new Error('VITE_ZERODEV_PROJECT_ID is missing. See docs/deploy-checklist.md.')
   }

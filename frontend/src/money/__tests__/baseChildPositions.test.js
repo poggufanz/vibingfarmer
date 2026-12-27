@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { normalizeBaseChildren, readBasePositions } from '../baseChildPositions.js'
-import { BASE_CHAIN } from '../../base/config.js'
+import { BASE_CHAIN_ID } from '../../base/config.js'
 import { BASE_POOL_CATALOG } from '../../config.js'
 
 const KERNEL = '0xKERNEL'
@@ -176,7 +176,7 @@ describe('normalizeBaseChildren', () => {
     const upper = child({ allocationId: 'run2:a', kernelAddress: '0xABC', poolAddress: POOL_A })
     const out = normalizeBaseChildren([lower, upper])
     expect(out.groups).toHaveLength(1)
-    expect(out.groups[0].groupKey).toBe(`${BASE_CHAIN.id}:0xabc:${POOL_A.toLowerCase()}:usdc`)
+    expect(out.groups[0].groupKey).toBe(`${BASE_CHAIN_ID}:0xabc:${POOL_A.toLowerCase()}:usdc`)
   })
 
   it('passes a large reported units string through unchanged (no arithmetic happens in normalizeBaseChildren itself)', () => {
