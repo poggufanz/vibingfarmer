@@ -536,6 +536,37 @@ describe('HistoryPanel unified activity tab', () => {
   })
 })
 
+
+describe('HistoryPanel absolute timestamps', () => {
+  beforeEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+  })
+
+  it('includes the calendar date so different-day transactions are distinguishable', () => {
+    localStorage.setItem('yv_timestamp_format', JSON.stringify('absolute'))
+    const timestamp = Date.UTC(2026, 4, 30, 17, 0, 18)
+    renderHistory(
+      readResult('current', {
+        transactions: [{ ...localRow, id: 'dated-row', timestamp }],
+      })
+    )
+    const dateText = new Date(timestamp).toLocaleDateString('en-US', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    })
+    const age = document.querySelector('.tx-age')
+    expect(age.textContent).toContain(dateText)
+    expect(age.textContent).toMatch(/\d{2}:\d{2}:\d{2}/)
+  })
+})
+
 describe('HistoryPanel pagination bounds', () => {
   beforeEach(() => vi.clearAllMocks())
 

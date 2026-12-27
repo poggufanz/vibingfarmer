@@ -112,7 +112,10 @@ function formatTime(ts) {
   if (numericTs === null) return 'Unavailable'
   const { timestampFormat } = loadSettings()
   if (timestampFormat === 'absolute') {
-    return new Date(numericTs).toLocaleTimeString('en-US', {
+    return new Date(numericTs).toLocaleString('en-US', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
