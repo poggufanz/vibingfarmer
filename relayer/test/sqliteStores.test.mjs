@@ -484,7 +484,22 @@ describe('Task 11 forward-farm intent canonicalization', () => {
     const stores = createSqliteStores(freshPath(), {
       now: () => 2_000_000_300,
     });
-    const { normalizedIntent, acknowledgement } = finishForwardIntent(stores);
+    const allocation = (allocationId, minShares) => ({
+      allocationId,
+      poolAddress: '0x389250872044368759d3db5c09b2706a6628d4e0',
+      amount: { token: 'USDC', units: '1000000', decimals: 6 },
+      minShares,
+    });
+    const normalizedIntent = forwardIntentFixture({
+      request: {
+        allocations: [
+          allocation('run-42:bridge:aave-v3', '900000'),
+          allocation('run-42:bridge:aave-v3-b', '800000'),
+        ],
+      },
+    });
+    const { acknowledgement } = finishForwardIntent(stores, normalizedIntent);
+    expect(acknowledgement.children).toHaveLength(2);
     const identity = {
       mandateId: normalizedIntent.intent.mandate.mandateId,
       jobId: normalizedIntent.intent.jobId,
@@ -515,22 +530,24 @@ describe('Task 11 forward-farm intent canonicalization', () => {
         now: 2_000_000_300,
       }),
     ).toMatchObject({ state: 'deposit_pending' });
-    expect(stores.baseEvidenceOutbox.recoveryState(acknowledgement.children[0].identity)).toEqual({
-      identity: acknowledgement.children[0].identity,
-      recoveryVersion: 11,
-      phase: 'cctp_mint',
-      state: 'confirmed',
-      evidence: {
-        burnTxHash: 'bb'.repeat(32),
-        expectationDigest: normalizedIntent.expectationDigest,
-        messageDigest: '0x' + 'cc'.repeat(32),
-        nonce: '0x' + '77'.repeat(32),
-        attestationDigest: '0x' + 'dd'.repeat(32),
-        evidenceVersion: '1',
-        mintTxHash: `0x${'ee'.repeat(32)}`,
-      },
-    });
-    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(4);
+    for (const child of acknowledgement.children) {
+      expect(stores.baseEvidenceOutbox.recoveryState(child.identity)).toEqual({
+        identity: child.identity,
+        recoveryVersion: 11,
+        phase: 'cctp_mint',
+        state: 'confirmed',
+        evidence: {
+          burnTxHash: 'bb'.repeat(32),
+          expectationDigest: normalizedIntent.expectationDigest,
+          messageDigest: '0x' + 'cc'.repeat(32),
+          nonce: '0x' + '77'.repeat(32),
+          attestationDigest: '0x' + 'dd'.repeat(32),
+          evidenceVersion: '1',
+          mintTxHash: `0x${'ee'.repeat(32)}`,
+        },
+      });
+    }
+    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(8);
     expect(
       stores.farmIntents.attachBurnAtomic({
         identity,
@@ -538,7 +555,7 @@ describe('Task 11 forward-farm intent canonicalization', () => {
         now: 2_000_000_999,
       }),
     ).toMatchObject({ duplicate: true, record: { state: 'deposit_pending' } });
-    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(4);
+    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(8);
   });
 
   // Defect caught: startup used legacy farm_execution_work/jobs as runnable truth and replayed
