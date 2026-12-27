@@ -272,6 +272,9 @@ export async function sweepAgents({
   check()
   if (!router) throw new Error('The exit router is not configured.')
   if (!agentAddresses?.length) throw new Error('sweepAgents requires at least one agentAddress.')
+  if (!Number.isSafeInteger(chunkSize) || chunkSize < 1) {
+    throw new Error('sweepAgents chunkSize must be a positive integer.')
+  }
   const model = await resolveOwnerTxModel({
     owner,
     activeAccount,

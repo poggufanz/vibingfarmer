@@ -439,3 +439,22 @@ describe('sweepAgents', () => {
     expect(buildInvokeTx).not.toHaveBeenCalled()
   })
 })
+
+describe('sweepAgents chunkSize validation', () => {
+  it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'rejects invalid chunkSize %s before any sweep work',
+    async (chunkSize) => {
+      buildInvokeTx.mockRejectedValue(
+        Object.assign(new Error('account boundary'), { code: 'ACTIVE_ACCOUNT_CHANGED' })
+      )
+      await expect(
+        sweepAgents({
+          owner: OWNER,
+          agentAddresses: [AGENT],
+          router: ROUTER,
+          chunkSize,
+        })
+      ).rejects.toThrow(/chunkSize.*positive integer/i)
+    }
+  )
+})
