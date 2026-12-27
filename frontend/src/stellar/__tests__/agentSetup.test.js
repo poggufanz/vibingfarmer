@@ -75,22 +75,41 @@ describe('fundAgent', () => {
     )
   })
 
-  test('checks the token underlying asset for a trustline before building the transfer, forwarding server', async () => {
+  test('checks the token SAC name for a classic asset trustline before building the transfer, forwarding server', async () => {
     const server = { tag: 'rpc' }
     await fundAgent({ owner: 'GUSER', agentAddress: 'CAGENT', amount: 1n, server })
+    expect(readContract).toHaveBeenCalledTimes(1)
     expect(readContract).toHaveBeenCalledWith(
       expect.objectContaining({
         contract: SOROBAN_TOKEN_ADDRESS,
-        method: 'underlying_asset',
+        method: 'name',
         server,
       })
+    )
+    expect(readContract).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'underlying_asset' })
     )
     expect(readContract.mock.invocationCallOrder[0]).toBeLessThan(
       buildInvokeTx.mock.invocationCallOrder[0]
     )
   })
 
-  test('propagates an underlying_asset read failure instead of skipping the trustline check', async () => {
+  test.each(['native', 'XLM', 'USDC', 'USDC:not-a-valid-issuer', 'USDC:GINVALID'])(
+    'skips trustline setup for non-classic SAC name %s',
+    async (tokenName) => {
+      readContract.mockResolvedValueOnce(tokenName)
+      const loadSpy = vi.spyOn(Horizon.Server.prototype, 'loadAccount')
+      try {
+        await fundAgent({ owner: 'GUSER', agentAddress: 'CAGENT', amount: 1n })
+        expect(loadSpy).not.toHaveBeenCalled()
+        expect(buildInvokeTx).toHaveBeenCalledTimes(1)
+      } finally {
+        loadSpy.mockRestore()
+      }
+    }
+  )
+
+  test('propagates a token name() read failure instead of skipping the trustline check', async () => {
     readContract.mockRejectedValueOnce(new Error('rpc down'))
     await expect(
       fundAgent({ owner: 'GUSER', agentAddress: 'CAGENT', amount: 1n })
@@ -99,7 +118,7 @@ describe('fundAgent', () => {
   })
 
   test('propagates a Horizon loadAccount failure during the trustline check', async () => {
-    readContract.mockResolvedValueOnce({ code: 'USDC', issuer: Keypair.random().publicKey() })
+    readContract.mockResolvedValueOnce(`USDC:${Keypair.random().publicKey()}`)
     const loadSpy = vi
       .spyOn(Horizon.Server.prototype, 'loadAccount')
       .mockRejectedValueOnce(new Error('horizon down'))
@@ -115,7 +134,7 @@ describe('fundAgent', () => {
   test('signs a trustline creation through the shared timeout-capped wallet path', async () => {
     vi.useFakeTimers()
     try {
-      readContract.mockResolvedValueOnce({ code: 'USDC', issuer: Keypair.random().publicKey() })
+      readContract.mockResolvedValueOnce(`USDC:${Keypair.random().publicKey()}`)
       const loadSpy = vi
         .spyOn(Horizon.Server.prototype, 'loadAccount')
         .mockResolvedValueOnce({ balances: [] })
@@ -178,14 +197,18 @@ describe('registryAuthorizeAgent (optional record-keeping - off the critical pat
     expect(r.status).toBe('SUCCESS')
   })
 
-  test('forwards the server to the trustline check and propagates underlying_asset failures', async () => {
+  test('forwards the server to the trustline name() check and propagates RPC failures', async () => {
     const server = { tag: 'rpc' }
     readContract.mockRejectedValueOnce(new Error('rpc down'))
     await expect(
       registryAuthorizeAgent({ owner: 'GUSER', agentAddress: 'CAGENT', server })
     ).rejects.toThrow(/rpc down/i)
+    expect(readContract).toHaveBeenCalledTimes(1)
     expect(readContract).toHaveBeenCalledWith(
-      expect.objectContaining({ method: 'underlying_asset', server })
+      expect.objectContaining({ method: 'name', server })
+    )
+    expect(readContract).not.toHaveBeenCalledWith(
+      expect.objectContaining({ method: 'underlying_asset' })
     )
     expect(buildInvokeTx).not.toHaveBeenCalled()
   })
