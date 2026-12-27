@@ -380,7 +380,15 @@ export default function SettingsPage({
     clearAllHistory()
     clearTokenUsageHistory()
     yvKeys().forEach((k) => localStorage.removeItem(k))
+    const sessionKeys = []
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i)
+      if (k && k.startsWith('yv_')) sessionKeys.push(k)
+    }
+    sessionKeys.forEach((k) => sessionStorage.removeItem(k))
+    onResetSkill?.()
     onResetAgentSettings?.()
+    setTest({ venice: 'idle', deepseek: 'idle', tavily: 'idle' })
     setS({ ...SETTINGS_DEFAULTS })
     setConfirmClear(false)
     refresh()

@@ -402,6 +402,37 @@ describe('SettingsPage route tab handoff', () => {
     expect(screen.queryByRole('dialog', { name: 'Clear all data?' })).toBeNull()
   })
 
+  it('clears sessionStorage API secrets and resets custom skill and connection test state', async () => {
+    window.history.replaceState({}, '', '/settings?tab=strategy')
+    sessionStorage.setItem('yv_venice_api_key', 'secret-venice')
+    sessionStorage.setItem('yv_deepseek_api_key', 'secret-deepseek')
+    localStorage.setItem('yv_user_skill', 'custom')
+    const onResetSkill = vi.fn()
+    const onResetAgentSettings = vi.fn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    )
+    try {
+      renderSettings({ onResetSkill, onResetAgentSettings, skillSource: 'user-local' })
+      fireEvent.click(screen.getAllByRole('button', { name: 'Test connection' })[0])
+      await waitFor(() => expect(screen.getByText('Connected')).toBeTruthy())
+      fireEvent.click(screen.getAllByRole('tab', { name: /Data & Privacy/i })[0])
+      fireEvent.click(screen.getByRole('button', { name: 'Clear all data' }))
+      const dialog = screen.getByRole('dialog', { name: 'Clear all data?' })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Yes, clear all' }))
+      expect(sessionStorage.getItem('yv_venice_api_key')).toBeNull()
+      expect(sessionStorage.getItem('yv_deepseek_api_key')).toBeNull()
+      expect(localStorage.getItem('yv_user_skill')).toBeNull()
+      expect(onResetSkill).toHaveBeenCalledOnce()
+      expect(onResetAgentSettings).toHaveBeenCalledOnce()
+      fireEvent.click(screen.getAllByRole('tab', { name: /Strategy/i })[0])
+      expect(screen.queryByText('Connected')).toBeNull()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('closes the clear-all confirmation through the declared backdrop and keeps the exact copy', () => {
     window.history.replaceState({}, '', '/settings?tab=data')
 
