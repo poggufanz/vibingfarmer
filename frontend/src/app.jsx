@@ -1515,7 +1515,6 @@ const App = () => {
   const [, setLoopTick] = useS(0)
   const [loopRestartTick, setLoopRestartTick] = useS(0) // incremented to force loop restart after discovery
   const [, setLoopPhase] = useS(null) // live pipeline phase from monitorLoop onPhase
-  const [veniceAuth, setVeniceAuth] = useS(null)
   const [onboarded, setOnboarded] = useS(() => localStorage.getItem('yv_onboarded') === 'true')
   const [skipLanding, setSkipLanding] = useS(
     () => localStorage.getItem('yv_skip_landing') === 'true'
@@ -3607,7 +3606,6 @@ const App = () => {
       amount: Number(amountUnits) / 10 ** SOROBAN_DECIMALS,
       riskLevel,
       numVaults,
-      veniceAuth: null,
       devApiKey: devApiKey || null,
       signal: ctrl.signal,
       address: realAddress || null,
@@ -4213,7 +4211,6 @@ const App = () => {
       activeAccount: captured,
       getCurrentActiveAccount: () => activeAccountRef.current,
       signal: epochRun.signal,
-      veniceAuth,
       devApiKey: devApiKey || null,
       sessionId,
       baseLegContext: buildBaseLegContext({
@@ -4710,7 +4707,6 @@ const App = () => {
     setConnectError(null)
     clearResume(realAddress)
     setSessionResumed(false)
-    setVeniceAuth(null)
     setMarketLive(null)
     setVaultLive(null)
     setExecMap({})
@@ -4758,7 +4754,6 @@ const App = () => {
     installActiveWalletAccount(null)
     setConnectPhase('idle')
     setScopes([]) // else wallet A's rehydrated rows linger when wallet B connects
-    setVeniceAuth(null)
     clearResume(realAddress)
     setSessionResumed(false)
     addLog({ event: 'WalletDisconnected', meta: 'Wallet disconnected.' })
