@@ -2,9 +2,9 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { VAULT_CATALOG } from '../config.js'
-import { fetchDeFiLlamaVaults } from '../strategy/defiLlama.js'
-import { fetchApyHistory } from '../history/apyHistory.js'
-import { calcApyStats, generateSparkline } from '../design/sparkline.js'
+import { generateSparkline } from '../design/sparkline.js'
+import { readTotalAssets } from '../stellar/vaultReads.js'
+import { SOROBAN_DECIMALS } from '../stellar/config.js'
 import { useNavigateTo } from '../app/router.js'
 import { normalizeCoreAmount } from '../core/coreRouteAdapters.js'
 import { toVaultPresentation } from '../secondary/secondaryRouteAdapters.js'
@@ -34,12 +34,6 @@ const POSITION_DECIMALS = 7
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 const hasOwn = (value, key) => isRecord(value) && Object.prototype.hasOwnProperty.call(value, key)
 const text = (value) => (typeof value === 'string' && value.trim() ? value.trim() : '')
-const timestampValue = (value) => {
-  if (typeof value === 'number' && Number.isFinite(value)) return value
-  if (typeof value === 'string' && value.trim()) return value.trim()
-  return null
-}
-
 const short = (address) => (text(address) ? `${address.slice(0, 10)}…${address.slice(-8)}` : '')
 
 function sourceOf(read) {
@@ -167,9 +161,10 @@ function isCanonicalSource(source, protocol, canonicalCatalog) {
 }
 
 function liveVenueInput(raw) {
-  if (!isRecord(raw)) return undefined
+  if (!isRecord(raw) || !isRecord(raw.yield)) return undefined
   try {
-    if (venueYield(raw).state !== 'live') return undefined
+    const verdict = venueYield(raw)
+    if (verdict.state !== 'live' || !Number.isFinite(verdict.apy)) return undefined
   } catch {
     return undefined
   }
@@ -180,14 +175,24 @@ function liveVenueInput(raw) {
     ...raw,
     yield: {
       ...sourceYield,
-      source: text(sourceYield.source) || text(raw.source) || 'DeFiLlama',
+      source: text(sourceYield.source) || text(raw.source),
       asOf: sourceYield.asOf || checkedAt,
       checkedAt,
     },
   }
 }
 
-function fallbackFact(liveData, catalog) {
+function verifiedVenueRead(read) {
+  if (!isRecord(read)) return read
+  const wrapped = isRecord(read.readResult)
+  const inner = wrapped ? read.readResult : read
+  if (!isRecord(inner) || !isRecord(inner.venue)) return read
+  const venue = liveVenueInput(inner.venue)
+  const nextInner = { ...inner, venue }
+  return wrapped ? { ...read, readResult: nextInner } : nextInner
+}
+
+function fallbackFact(catalog, onchainTvl) {
   if (!catalog) {
     return {
       state: 'rejected',
@@ -197,35 +202,49 @@ function fallbackFact(liveData, catalog) {
       staleAfterMs: null,
     }
   }
-
-  const venue = liveVenueInput(liveData)
-  const checkedAt =
-    timestampValue(liveData?.dataFetchedAt) || timestampValue(venue?.yield?.checkedAt)
+  if (onchainTvl.status === 'current') {
+    return {
+      state: 'current',
+      value: onchainTvl.amount,
+      source: 'Soroban RPC',
+      checkedAt: onchainTvl.checkedAt,
+      staleAfterMs: null,
+    }
+  }
+  if (onchainTvl.status === 'unavailable') {
+    return {
+      state: 'unavailable',
+      value: null,
+      source: null,
+      checkedAt: null,
+      staleAfterMs: null,
+    }
+  }
   return {
-    state: liveData && checkedAt ? 'current' : liveData ? 'unavailable' : 'loading',
+    state: 'loading',
     value: null,
-    source: text(liveData?.source) || 'DeFiLlama',
-    checkedAt: checkedAt || null,
+    source: 'Soroban RPC',
+    checkedAt: null,
     staleAfterMs: null,
   }
 }
 
-function fallbackRead({ catalog, liveData, apyStats }) {
-  const fact = fallbackFact(liveData, catalog)
-  const venue = liveVenueInput(liveData)
+function fallbackRead({ catalog, onchainTvl }) {
+  const fact = fallbackFact(catalog, onchainTvl)
   return {
     fact,
     facts: {
       tvl: fact,
       apy: {
-        ...fact,
+        state: 'unavailable',
         value: null,
-        source: text(liveData?.source) || fact.source,
+        source: null,
+        checkedAt: null,
+        staleAfterMs: null,
       },
     },
     catalog,
-    venue: venue || (isRecord(liveData?.venue) ? liveVenueInput(liveData.venue) : undefined),
-    apyStats: apyStats || undefined,
+    venue: undefined,
   }
 }
 
@@ -305,45 +324,42 @@ export default function VaultDetailPage({ positions = {}, vaultRead } = {}) {
   const { protocol } = useParams()
   const navigateTo = useNavigateTo()
   const catalogFromConfig = staticCatalogFor(protocol)
-  const [liveData, setLiveData] = useState(null)
-  const [apyStats, setApyStats] = useState(null)
-
-  useEffect(() => {
-    let alive = true
-    setLiveData(null)
-    setApyStats(null)
-    fetchDeFiLlamaVaults()
-      .then((vaults) => {
-        if (!alive) return
-        const match = Array.isArray(vaults)
-          ? vaults.find((vault) => vault.protocol === protocol)
-          : null
-        if (match) setLiveData(match)
-      })
-      .catch(() => {})
-    return () => {
-      alive = false
-    }
-  }, [protocol])
-
-  // APY 7d history — fetch once live pool ID is known. Non-blocking, cached.
-  useEffect(() => {
-    const poolId = liveData?.poolId
-    if (!poolId) {
-      setApyStats(null)
-      return undefined
-    }
-    let alive = true
-    setApyStats(null)
-    fetchApyHistory(poolId).then((history) => {
-      if (alive && history) setApyStats(calcApyStats(history))
-    })
-    return () => {
-      alive = false
-    }
-  }, [liveData?.poolId])
-
   const injected = vaultRead != null
+  const [onchainTvl, setOnchainTvl] = useState({
+    protocol: null,
+    status: 'loading',
+    amount: null,
+    checkedAt: null,
+  })
+
+  useEffect(() => {
+    if (injected || !catalogFromConfig) return undefined
+    let alive = true
+    setOnchainTvl({ protocol, status: 'loading', amount: null, checkedAt: null })
+    readTotalAssets(catalogFromConfig.address)
+      .then((assets) => {
+        if (!alive) return
+        if (typeof assets !== 'bigint' || assets < 0n) {
+          setOnchainTvl({ protocol, status: 'unavailable', amount: null, checkedAt: null })
+          return
+        }
+        setOnchainTvl({
+          protocol,
+          status: 'current',
+          amount: { token: 'USDC', units: assets.toString(), decimals: SOROBAN_DECIMALS },
+          checkedAt: Date.now(),
+        })
+      })
+      .catch(() => {
+        if (alive) {
+          setOnchainTvl({ protocol, status: 'unavailable', amount: null, checkedAt: null })
+        }
+      })
+    return () => {
+      alive = false
+    }
+  }, [catalogFromConfig, injected, protocol])
+
   const source = sourceOf(vaultRead)
   const hasExplicitCatalog = injected && (hasOwn(source, 'catalog') || hasOwn(source, 'vault'))
   const explicitCatalog = hasOwn(source, 'catalog') ? source.catalog : source.vault
@@ -352,9 +368,13 @@ export default function VaultDetailPage({ positions = {}, vaultRead } = {}) {
     ? catalogFromConfig
     : null
   const canonicalSource = isCanonicalSource(source, protocol, canonicalCatalog)
+  const currentOnchainTvl =
+    onchainTvl.protocol === protocol
+      ? onchainTvl
+      : { protocol, status: 'loading', amount: null, checkedAt: null }
   const settledRead = injected
-    ? vaultRead
-    : fallbackRead({ catalog: catalogFromConfig, liveData, apyStats })
+    ? verifiedVenueRead(vaultRead)
+    : fallbackRead({ catalog: catalogFromConfig, onchainTvl: currentOnchainTvl })
   const adapterInput = canonicalSource
     ? settledRead
     : {
@@ -373,7 +393,7 @@ export default function VaultDetailPage({ positions = {}, vaultRead } = {}) {
   const tvlFigureState = tvlAmount ? moneyState(tvlView) : 'unavailable'
   const yieldView = yieldEvidence(presentation)
   const yieldFact = factForPrimitive(yieldView.view || presentation)
-  const displayStats = apyStats || source.apyStats
+  const displayStats = source.apyStats
   const routeContext = catalogAvailable ? STELLAR_ROUTE : UNKNOWN_ROUTE
   const positionEntry = catalogAvailable ? findPosition(positions, canonicalCatalog.address) : null
   const positionAmount = asCanonicalPositionAmount(positionEntry)

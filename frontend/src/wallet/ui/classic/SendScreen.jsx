@@ -1,6 +1,14 @@
 import { useState } from 'react'
+import { StrKey } from '@stellar/stellar-sdk'
 import { ApproveOverlay } from '../ApproveOverlay.jsx'
 import { formatTokenUnits } from '../../../design/pocket-crew-foundation.js'
+
+// Classic sendPayment builds Operation.payment, which accepts ed25519 account IDs (G...) and
+// muxed account IDs (M...) only. Contract addresses (C...) and federation addresses are not
+// valid classic payment destinations.
+function isSupportedDestination(address) {
+  return StrKey.isValidEd25519PublicKey(address) || StrKey.isValidMed25519PublicKey(address)
+}
 
 function formatPreviewAmount(operation) {
   const amount = operation?.amount
@@ -65,9 +73,13 @@ export default function SendScreen({
       setLocalError('Amount must be greater than 0')
       return false
     }
-    const isFederation = to.includes('*')
-    const isMock = to.length < 10
-    if (!isFederation && !isMock && !/^[GC][A-Z2-7]{55}$/i.test(to)) {
+    if (to.includes('*')) {
+      setLocalError(
+        'Federation addresses are not supported. Enter a Stellar public address (G...).'
+      )
+      return false
+    }
+    if (!isSupportedDestination(to)) {
       setLocalError('Invalid destination address')
       return false
     }
@@ -92,7 +104,7 @@ export default function SendScreen({
           id="send-to"
           className="pc-input"
           aria-label="Destination"
-          placeholder="G... or federation address"
+          placeholder="G... public address"
           value={to}
           onChange={(e) => {
             setTo(e.target.value)

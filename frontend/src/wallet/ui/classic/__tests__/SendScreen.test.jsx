@@ -3,6 +3,11 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, fireEvent, cleanup } from '@testing-library/react'
 import SendScreen from '../SendScreen.jsx'
 
+const FROM = 'GDRXE2BQUC3AZNPVFSCEZ76NJ3WWL25FYFK6RGZGIEKWE4SOOHSUJUJ6'
+const DEST = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+const OTHER_DEST = 'GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7'
+const CONTRACT_ADDRESS = 'CDWHNHIHOGBPXAK23NCU37BCXRRHCNNCEG6IPE4Q7FXBYLTJ7UYYKM77'
+
 // No global RTL auto-cleanup is registered for this project's vitest config
 // (globals: false, no setupFiles), so isolate each test's DOM explicitly.
 afterEach(() => {
@@ -13,7 +18,7 @@ describe('SendScreen', () => {
   it('shows busy and controller failure state without enabling a stale action', () => {
     render(
       <SendScreen
-        from="GME"
+        from={FROM}
         onPreview={vi.fn()}
         onConfirm={vi.fn()}
         preview={null}
@@ -28,11 +33,11 @@ describe('SendScreen', () => {
   it('requires a preview (clear-sign) before confirm is enabled', () => {
     const onPreview = vi.fn()
     const onConfirm = vi.fn()
-    render(<SendScreen from="GME" onPreview={onPreview} onConfirm={onConfirm} preview={null} />)
-    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: 'GYOU' } })
+    render(<SendScreen from={FROM} onPreview={onPreview} onConfirm={onConfirm} preview={null} />)
+    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: DEST } })
     fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: '1' } })
     fireEvent.click(screen.getByRole('button', { name: /review/i }))
-    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ to: 'GYOU', amount: '1' }))
+    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ to: DEST, amount: '1' }))
     // confirm not present until a preview is supplied
     expect(screen.queryByRole('button', { name: /confirm and send/i })).toBeNull()
   })
@@ -46,27 +51,27 @@ describe('SendScreen', () => {
     // must NOT misfire on canonicalization alone.
     const preview = {
       confirm: {
-        ops: [{ destination: 'GYOU', asset: 'XLM', amount: '1.0000000' }],
+        ops: [{ destination: DEST, asset: 'XLM', amount: '1.0000000' }],
         memo: '',
         fee: 100,
       },
       vault: { hit: false },
     }
     const { rerender } = render(
-      <SendScreen from="GME" onPreview={onPreview} onConfirm={onConfirm} preview={null} />
+      <SendScreen from={FROM} onPreview={onPreview} onConfirm={onConfirm} preview={null} />
     )
-    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: 'GYOU' } })
+    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: DEST } })
     fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: '1' } })
     fireEvent.click(screen.getByRole('button', { name: /review/i }))
-    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ to: 'GYOU', amount: '1' }))
+    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ to: DEST, amount: '1' }))
     // parent supplies the canonicalized preview → confirm still enabled (snapshot match)
     rerender(
-      <SendScreen from="GME" onPreview={onPreview} onConfirm={onConfirm} preview={preview} />
+      <SendScreen from={FROM} onPreview={onPreview} onConfirm={onConfirm} preview={preview} />
     )
     const confirm = screen.getByRole('button', { name: /confirm and send/i })
     expect(confirm.disabled).toBe(false)
     // edit destination after preview → stale → confirm blocked
-    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: 'GEVIL' } })
+    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: OTHER_DEST } })
     expect(screen.getByRole('button', { name: /confirm and send/i }).disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: /confirm and send/i }))
     expect(onConfirm).not.toHaveBeenCalled()
@@ -78,20 +83,20 @@ describe('SendScreen', () => {
     const onPreview = vi.fn()
     const preview = {
       confirm: {
-        ops: [{ destination: 'GVAULT', asset: 'XLM', amount: '1.0000000' }],
+        ops: [{ destination: DEST, asset: 'XLM', amount: '1.0000000' }],
         memo: '',
         fee: 100,
       },
       vault: { hit: true, name: 'Demo Vault', allow: true, reasons: ['eligible'] },
     }
     const { rerender } = render(
-      <SendScreen from="GME" onPreview={onPreview} onConfirm={onConfirm} preview={null} />
+      <SendScreen from={FROM} onPreview={onPreview} onConfirm={onConfirm} preview={null} />
     )
-    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: 'GVAULT' } })
+    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: DEST } })
     fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: '1' } })
     fireEvent.click(screen.getByRole('button', { name: /review/i }))
     rerender(
-      <SendScreen from="GME" onPreview={onPreview} onConfirm={onConfirm} preview={preview} />
+      <SendScreen from={FROM} onPreview={onPreview} onConfirm={onConfirm} preview={preview} />
     )
     // edit amount after preview → stale, even though ApproveOverlay's own eligible
     // check (verdict.allow) would otherwise leave its approve button enabled
@@ -106,7 +111,7 @@ describe('SendScreen', () => {
 // an unsupported account would be a dead button that fails on submit, not a fail-closed UI.
 describe('SendScreen — action availability is model-specific (no dead button for an unsupported account)', () => {
   it('renders the real form by default (supported, the existing Standard/G path)', () => {
-    render(<SendScreen from="GME" onPreview={vi.fn()} onConfirm={vi.fn()} preview={null} />)
+    render(<SendScreen from={FROM} onPreview={vi.fn()} onConfirm={vi.fn()} preview={null} />)
     expect(screen.getByLabelText(/destination/i)).toBeTruthy()
   })
 
@@ -114,7 +119,7 @@ describe('SendScreen — action availability is model-specific (no dead button f
     const onPreview = vi.fn()
     render(
       <SendScreen
-        from="CFAKE"
+        from={CONTRACT_ADDRESS}
         onPreview={onPreview}
         onConfirm={vi.fn()}
         preview={null}
@@ -136,13 +141,66 @@ describe('SendScreen — action availability is model-specific (no dead button f
 // check itself (the same limitation WalletReceive.test.jsx documents for its own guard), so this
 // pins the STRUCTURAL fix instead: the confirm card's destination line must carry
 // .pc-address-full, which is what actually prevents the overflow in a real browser.
+
+describe('SendScreen — destination validation matches sendPayment', () => {
+  it('rejects a short placeholder address without calling onPreview', () => {
+    const onPreview = vi.fn()
+    render(<SendScreen from={FROM} onPreview={onPreview} onConfirm={vi.fn()} preview={null} />)
+    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: 'GYOU' } })
+    fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /review/i }))
+    expect(screen.getByText('Invalid destination address')).toBeTruthy()
+    expect(onPreview).not.toHaveBeenCalled()
+  })
+
+  it('rejects a federation address with a clear message', () => {
+    const onPreview = vi.fn()
+    render(<SendScreen from={FROM} onPreview={onPreview} onConfirm={vi.fn()} preview={null} />)
+    fireEvent.change(screen.getByLabelText(/destination/i), {
+      target: { value: 'alice*example.com' },
+    })
+    fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /review/i }))
+    expect(screen.getByText(/federation addresses are not supported/i)).toBeTruthy()
+    expect(onPreview).not.toHaveBeenCalled()
+  })
+
+  it('rejects a C contract address because classic sendPayment only builds G/M payments', () => {
+    const onPreview = vi.fn()
+    render(<SendScreen from={FROM} onPreview={onPreview} onConfirm={vi.fn()} preview={null} />)
+    fireEvent.change(screen.getByLabelText(/destination/i), {
+      target: { value: CONTRACT_ADDRESS },
+    })
+    fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /review/i }))
+    expect(screen.getByText('Invalid destination address')).toBeTruthy()
+    expect(onPreview).not.toHaveBeenCalled()
+  })
+
+  it('accepts a valid G address', () => {
+    const onPreview = vi.fn()
+    render(<SendScreen from={FROM} onPreview={onPreview} onConfirm={vi.fn()} preview={null} />)
+    fireEvent.change(screen.getByLabelText(/destination/i), { target: { value: DEST } })
+    fireEvent.change(screen.getByLabelText(/amount/i), { target: { value: '1' } })
+    fireEvent.click(screen.getByRole('button', { name: /review/i }))
+    expect(onPreview).toHaveBeenCalledWith(expect.objectContaining({ to: DEST, amount: '1' }))
+    expect(screen.queryByText('Invalid destination address')).toBeNull()
+  })
+
+  it('does not promise federation support in the destination placeholder', () => {
+    render(<SendScreen from={FROM} onPreview={vi.fn()} onConfirm={vi.fn()} preview={null} />)
+    const input = screen.getByLabelText(/destination/i)
+    expect(input.getAttribute('placeholder')).not.toMatch(/federation/i)
+  })
+})
+
 describe('SendScreen — confirm card destination stays within .pc-address-full (VF Wallet Task 10 fix loop 1)', () => {
   it('applies .pc-address-full alongside .pc-technical to the full destination address', () => {
     const preview = {
       confirm: {
         ops: [
           {
-            destination: 'GBRPYHILCUFXYVJDXHYQMWZXGWLPKVPMDDIVGXAFTQZTZPMOI4XG3ZC7OX2H',
+            destination: DEST,
             asset: 'XLM',
             amount: '1',
           },
@@ -152,7 +210,7 @@ describe('SendScreen — confirm card destination stays within .pc-address-full 
       },
       vault: { hit: false },
     }
-    render(<SendScreen from="GME" onPreview={vi.fn()} onConfirm={vi.fn()} preview={preview} />)
+    render(<SendScreen from={FROM} onPreview={vi.fn()} onConfirm={vi.fn()} preview={preview} />)
     const destinationLine = screen.getByText(/^To: G/)
     expect(destinationLine.className.split(' ')).toEqual(
       expect.arrayContaining(['pc-technical', 'pc-address-full'])
