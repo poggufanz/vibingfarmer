@@ -28,8 +28,9 @@
 //     real production run needs a remote D1 connection this script does not build (ponytail:
 //     local-only; wire the Cloudflare D1 REST API here if a production run is ever needed).
 import { existsSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
 import { hash } from '@stellar/stellar-sdk'
 import { rpcServer } from '../../src/stellar/client.js'
 import { readAgentScope } from '../../src/stellar/agentCache.js'
@@ -420,8 +421,15 @@ async function main() {
   console.log(`\ncommitted: ${JSON.stringify(out.body)}`)
 }
 
-const isMain = process.argv[1] && import.meta.url === `file://${process.argv[1]}`
-if (isMain) {
+export function isInvokedAsScript(
+  argv1 = process.argv[1],
+  scriptPath = fileURLToPath(import.meta.url)
+) {
+  const name = (value) => basename(String(value ?? '').replaceAll('\\', '/'))
+  return Boolean(argv1) && name(argv1) === name(scriptPath)
+}
+
+if (isInvokedAsScript()) {
   main().catch((e) => {
     console.error(e)
     process.exit(1)

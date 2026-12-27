@@ -8,6 +8,7 @@ import {
   pageArchivalSource,
   interpretArchivalPage,
   evidenceHashFor,
+  isInvokedAsScript,
   KNOWN_DIRECT_DEPLOY_LOGS,
   UNIMPLEMENTED_CHANNEL_SOURCES,
 } from './backfill-legacy-agents.mjs'
@@ -38,6 +39,14 @@ function authorizedRecord({ owner, agent, ledger, txHash }) {
     value: nativeToScVal({ owner: addrScVal(owner), agent: addrScVal(agent) }),
   }
 }
+
+describe('isInvokedAsScript', () => {
+  it('matches separators, spaces, and encoded paths via the script basename', () => {
+    expect(isInvokedAsScript('C:\\work\\my dir\\backfill-legacy-agents.mjs', '/repo/frontend/scripts/agent-index/backfill-legacy-agents.mjs')).toBe(true)
+    expect(isInvokedAsScript('/tmp/my dir/backfill-legacy-agents.mjs', '/repo/frontend/scripts/agent-index/backfill-legacy-agents.mjs')).toBe(true)
+    expect(isInvokedAsScript('/tmp/other-script.mjs', '/repo/frontend/scripts/agent-index/backfill-legacy-agents.mjs')).toBe(false)
+  })
+})
 
 describe('parseArgs', () => {
   it('recognizes --dry-run', () => {

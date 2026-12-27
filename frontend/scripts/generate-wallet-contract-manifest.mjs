@@ -450,6 +450,9 @@ function main() {
   console.log(`[generate-wallet-contract-manifest] wrote ${manifest.length} entries to ${outPath}`)
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (
+  path.basename(String(process.argv[1] ?? '').replaceAll('\\', '/')) ===
+  'generate-wallet-contract-manifest.mjs'
+) {
   main()
 }
