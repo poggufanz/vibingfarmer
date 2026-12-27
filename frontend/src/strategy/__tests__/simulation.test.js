@@ -86,6 +86,18 @@ describe('simulatePath', () => {
       simulatePath(allocations, makeState(), params, makeRng(8), opts).netYieldUsdc
     )
   })
+
+  it('defaults to zero entry gas for fee-bump sponsored deposits', () => {
+    const allocations = [{ address: '0xA', allocation: 1 }]
+    const defaultGas = simulatePath(allocations, makeState(), flat, makeRng(11), {
+      horizonDays: 30,
+    })
+    const noGas = simulatePath(allocations, makeState(), flat, makeRng(11), {
+      horizonDays: 30,
+      entryGasUsdc: 0,
+    })
+    expect(defaultGas.netYieldUsdc).toBe(noGas.netYieldUsdc)
+  })
 })
 
 describe('runScenario', () => {
@@ -257,5 +269,24 @@ describe('runSimulation', () => {
       context: { turbulence: 'turbulent', apyTrendPct: 0, gasGwei: 30 },
     })
     expect(calm.expectedValue).toBeGreaterThan(turb.expectedValue)
+  })
+
+  it('does not subtract fictional EVM gas for zero or omitted fee-bump gas', () => {
+    const base = { runs: 50, horizonDays: 30, seed: 3 }
+    const zeroGas = runSimulation(allocations, makeState(), { ...base, entryGasUsdc: 0 })
+    const sponsoredGwei = runSimulation(allocations, makeState(), {
+      ...base,
+      context: { turbulence: 'calm', apyTrendPct: 0, gasGwei: 0 },
+    })
+    const omittedGas = runSimulation(allocations, makeState(), {
+      ...base,
+      context: { turbulence: 'calm', apyTrendPct: 0 },
+    })
+    expect(sponsoredGwei.expectedValue).toBe(zeroGas.expectedValue)
+    expect(omittedGas.expectedValue).toBe(zeroGas.expectedValue)
+    expect(sponsoredGwei.scenarios.map((s) => s.mean)).toEqual(
+      zeroGas.scenarios.map((s) => s.mean)
+    )
+    expect(omittedGas.scenarios.map((s) => s.mean)).toEqual(zeroGas.scenarios.map((s) => s.mean))
   })
 })
