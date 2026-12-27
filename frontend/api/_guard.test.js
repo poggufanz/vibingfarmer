@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { applyCors, clientIp, rateLimit } from './_guard.js'
+import { applyCors, clientIp, rateLimit, _test } from './_guard.js'
 
 const mockRes = () => {
   const res = { statusCode: 200, headers: {}, body: null }
@@ -127,5 +127,81 @@ describe('applyCors origin resolution', () => {
       })
     ).toBe(false)
     expect(res.statusCode).toBe(503)
+  })
+
+  it('bounds active rate-limit buckets at MAX_BUCKETS and evicts the oldest for a new IP', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    try {
+      _test.resetBuckets()
+      const reqFor = (i) => ({
+        headers: { 'x-real-ip': `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` },
+      })
+      const opts = { bucket: 'bounded', max: 1, windowMs: 60_000 }
+      for (let i = 0; i < _test.MAX_BUCKETS; i += 1) {
+        expect(rateLimit(reqFor(i), mockRes(), opts)).toBe(true)
+      }
+      expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
+      const overflowRes = mockRes()
+      expect(rateLimit(reqFor(_test.MAX_BUCKETS), overflowRes, opts)).toBe(true)
+      expect(overflowRes.statusCode).toBe(200)
+      expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
+      const newAgain = mockRes()
+      expect(rateLimit(reqFor(_test.MAX_BUCKETS), newAgain, opts)).toBe(false)
+      expect(newAgain.statusCode).toBe(429)
+      // Oldest bucket was evicted, so it starts fresh instead of being rate-limited.
+      const evictedRes = mockRes()
+      expect(rateLimit(reqFor(0), evictedRes, opts)).toBe(true)
+      expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
+    } finally {
+      _test.resetBuckets()
+      vi.useRealTimers()
+    }
+  })
+
+  it('prunes expired buckets when full and serves a new IP without overshooting the cap', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    try {
+      _test.resetBuckets()
+      const reqFor = (i) => ({
+        headers: { 'x-real-ip': `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` },
+      })
+      const opts = { bucket: 'expired', max: 1, windowMs: 60_000 }
+      for (let i = 0; i < _test.MAX_BUCKETS; i += 1) {
+        expect(rateLimit(reqFor(i), mockRes(), opts)).toBe(true)
+      }
+      vi.advanceTimersByTime(61_000)
+      expect(rateLimit(reqFor(_test.MAX_BUCKETS), mockRes(), opts)).toBe(true)
+      expect(_test.buckets.size).toBe(1)
+    } finally {
+      _test.resetBuckets()
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects malformed compressed IPv6 addresses and dotted tails', () => {
+    const bad = [
+      ':1::2',
+      '1::2:',
+      '::ffff:999.999.999.999',
+      '::ffff:1.2.3.999',
+      '1:2:3:4:5:6:7:8::',
+      '::1::2',
+      ':::',
+    ]
+    for (const ip of bad) {
+      expect(_test.isValidIp(ip), ip).toBe(false)
+    }
+    const good = [
+      '::1',
+      '2001:db8::1',
+      '::ffff:192.0.2.1',
+      '1:2:3:4:5:6:7:8',
+      '1:2:3:4:5:6:192.0.2.1',
+    ]
+    for (const ip of good) {
+      expect(_test.isValidIp(ip), ip).toBe(true)
+    }
   })
 })

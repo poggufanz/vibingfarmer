@@ -216,6 +216,9 @@ describe('deriveVerdict', () => {
 })
 
 describe('toBackfillAuditV1', () => {
+  const candidateFor = (overrides = {}) => baseCandidate({ ...overrides })
+  const verifiedFor = (candidate = baseCandidate()) =>
+    classifyCandidate({ candidate, directSetupCutoffLedger: 3_600_000 }).membership
   const okShape = () => ({
     auditId: 'audit-1',
     networkId: 'stellar-testnet',
@@ -224,8 +227,8 @@ describe('toBackfillAuditV1', () => {
     directSetupCutoffLedger: 3_600_000,
     creatorManifestVersion: 'v1',
     sources: [sourceEntry()],
-    candidates: [1],
-    verifiedAgents: [1],
+    candidates: [candidateFor()],
+    verifiedAgents: [verifiedFor()],
     rejectedCandidates: [],
     unresolvedCandidates: [],
     verdict: 'verified',
@@ -244,14 +247,60 @@ describe('toBackfillAuditV1', () => {
 
   it('rejects a candidate-bucket partition mismatch', () => {
     const bad = okShape()
-    bad.candidates = [1, 2]
+    bad.candidates = [candidateFor(), candidateFor({ address: 'COTHER', creationTx: 'OTHERTX' })]
     expect(() => toBackfillAuditV1(bad)).toThrow(/partition/)
+  })
+
+  it('rejects verified memberships that do not correspond to the audited candidates', () => {
+    const bad = okShape()
+    const second = candidateFor({
+      address: 'CBEDIFOTUJAZQJ7F643EKDRLG7MT5AWOR23VZ6C3K6V5IBG447T6MNDP',
+      creationTx: 'TX-SECOND',
+    })
+    bad.candidates = [candidateFor(), second]
+    bad.verifiedAgents = [
+      verifiedFor(candidateFor({ address: 'CUNRELATED1', creationTx: 'TX-U1' })),
+      verifiedFor(candidateFor({ address: 'CUNRELATED2', creationTx: 'TX-U2' })),
+    ]
+    expect(() => toBackfillAuditV1(bad)).toThrow(/partition/)
+  })
+
+  it('rejects malformed verified member elements', () => {
+    for (const badMember of [
+      {},
+      { ...verifiedFor(), agentAddress: '' },
+      { ...verifiedFor(), provenance: { source: 'router-event' } },
+    ]) {
+      const bad = okShape()
+      bad.verifiedAgents = [badMember]
+      expect(() => toBackfillAuditV1(bad)).toThrow()
+    }
+  })
+
+  it('rejects a verified audit whose source coverage does not reach the audit range', () => {
+    const bad = okShape()
+    bad.sources = [sourceEntry({ throughLedger: 50 })]
+    expect(() => toBackfillAuditV1(bad)).toThrow(/coverage|range/i)
+    const badStart = okShape()
+    badStart.sources = [sourceEntry({ fromLedger: 10 })]
+    expect(() => toBackfillAuditV1(badStart)).toThrow(/coverage|range/i)
+  })
+
+  it('rejects verified evidence outside the audited ledger range', () => {
+    const bad = okShape()
+    bad.candidates = [candidateFor({ creationLedger: 150 })]
+    bad.verifiedAgents = [verifiedFor(candidateFor({ creationLedger: 150 }))]
+    expect(() => toBackfillAuditV1(bad)).toThrow(/range|coverage|partition/i)
   })
 
   it('THE critical guard: refuses to normalize verdict "verified" with any unresolved candidate', () => {
     const bad = okShape()
-    bad.candidates = [1, 2]
-    bad.unresolvedCandidates = [{ reason: 'x' }]
+    const second = candidateFor({
+      address: 'CBEDIFOTUJAZQJ7F643EKDRLG7MT5AWOR23VZ6C3K6V5IBG447T6MNDP',
+      creationTx: 'TX-2',
+    })
+    bad.candidates = [candidateFor(), second]
+    bad.unresolvedCandidates = [{ candidate: second, reason: 'x' }]
     expect(() => toBackfillAuditV1(bad)).toThrow(/verified.*unresolved/i)
   })
 
@@ -270,8 +319,12 @@ describe('toBackfillAuditV1', () => {
   it('accepts a partial verdict alongside unresolved candidates', () => {
     const p = okShape()
     p.verdict = 'partial'
-    p.candidates = [1, 2]
-    p.unresolvedCandidates = [{ reason: 'x' }]
+    const second = candidateFor({
+      address: 'CBEDIFOTUJAZQJ7F643EKDRLG7MT5AWOR23VZ6C3K6V5IBG447T6MNDP',
+      creationTx: 'TX-2',
+    })
+    p.candidates = [candidateFor(), second]
+    p.unresolvedCandidates = [{ candidate: second, reason: 'x' }]
     expect(() => toBackfillAuditV1(p)).not.toThrow()
   })
 })

@@ -68,5 +68,12 @@ export default async function vfRouter(req, res) {
     res.setHeader('Content-Type', 'application/json')
     return res.end(JSON.stringify({ error: 'Not found' }))
   }
-  return handler(req, res)
+  try {
+    return await handler(req, res)
+  } catch (error) {
+    if (error?.code !== 'VF_STORE_UNAVAILABLE') throw error
+    res.statusCode = 503
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ error: 'VF store unavailable' }))
+  }
 }

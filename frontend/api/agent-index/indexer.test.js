@@ -693,7 +693,7 @@ describe('ingestAgentIndexPage — canonical router deployment order', () => {
 })
 
 describe('ingestAgentIndexPage — duplicate/replay safety', () => {
-  it('a later duplicate Deployed event for an already-decoded agent cannot change its owner', async () => {
+  it('rejects a conflicting same-agent Deployed event in the same page instead of silently dropping it', async () => {
     const store = freshStore()
     const start = ROUTER_V1.coverageStartLedger
     const first = deployedRecord({
@@ -710,12 +710,14 @@ describe('ingestAgentIndexPage — duplicate/replay safety', () => {
       pagingToken: 'different-token',
     })
     const es = fakeEventSource({ events: [first, spoof], oldestAvailableLedger: start })
-    await ingestAgentIndexPage({
-      source: ROUTER_V1,
-      store,
-      eventSource: es,
-      finalizedLedger: start + 10,
-    })
+    await expect(
+      ingestAgentIndexPage({
+        source: ROUTER_V1,
+        store,
+        eventSource: es,
+        finalizedLedger: start + 10,
+      })
+    ).rejects.toThrow(/immutable agent membership identity conflict/)
     const ownedByA = await store.readOwnerMemberships({
       networkId: ROUTER_V1.networkId,
       owner: OWNER_A,
@@ -724,8 +726,12 @@ describe('ingestAgentIndexPage — duplicate/replay safety', () => {
       networkId: ROUTER_V1.networkId,
       owner: OWNER_B,
     })
-    expect(ownedByA.map((r) => r.address)).toEqual([AGENT_A])
+    expect(ownedByA).toEqual([])
     expect(ownedByB).toEqual([])
+    const { sources } = await store.readCoverage({ networkId: ROUTER_V1.networkId })
+    expect(sources).toMatchObject([
+      { status: 'error', lastErrorMessage: 'AGENT_INDEX_MEMBERSHIP_CONFLICT' },
+    ])
   })
 
   it('cursor replay across two calls never corrupts an already-recorded agent (idempotent overlap)', async () => {
@@ -1409,6 +1415,68 @@ describe('scanRpcEventsPage — pure unit coverage (Critical 2 + Livelock check 
   })
 })
 
+describe('ingestAgentIndexPage — truncation inside the starting ledger', () => {
+  it('keeps the starting ledger events and advances instead of stalling forever', () => {
+    const page = scanRpcEventsPage({
+      events: [{ ledger: 100, id: 'event-at-start' }],
+      cursor: 'more',
+      latestLedger: 5000,
+      startLedger: 100,
+      endLedger: 500,
+      limit: 1,
+    })
+    expect(page.scannedThroughLedger).toBe(100)
+    expect(page.events).toEqual([{ ledger: 100, id: 'event-at-start' }])
+  })
+
+  it('ingests an event in the first ledger even when the page limit cuts that ledger', async () => {
+    const store = freshStore()
+    const start = ROUTER_V1.coverageStartLedger
+    const record = deployedRecord({
+      owner: OWNER_A,
+      agent: AGENT_A,
+      ledger: start,
+      txHash: 'TX-START-LEDGER',
+    })
+    const es = {
+      providerId: 'test-rpc',
+      endpointClass: 'live',
+      oldestAvailableLedger: start,
+      latestAvailableLedger: start + 100,
+      async getEvents({ startLedger, endLedger }) {
+        const page = scanRpcEventsPage({
+          events: [record],
+          cursor: 'more',
+          latestLedger: start + 100,
+          startLedger,
+          endLedger,
+          limit: 1,
+        })
+        return {
+          events: page.events,
+          cursor: null,
+          scannedThroughLedger: page.scannedThroughLedger,
+          latestLedger: page.latestLedger,
+        }
+      },
+    }
+    const out = await ingestAgentIndexPage({
+      source: ROUTER_V1,
+      store,
+      eventSource: es,
+      finalizedLedger: start + 100,
+      pageLimit: 1,
+    })
+    expect(out.status).toBe('committed')
+    expect(out.membershipCount).toBe(1)
+    const rows = await store.readOwnerMemberships({
+      networkId: ROUTER_V1.networkId,
+      owner: OWNER_A,
+    })
+    expect(rows.map((r) => r.address)).toEqual([AGENT_A])
+  })
+})
+
 describe('ingestAgentIndexPage — livelock check 8, end-to-end via a fake eventSource', () => {
   it('completes an empty window at tip without throwing (no permanent stall)', async () => {
     const store = freshStore()
@@ -2008,12 +2076,119 @@ describe('coverageProof — historical direct-deploy backfill gate', () => {
         sourceId: `${NET}:${LEGACY.address}`,
         result: 'verified',
         fromLedger: 1,
+        throughLedger: 5000,
+      },
+    ]
+    const proof = coverageProof({ manifest, sources, gaps: [], backfillAudit, now: NOW })
+    expect(proof.historicalBackfill).toBe('verified')
+    expect(proof.status).toBe('complete')
+  })
+
+  it('keeps a verified audit valid after indexedThroughLedger advances far past the audit range', () => {
+    const LEGACY = creator({
+      address: 'CLEGACY5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      coverageStartLedger: 1,
+      deployedLedger: null,
+    })
+    const manifest = {
+      version: AGENT_CREATOR_MANIFEST_VERSION,
+      hash: AGENT_CREATOR_MANIFEST_HASH,
+      schemaVersion: AGENT_INDEX_SCHEMA_VERSION,
+      creators: [LEGACY],
+    }
+    const sources = [
+      sourceRow({
+        address: LEGACY.address,
+        coverageStartLedger: 1,
+        indexedThroughLedger: 9_000_000,
+      }),
+    ]
+    const backfillAudit = [
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 1,
         throughLedger: 999,
       },
     ]
     const proof = coverageProof({ manifest, sources, gaps: [], backfillAudit, now: NOW })
     expect(proof.historicalBackfill).toBe('verified')
     expect(proof.status).toBe('complete')
+  })
+
+  it('requires verified audit ranges to start at/before coverageStartLedger and reach retiredLedger when present', () => {
+    const LEGACY = creator({
+      address: 'CLEGACY4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      coverageStartLedger: 1,
+      deployedLedger: null,
+    })
+    const manifest = {
+      version: AGENT_CREATOR_MANIFEST_VERSION,
+      hash: AGENT_CREATOR_MANIFEST_HASH,
+      schemaVersion: AGENT_INDEX_SCHEMA_VERSION,
+      creators: [LEGACY],
+    }
+    const sources = [sourceRow({ address: LEGACY.address, coverageStartLedger: 1 })]
+    for (const audit of [
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 100,
+        throughLedger: 5000,
+      },
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 1,
+        throughLedger: null,
+      },
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 10,
+        throughLedger: 5,
+      },
+    ]) {
+      const proof = coverageProof({ manifest, sources, gaps: [], backfillAudit: [audit], now: NOW })
+      expect(proof.historicalBackfill).not.toBe('verified')
+    }
+
+    const RETIRED = {
+      ...creator({ address: LEGACY.address, coverageStartLedger: 1, deployedLedger: null }),
+      retiredLedger: 3000,
+    }
+    const retiredManifest = { ...manifest, creators: [RETIRED] }
+    const retiredSources = [sourceRow({ address: LEGACY.address, coverageStartLedger: 1 })]
+    const tooEarly = coverageProof({
+      manifest: retiredManifest,
+      sources: retiredSources,
+      gaps: [],
+      backfillAudit: [
+        {
+          sourceId: `${NET}:${LEGACY.address}`,
+          result: 'verified',
+          fromLedger: 1,
+          throughLedger: 2999,
+        },
+      ],
+      now: NOW,
+    })
+    expect(tooEarly.historicalBackfill).not.toBe('verified')
+    const reachesRetired = coverageProof({
+      manifest: retiredManifest,
+      sources: retiredSources,
+      gaps: [],
+      backfillAudit: [
+        {
+          sourceId: `${NET}:${LEGACY.address}`,
+          result: 'verified',
+          fromLedger: 1,
+          throughLedger: 3000,
+        },
+      ],
+      now: NOW,
+    })
+    expect(reachesRetired.historicalBackfill).toBe('verified')
   })
 
   it('reports failed when an audit was attempted and failed with no later verified attempt', () => {

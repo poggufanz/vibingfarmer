@@ -1,3 +1,4 @@
+import { runtimeValue } from '../_guard.js'
 import { storeFrom } from './_db.js'
 import { requireVfKey } from './_vfauth.js'
 
@@ -25,9 +26,13 @@ export default async function handler(req, res) {
   try {
     const sdk = await import('@stellar/stellar-sdk')
     const rpcServer = new sdk.rpc.Server(
-      process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org'
+      runtimeValue(req, 'SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org')
     )
-    const passphrase = process.env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015'
+    const passphrase = runtimeValue(
+      req,
+      'STELLAR_NETWORK_PASSPHRASE',
+      'Test SDF Network ; September 2015'
+    )
     const out = await simulateCore({
       xdr,
       passphrase,

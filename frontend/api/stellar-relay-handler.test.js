@@ -130,7 +130,12 @@ function request(db, body, { ip = '198.51.100.41', rawBody = null } = {}) {
   const req = {
     method: 'POST',
     headers: { origin: 'https://relay.test', 'cf-connecting-ip': ip },
-    env: { VF_DB: db, ALLOWED_ORIGIN: 'https://relay.test', NODE_ENV: 'test' },
+    env: {
+      VF_DB: db,
+      ALLOWED_ORIGIN: 'https://relay.test',
+      NODE_ENV: 'test',
+      STELLAR_RELAYER_SECRET: process.env.STELLAR_RELAYER_SECRET || '',
+    },
   }
   if (rawBody !== null) {
     req.body = undefined
@@ -225,8 +230,8 @@ describe('stellar-relay handler global quota accounting', () => {
     sdk.state.fromXDR = vi.fn(() => makeInner(INVALID_OPERATION))
     const res = response()
     await handler(request(db, { action: 'submit', xdr: 'BADXDR' }, { ip: '198.51.100.46' }), res)
-    expect(res.statusCode).toBe(502)
-    expect(JSON.parse(res.body)).toMatchObject({ code: 'VF_RELAY_FAILED' })
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toMatchObject({ code: 'VF_RELAY_REFUSED' })
     expect(globalRow(db).request_count).toBe(STELLAR_RELAY_GLOBAL_MAX)
     expect(sdk.state.sendTransaction).not.toHaveBeenCalled()
   })
@@ -236,8 +241,8 @@ describe('stellar-relay handler global quota accounting', () => {
     sdk.state.simulateTransaction = vi.fn(async () => ({ error: 'simulation failed' }))
     const res = response()
     await handler(request(db, { action: 'submit', xdr: 'INNERXDR' }, { ip: '198.51.100.50' }), res)
-    expect(res.statusCode).toBe(502)
-    expect(JSON.parse(res.body)).toMatchObject({ code: 'VF_RELAY_FAILED' })
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toMatchObject({ code: 'VF_RELAY_REFUSED' })
     expect(sdk.state.simulateTransaction).toHaveBeenCalledOnce()
     expect(globalRow(db)).toBeUndefined()
     expect(sdk.state.sendTransaction).not.toHaveBeenCalled()

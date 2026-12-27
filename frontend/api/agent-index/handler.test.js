@@ -1403,22 +1403,36 @@ describe('handleIngest — bounded ingestion, one page per source, isolated fail
 
   it('collapses provider ingest failures to a stable code without echoing provider text', async () => {
     const poison = 'T16_PROVIDER_SECRET_RPC_BODY_COOKIE'
-    const out = await handleIngest({
-      secret: 'topsecret',
-      providedSecret: 'topsecret',
-      store: createAgentIndexStore(fakeD1()),
-      sources: [ROUTER_V1],
-      eventSourceFor: async () => {
-        throw new Error(poison)
-      },
-      finalizedLedgerFor: async () => ROUTER_V1.coverageStartLedger + 10,
-    })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+    let out
+    let logText
+    try {
+      out = await handleIngest({
+        secret: 'topsecret',
+        providedSecret: 'topsecret',
+        store: createAgentIndexStore(fakeD1()),
+        sources: [ROUTER_V1],
+        eventSourceFor: async () => {
+          throw new Error(poison)
+        },
+        finalizedLedgerFor: async () => ROUTER_V1.coverageStartLedger + 10,
+      })
+      logText = logged.mock.calls
+        .map((call) =>
+          call.map((part) => (part instanceof Error ? part.stack : String(part))).join(' ')
+        )
+        .join('\n')
+    } finally {
+      logged.mockRestore()
+    }
 
     expect(out.status).toBe(200)
     expect(JSON.stringify(out.body)).not.toContain(poison)
     expect(out.body.results).toEqual([
       expect.objectContaining({ ok: false, error: 'AGENT_INDEX_SOURCE_UNAVAILABLE' }),
     ])
+    expect(logText).not.toContain(poison)
+    expect(logText).toContain('AGENT_INDEX_SOURCE_UNAVAILABLE')
   })
 })
 

@@ -7,14 +7,14 @@
 //
 //   { action: 'dispense', to: '<C-address>', amount? } → { hash, status }
 
-import { applyCors } from './_guard.js'
+import { applyCors, runtimeValue } from './_guard.js'
 import { durableRateLimit } from './durableRateLimit.js'
 
-const PASSPHRASE = () =>
-  process.env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015'
-const RPC_URL = () => process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org'
-const FAUCET_SECRET = () => process.env.VF_FAUCET_SECRET || ''
-const TOKEN_ADDR = () => process.env.SOROBAN_TOKEN_ADDRESS || ''
+const PASSPHRASE = (req) =>
+  runtimeValue(req, 'STELLAR_NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015')
+const RPC_URL = (req) => runtimeValue(req, 'SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org')
+const FAUCET_SECRET = (req) => runtimeValue(req, 'VF_FAUCET_SECRET', '')
+const TOKEN_ADDR = (req) => runtimeValue(req, 'SOROBAN_TOKEN_ADDRESS', '')
 
 // 7-decimal token (SOROBAN_DECIMALS = 7). Cap a single dispense at 100 tokens.
 export const CAP_BASE_UNITS = 100n * 10n ** 7n
@@ -135,27 +135,48 @@ export async function reserveSpendDurable(to, amount, { db, now = Date.now() } =
     throw new Error('faucet spend recipient invalid')
   const reserve = async (key) =>
     db.prepare(FAUCET_SPEND_UPSERT_SQL).bind(key, windowStartMs, amountNum, nowMs).first()
+  const compensationWindow = (row, fallback) => {
+    const window = Number(row?.window_start_ms)
+    return Number.isSafeInteger(window) && window >= 0 && window % DAY_MS === 0 ? window : fallback
+  }
   const recRow = await reserve(recipient)
-  if (!spendRowValid(recRow, recipient, windowStartMs))
-    throw new Error('faucet spend row malformed')
-  if (BigInt(recRow.total_base_units) > PER_RECIPIENT_DAILY_CAP) {
-    await compensateSpend(db, recipient, Number(recRow.window_start_ms), amountNum, nowMs)
-    return { ok: false, scope: 'recipient', retryAfterSecs: faucetDayRetryAfter(nowMs) }
-  }
-  const gloRow = await reserve(FAUCET_GLOBAL_SPEND_KEY)
-  if (!spendRowValid(gloRow, FAUCET_GLOBAL_SPEND_KEY, windowStartMs)) {
-    await compensateSpend(db, recipient, Number(recRow.window_start_ms), amountNum, nowMs)
-    throw new Error('faucet spend row malformed')
-  }
-  if (BigInt(gloRow.total_base_units) > GLOBAL_DAILY_CAP) {
-    await compensateSpend(db, recipient, Number(recRow.window_start_ms), amountNum, nowMs)
+  if (!spendRowValid(recRow, recipient, windowStartMs)) {
     await compensateSpend(
       db,
-      FAUCET_GLOBAL_SPEND_KEY,
-      Number(gloRow.window_start_ms),
+      recipient,
+      compensationWindow(recRow, windowStartMs),
       amountNum,
       nowMs
     )
+    throw new Error('faucet spend row malformed')
+  }
+  const recWindow = Number(recRow.window_start_ms)
+  if (BigInt(recRow.total_base_units) > PER_RECIPIENT_DAILY_CAP) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    return { ok: false, scope: 'recipient', retryAfterSecs: faucetDayRetryAfter(nowMs) }
+  }
+  let gloRow
+  try {
+    gloRow = await reserve(FAUCET_GLOBAL_SPEND_KEY)
+  } catch (error) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    throw error
+  }
+  if (!spendRowValid(gloRow, FAUCET_GLOBAL_SPEND_KEY, windowStartMs)) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    await compensateSpend(
+      db,
+      FAUCET_GLOBAL_SPEND_KEY,
+      compensationWindow(gloRow, windowStartMs),
+      amountNum,
+      nowMs
+    )
+    throw new Error('faucet spend row malformed')
+  }
+  const gloWindow = Number(gloRow.window_start_ms)
+  if (BigInt(gloRow.total_base_units) > GLOBAL_DAILY_CAP) {
+    await compensateSpend(db, recipient, recWindow, amountNum, nowMs)
+    await compensateSpend(db, FAUCET_GLOBAL_SPEND_KEY, gloWindow, amountNum, nowMs)
     return { ok: false, scope: 'global', retryAfterSecs: faucetDayRetryAfter(nowMs) }
   }
   return { ok: true }
@@ -330,7 +351,7 @@ export default async function handler(req, res) {
   }
   res.setHeader('Content-Type', 'application/json')
 
-  const secret = FAUCET_SECRET()
+  const secret = FAUCET_SECRET(req)
   if (!secret) {
     res.statusCode = 503
     res.setHeader('Retry-After', '60')
@@ -340,7 +361,7 @@ export default async function handler(req, res) {
     const body = await readBody(req)
     if (body.action !== 'dispense') return bad(res, 'Unknown action')
     if (typeof body.to !== 'string' || !body.to) return bad(res, 'Invalid recipient')
-    const token = TOKEN_ADDR()
+    const token = TOKEN_ADDR(req)
     if (!token) {
       res.statusCode = 503
       res.setHeader('Retry-After', '60')
@@ -364,13 +385,13 @@ export default async function handler(req, res) {
       BASE_FEE: mod.BASE_FEE,
       rpc: mod.rpc,
     }
-    const rpcServer = new mod.rpc.Server(RPC_URL())
+    const rpcServer = new mod.rpc.Server(RPC_URL(req))
     const out = await dispenseToken({
       secret,
       token,
       to: body.to,
       amount: body.amount,
-      passphrase: PASSPHRASE(),
+      passphrase: PASSPHRASE(req),
       sdk,
       rpcServer,
     })

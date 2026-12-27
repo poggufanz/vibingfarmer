@@ -191,6 +191,16 @@ export function scanRpcEventsPage({
       latestLedger: tipKnown ? latestLedger : null,
     }
   }
+  if (maxSeenLedger === startLedger && events.length > 0) {
+    // Truncation cut inside the very first request ledger: there is no earlier complete ledger
+    // to fall back to, and returning scannedThroughLedger < startLedger would stall the ingest
+    // cursor forever. Keep this starting ledger's events and advance through it.
+    return {
+      events,
+      scannedThroughLedger: maxSeenLedger,
+      latestLedger: tipKnown ? latestLedger : null,
+    }
+  }
   return {
     // Truncated (or ambiguous, no latestLedger to prove otherwise): only ledgers strictly before
     // the boundary are provably complete.
@@ -513,7 +523,32 @@ export async function ingestAgentIndexPage({
       if (seenPagingToken.has(decoded.pagingToken)) continue
       seenPagingToken.add(decoded.pagingToken)
     }
-    if (!byAgent.has(decoded.agentAddress)) byAgent.set(decoded.agentAddress, decoded)
+    const priorSamePage = byAgent.get(decoded.agentAddress)
+    if (!priorSamePage) {
+      byAgent.set(decoded.agentAddress, decoded)
+      continue
+    }
+    const priorIdentity = immutableMembershipIdentity(source, priorSamePage)
+    const nextIdentity = immutableMembershipIdentity(source, decoded)
+    const sameIdentity =
+      priorIdentity.ownerAddress === nextIdentity.ownerAddress &&
+      priorIdentity.creatorAddress === nextIdentity.creatorAddress &&
+      priorIdentity.creationLedger === nextIdentity.creationLedger &&
+      priorIdentity.creationTx === nextIdentity.creationTx &&
+      priorIdentity.grantTxHash === nextIdentity.grantTxHash &&
+      priorIdentity.runId === nextIdentity.runId
+    if (sameIdentity) continue
+    const error = new AgentIndexConflictError(
+      `immutable agent membership identity conflict for ${decoded.agentAddress}`
+    )
+    await store.recordSourceError({
+      sourceId,
+      networkId: source.networkId,
+      creatorAddress: source.address,
+      fromLedger,
+      message: sourceErrorCode(error),
+    })
+    throw error
   }
   const ordinalByTx = new Map()
   if (source.kind === 'funding-router') {
@@ -704,7 +739,23 @@ export function coverageProof({
         creatorAddress: creator.address,
       })
       const rows = backfillAudit.filter((a) => a.sourceId === sourceId)
-      if (rows.some((a) => a.result === 'verified')) continue
+      const coversHistoricalRange = (audit) => {
+        if (audit?.result !== 'verified') return false
+        if (audit.networkId != null && audit.networkId !== creator.networkId) return false
+        if (!Number.isInteger(audit.fromLedger) || !Number.isInteger(audit.throughLedger)) {
+          return false
+        }
+        if (audit.fromLedger > creator.coverageStartLedger) return false
+        if (audit.throughLedger < audit.fromLedger) return false
+        if (audit.throughLedger < creator.coverageStartLedger) return false
+        if (creator.retiredLedger != null) {
+          return (
+            Number.isInteger(creator.retiredLedger) && audit.throughLedger >= creator.retiredLedger
+          )
+        }
+        return true
+      }
+      if (rows.some(coversHistoricalRange)) continue
       if (rows.length === 0) sawMissing = true
       else sawFailure = true
     }

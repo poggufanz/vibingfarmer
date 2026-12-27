@@ -16,7 +16,7 @@ import {
   AGENT_INDEX_SCHEMA_VERSION,
   AGENT_WASM_GENERATIONS,
 } from '../../src/stellar/agentCreatorManifest.js'
-import { sourceIdFor } from './models.js'
+import { AGENT_KINDS, sourceIdFor } from './models.js'
 
 export const BACKFILL_METHOD_V1 = 'legacy-direct-deploy-audit-v1'
 
@@ -92,6 +92,87 @@ function toSourceCoverageEntry(entry, i) {
  * back it, because this function re-derives the same check `deriveVerdict` uses and refuses to
  * normalize a mismatch.
  */
+function requireCandidate(value, field) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(`${field} must be a candidate object`)
+  }
+  if (value.networkId !== undefined && typeof value.networkId !== 'string')
+    throw new Error(`${field}.networkId must be a string`)
+  if (value.address !== undefined && typeof value.address !== 'string')
+    throw new Error(`${field}.address must be a string`)
+  if (value.ownerAddress !== undefined && typeof value.ownerAddress !== 'string')
+    throw new Error(`${field}.ownerAddress must be a string`)
+  if (value.creationLedger !== undefined && !Number.isInteger(value.creationLedger))
+    throw new Error(`${field}.creationLedger must be an integer`)
+  if (value.creationTx !== undefined && typeof value.creationTx !== 'string')
+    throw new Error(`${field}.creationTx must be a string`)
+  return value
+}
+
+function candidateIdentity(candidate, networkId) {
+  return JSON.stringify([
+    candidate.networkId ?? networkId ?? null,
+    candidate.address ?? null,
+    candidate.ownerAddress ?? null,
+    Number.isInteger(candidate.creationLedger) ? candidate.creationLedger : null,
+    candidate.creationTx ?? null,
+  ])
+}
+
+function validateVerifiedMembership(member, index) {
+  const field = `verifiedAgents[${index}]`
+  if (!member || typeof member !== 'object' || Array.isArray(member)) {
+    throw new Error(`${field} must be a membership object`)
+  }
+  requireString(member.networkId, `${field}.networkId`)
+  requireString(member.agentAddress, `${field}.agentAddress`)
+  requireString(member.ownerAddress, `${field}.ownerAddress`)
+  requireString(member.creatorAddress, `${field}.creatorAddress`)
+  requireInt(member.schemaVersion, `${field}.schemaVersion`)
+  requireOneOf(member.kind, AGENT_KINDS, `${field}.kind`)
+  requireInt(member.creationLedger, `${field}.creationLedger`)
+  requireString(member.creationTx, `${field}.creationTx`)
+  for (const optional of ['grantTxHash', 'runId']) {
+    if (member[optional] != null && typeof member[optional] !== 'string') {
+      throw new Error(`${field}.${optional} must be a string or null`)
+    }
+  }
+  if (
+    member.runOrdinal != null &&
+    (!Number.isSafeInteger(member.runOrdinal) || member.runOrdinal < 0)
+  ) {
+    throw new Error(`${field}.runOrdinal must be a non-negative safe integer or null`)
+  }
+  if (
+    !member.provenance ||
+    typeof member.provenance !== 'object' ||
+    Array.isArray(member.provenance) ||
+    member.provenance.source !== 'backfill-audit'
+  ) {
+    throw new Error(`${field}.provenance must record backfill-audit`)
+  }
+  return member
+}
+
+function membershipIdentity(member) {
+  return JSON.stringify([
+    member.networkId,
+    member.agentAddress,
+    member.ownerAddress,
+    member.creationLedger,
+    member.creationTx,
+  ])
+}
+
+function toBucketEntry(entry, field) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error(`${field} must be an object`)
+  }
+  const candidate = requireCandidate(entry.candidate, `${field}.candidate`)
+  requireString(entry.reason, `${field}.reason`)
+  return { candidate, reason: entry.reason }
+}
+
 export function toBackfillAuditV1(audit) {
   const a = audit || {}
   const auditId = requireString(a.auditId, 'auditId')
@@ -102,10 +183,18 @@ export function toBackfillAuditV1(audit) {
   const directSetupCutoffLedger = requireInt(a.directSetupCutoffLedger, 'directSetupCutoffLedger')
   const creatorManifestVersion = requireString(a.creatorManifestVersion, 'creatorManifestVersion')
   const sources = requireArray(a.sources, 'sources').map(toSourceCoverageEntry)
-  const candidates = requireArray(a.candidates, 'candidates')
-  const verifiedAgents = requireArray(a.verifiedAgents, 'verifiedAgents')
-  const rejectedCandidates = requireArray(a.rejectedCandidates, 'rejectedCandidates')
-  const unresolvedCandidates = requireArray(a.unresolvedCandidates, 'unresolvedCandidates')
+  const candidates = requireArray(a.candidates, 'candidates').map((c, index) =>
+    requireCandidate(c, `candidates[${index}]`)
+  )
+  const verifiedAgents = requireArray(a.verifiedAgents, 'verifiedAgents').map((member, index) =>
+    validateVerifiedMembership(member, index)
+  )
+  const rejectedCandidates = requireArray(a.rejectedCandidates, 'rejectedCandidates').map(
+    (entry, index) => toBucketEntry(entry, `rejectedCandidates[${index}]`)
+  )
+  const unresolvedCandidates = requireArray(a.unresolvedCandidates, 'unresolvedCandidates').map(
+    (entry, index) => toBucketEntry(entry, `unresolvedCandidates[${index}]`)
+  )
   const verdict = requireOneOf(a.verdict, BACKFILL_AUDIT_VERDICTS, 'verdict')
   const completedAt = requireInt(a.completedAt, 'completedAt')
 
@@ -120,6 +209,42 @@ export function toBackfillAuditV1(audit) {
     )
   }
 
+  // Beyond bucket lengths, each bucket entry must identify one of the audited candidates by its
+  // immutable identity (never an unrelated membership the caller injected alongside placeholders).
+  const candidateCounts = new Map()
+  for (const candidate of candidates) {
+    const key = candidateIdentity(candidate, networkId)
+    candidateCounts.set(key, (candidateCounts.get(key) ?? 0) + 1)
+    if (
+      Number.isInteger(candidate.creationLedger) &&
+      (candidate.creationLedger < fromLedger || candidate.creationLedger > throughLedger)
+    ) {
+      throw new Error('toBackfillAuditV1: candidate creationLedger falls outside the audited range')
+    }
+  }
+  const consumedCounts = new Map()
+  const consumeCandidate = (key, label) => {
+    const used = consumedCounts.get(key) ?? 0
+    if (used >= (candidateCounts.get(key) ?? 0)) {
+      throw new Error(
+        `toBackfillAuditV1: ${label} does not partition the audited candidates by identity`
+      )
+    }
+    consumedCounts.set(key, used + 1)
+  }
+  for (const member of verifiedAgents) {
+    if (member.networkId !== networkId) {
+      throw new Error('toBackfillAuditV1: verified membership network disagrees with audit')
+    }
+    consumeCandidate(membershipIdentity(member), 'verifiedAgents entry')
+  }
+  for (const entry of rejectedCandidates) {
+    consumeCandidate(candidateIdentity(entry.candidate, networkId), 'rejectedCandidates entry')
+  }
+  for (const entry of unresolvedCandidates) {
+    consumeCandidate(candidateIdentity(entry.candidate, networkId), 'unresolvedCandidates entry')
+  }
+
   if (verdict === 'verified') {
     if (unresolvedCandidates.length !== 0)
       throw new Error(
@@ -129,6 +254,11 @@ export function toBackfillAuditV1(audit) {
       throw new Error(
         'toBackfillAuditV1: verdict cannot be "verified" without every source reporting contiguous coverage'
       )
+    if (!sources.every((s) => s.fromLedger <= fromLedger && s.throughLedger >= throughLedger)) {
+      throw new Error(
+        'toBackfillAuditV1: verdict cannot be "verified" without every source covering the audited ledger range'
+      )
+    }
   }
 
   return {
