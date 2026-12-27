@@ -2301,7 +2301,7 @@ describe('Task 14 bounded Base recovery startup composition', () => {
     expect(started.server).toBeTruthy();
   });
 
-  it('composes concrete narrow Base recovery operations in the production server', () => {
+  it('composes the Base recovery executor without passing dead operations into the router contract', () => {
     const { state } = productionListenHarness({
       baseCrossChainAvailable: true,
       includeRecovery: true,
@@ -2324,14 +2324,9 @@ describe('Task 14 bounded Base recovery startup composition', () => {
         },
       },
     });
-    expect(state.routerDeps.baseRecoveryOperations).toEqual(
-      expect.objectContaining({
-        pollAttestation: expect.any(Function),
-        submitMint: expect.any(Function),
-        pollMint: expect.any(Function),
-        submitBaseDeposit: expect.any(Function),
-        pollBaseDeposit: expect.any(Function),
-      }),
+    expect(state.routerDeps).not.toHaveProperty('baseRecoveryOperations');
+    expect(state.routerDeps.baseRecoveryExecutor).toEqual(
+      expect.objectContaining({ run: expect.any(Function) }),
     );
   });
 

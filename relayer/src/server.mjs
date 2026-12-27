@@ -1787,7 +1787,6 @@ export function createRelayerServer(
     baseEvidenceOutbox: sqlite?.baseEvidenceOutbox ?? null,
     farmIntents: sqlite?.farmIntents ?? null,
     baseRecoveryWorks,
-    baseRecoveryOperations: resolvedBaseRecoveryOperations,
     baseRecoveryExecutor,
     cctpRelays: sqlite?.cctpRelays ?? null,
     relayForwardMint: (relayIntent) => watcher.relayMint(relayIntent),
