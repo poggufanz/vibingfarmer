@@ -648,6 +648,13 @@ describe('mapBaseLegEvent', () => {
     const failed = mapBaseLegEvent('farm-failed', { stage: 'burn', error: 'trustline missing' })
     expect(failed.status).toBe('failed')
     expect(failed.memory.meta).toContain('trustline missing')
+    const coded = mapBaseLegEvent('farm-failed', {
+      stage: 'intent',
+      reasonCode: 'intent_unavailable',
+    })
+    expect(coded.status).toBe('failed')
+    expect(coded.memory.meta).toContain('intent_unavailable')
+    expect(coded.memory.meta).not.toContain('undefined')
     expect(mapBaseLegEvent('baseleg-failed', { stage: 'owner', error: 'x' }).log).toBe(
       'AgentFailed'
     )

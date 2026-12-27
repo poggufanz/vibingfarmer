@@ -420,7 +420,7 @@ export function mapBaseLegEvent(evName, data = {}) {
         memory: {
           status: 'failed',
           title: 'Cross-chain leg failed',
-          meta: `${data.stage}: ${data.error}`,
+          meta: `${data.stage}: ${data.error ?? data.reasonCode ?? 'unknown'}`,
         },
         log: 'AgentFailed',
       }
