@@ -522,7 +522,7 @@ export async function runFarmFlow({
             to: publicStatus.status,
             patch: {
               reasonCode:
-                publicStatus.status === 'done' ? 'job_error' : `job_${publicStatus.status}`,
+                publicStatus.status === 'done' ? 'job_done' : `job_${publicStatus.status}`,
             },
           },
           options

@@ -36,6 +36,7 @@ const REASONS = new Set([
   'receipt_reverted',
   'receipt_evidence_unverified',
   'unwind_attach_unavailable',
+  'job_done',
   'job_error',
   'job_uncertain',
   'job_blocked',

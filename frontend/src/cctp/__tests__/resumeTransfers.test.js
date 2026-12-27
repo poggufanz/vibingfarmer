@@ -367,8 +367,11 @@ describe('CCTP reload resume', () => {
       await resumePendingCctpTransfers(OWNER, { storage: local, pollForwardStatus, ...unsafe })
       expect(pollForwardStatus).toHaveBeenCalledTimes(1)
       expect(
-        readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
-      ).toBe(status)
+        readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
+      ).toMatchObject({
+        state: status,
+        reasonCode: status === 'done' ? 'job_done' : `job_${status}`,
+      })
       expect(trap).not.toHaveBeenCalled()
     }
   )
@@ -453,7 +456,7 @@ describe('CCTP reload resume', () => {
         requestId: REQUEST_ID,
         from: 'settling',
         to: 'done',
-        patch: { reasonCode: 'job_error' },
+        patch: { reasonCode: 'job_done' },
       },
       { storage: local }
     )
@@ -667,8 +670,11 @@ describe('CCTP reload resume', () => {
       await resumePendingCctpTransfers(OWNER, { storage: local, pollUnwindStatus, ...unsafe })
       expect(pollUnwindStatus).toHaveBeenCalledTimes(1)
       expect(
-        readCctpTransfer({ owner: OWNER, requestId: UNWIND_JOB_ID }, { storage: local })?.state
-      ).toBe(status)
+        readCctpTransfer({ owner: OWNER, requestId: UNWIND_JOB_ID }, { storage: local })
+      ).toMatchObject({
+        state: status,
+        reasonCode: status === 'done' ? 'job_done' : `job_${status}`,
+      })
       expect(trap).not.toHaveBeenCalled()
     }
   )

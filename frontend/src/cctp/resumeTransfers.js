@@ -7,7 +7,7 @@ const terminalForStatus = (status) =>
   status === 'expired'
     ? ['blocked', 'authorization_unavailable']
     : status === 'done' || status === 'error' || status === 'uncertain' || status === 'blocked'
-      ? [status, status === 'done' ? 'job_error' : `job_${status}`]
+      ? [status, status === 'done' ? 'job_done' : `job_${status}`]
       : null
 const mismatch = () =>
   Object.assign(new Error('public identity mismatch'), { code: 'identity_mismatch' })

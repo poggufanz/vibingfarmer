@@ -288,7 +288,7 @@ export default function Withdraw({
             statusValue === 'expired'
               ? 'authorization_unavailable'
               : statusValue === 'done'
-                ? 'job_error'
+                ? 'job_done'
                 : `job_${statusValue}`,
         },
       },

@@ -579,7 +579,10 @@ describe('Withdraw (Base full exit)', () => {
       const journalKey = Object.keys(window.localStorage).find((key) =>
         key.startsWith('vf.cctpTransfer.v1:')
       )
-      expect(JSON.parse(window.localStorage.getItem(journalKey)).state).toBe('done')
+      expect(JSON.parse(window.localStorage.getItem(journalKey))).toMatchObject({
+        state: 'done',
+        reasonCode: 'job_done',
+      })
     } finally {
       vi.useRealTimers()
     }
