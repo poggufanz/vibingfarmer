@@ -238,6 +238,20 @@ describe('StatusNotice', () => {
     expect(screen.getByRole('alert')).toBeTruthy()
   })
 
+  it.each(['toString', 'constructor', '__proto__'])(
+    'falls back to the info tone for inherited status prop %s',
+    (state) => {
+      const { container } = render(
+        <StatusNotice state={state} title="Notice">
+          Body
+        </StatusNotice>
+      )
+      const notice = container.querySelector('.pc-status-notice')
+      expect(notice.className).toBe('pc-status-notice pc-status-notice--info')
+      expect(notice.getAttribute('role')).toBe('status')
+    }
+  )
+
   it('Fact state wins over contradictory scalar compatibility state', () => {
     render(<StatusNotice fact={blockedFact} state="error" title="Eligibility review" />)
     expect(screen.getByRole('alert').className).toContain('pc-status-notice--warning')
