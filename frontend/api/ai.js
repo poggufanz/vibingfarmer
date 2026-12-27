@@ -8,7 +8,7 @@ const DEEPSEEK_URL = 'https://api.deepseek.com/v1/chat/completions'
 const ALLOWED_MODELS = ['deepseek-v4-pro', 'deepseek-v4-flash']
 
 async function readBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body // pre-parsed (serverless)
+  if (req.body !== undefined) return req.body // pre-parsed (serverless)
   const chunks = []
   for await (const c of req) chunks.push(c)
   const raw = Buffer.concat(chunks).toString('utf8')
@@ -30,8 +30,21 @@ export default async function handler(req, res) {
     res.statusCode = 503
     return res.end(JSON.stringify({ error: 'AI proxy not configured' }))
   }
+  let body
   try {
-    const { model, messages, response_format } = await readBody(req)
+    body = await readBody(req)
+  } catch {
+    res.statusCode = 400
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ error: 'Invalid request' }))
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    res.statusCode = 400
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ error: 'Invalid request' }))
+  }
+  try {
+    const { model, messages, response_format } = body
 
     // 2. Model allowlist check
     if (!ALLOWED_MODELS.includes(model)) {

@@ -266,7 +266,7 @@ export async function dispenseToken({
 }
 
 async function readBody(req) {
-  if (req.body && typeof req.body === 'object') return req.body
+  if (req.body !== undefined) return req.body
   const chunks = []
   for await (const c of req) chunks.push(c)
   const raw = Buffer.concat(chunks).toString('utf8')
@@ -358,7 +358,15 @@ export default async function handler(req, res) {
     return res.end(JSON.stringify({ error: 'Faucet not configured', configured: false }))
   }
   try {
-    const body = await readBody(req)
+    let body
+    try {
+      body = await readBody(req)
+    } catch {
+      return bad(res, 'Invalid request')
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return bad(res, 'Invalid request')
+    }
     if (body.action !== 'dispense') return bad(res, 'Unknown action')
     if (typeof body.to !== 'string' || !body.to) return bad(res, 'Invalid recipient')
     const token = TOKEN_ADDR(req)
