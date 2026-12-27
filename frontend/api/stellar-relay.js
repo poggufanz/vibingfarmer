@@ -850,8 +850,9 @@ function sponsorProduction(req) {
 }
 
 function ensureRelayRetryAfter(res, fallback = 60) {
-  // durableRateLimit's fail-closed 503 carries no Retry-After; every 429/503 on this
-  // cost-bearing path must include one so clients back off instead of hammering.
+  // Every 429/503 on this cost-bearing path must include Retry-After so clients back off
+  // instead of hammering; never set a header after the response has already ended.
+  if (res?.headersSent || res?.writableEnded) return
   try {
     if (typeof res.getHeader === 'function' && res.getHeader('Retry-After') != null) return
   } catch {
