@@ -28,7 +28,11 @@ import { normalizeBaseChildren } from './baseChildPositions.js'
 import { SOROBAN_DECIMALS, SOROBAN_BLEND_POOL_ADDRESS } from '../stellar/config.js'
 import { BASE_USDC_DECIMALS } from '../base/config.js'
 import { BASE_POOL_CATALOG } from '../config.js'
-import { custodyForAgent, custodyBreakdownForAgent } from './custody.js'
+import {
+  custodyForAgent,
+  custodyBreakdownForAgent,
+  normalizeCustodyLocation,
+} from './custody.js'
 import { mapSettledWithConcurrency } from '../async/mapSettledWithConcurrency.js'
 
 const TOKEN = 'USDC'
@@ -410,7 +414,7 @@ async function readOneAgentMoney({ row, sharesResult, idleResult, pps, baseAccou
       problems.push(...groupProblems)
       const representative = mostAdvancedChild(groupChildren)
       baseLegs.push({
-        location: representative.custody?.location ?? 'unknown',
+        location: normalizeCustodyLocation(representative.custody?.location),
         amount: units != null ? amountOf(units) : null,
         kernelAddress: group.kernelAddress,
         poolAddress: group.poolAddress,
@@ -738,7 +742,7 @@ export async function readOwnerMoney({
     }
     if (units != null) {
       baseSubtotalUnits += units
-      const location = mostAdvancedChild(groupChildren)?.custody?.location ?? 'unknown'
+      const location = normalizeCustodyLocation(mostAdvancedChild(groupChildren)?.custody?.location)
       ownerBaseCustodyBreakdown[location] = (ownerBaseCustodyBreakdown[location] ?? 0n) + units
     } else anyGroupUnknown = true
     if (groupIncomplete) anyGroupIncomplete = true
@@ -926,11 +930,11 @@ export function aggregateOwnerPositions(reads) {
       if (a.custodyBreakdown?.length) {
         for (const leg of a.custodyBreakdown) {
           if (hasOwnerBaseCustody && leg.kernelAddress && leg.poolAddress) continue
-          custodyBreakdown[leg.location] =
-            (custodyBreakdown[leg.location] ?? 0n) + BigInt(leg.amount.units)
+          const location = normalizeCustodyLocation(leg.location)
+          custodyBreakdown[location] = (custodyBreakdown[location] ?? 0n) + BigInt(leg.amount.units)
         }
       } else {
-        const loc = a.custody?.location ?? 'unknown'
+        const loc = normalizeCustodyLocation(a.custody?.location)
         custodyBreakdown[loc] = (custodyBreakdown[loc] ?? 0n) + units
       }
     } else {
@@ -940,7 +944,8 @@ export function aggregateOwnerPositions(reads) {
 
   if (hasOwnerBaseCustody) {
     for (const [location, units] of Object.entries(reads.ownerBaseCustodyBreakdown)) {
-      custodyBreakdown[location] = (custodyBreakdown[location] ?? 0n) + BigInt(units)
+      const normalized = normalizeCustodyLocation(location)
+      custodyBreakdown[normalized] = (custodyBreakdown[normalized] ?? 0n) + BigInt(units)
     }
   }
 
