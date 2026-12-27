@@ -13,12 +13,17 @@ vi.mock('../agentDeposit.js', () => ({
 
 const getRelayerAddressMock = vi.fn()
 const submitViaRelayMock = vi.fn()
-vi.mock('../relay.js', () => ({
-  getRelayerAddress: (...a) => getRelayerAddressMock(...a),
-  submitViaRelay: (...a) => submitViaRelayMock(...a),
-}))
+vi.mock('../relay.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return {
+    ...actual,
+    getRelayerAddress: (...a) => getRelayerAddressMock(...a),
+    submitViaRelay: (...a) => submitViaRelayMock(...a),
+  }
+})
 
 import { buildAgentBurn, runAgentBurn } from '../agentBurn.js'
+import { RelayRejectedError } from '../relay.js'
 import {
   STELLAR_TOKEN_MESSENGER_MINTER,
   STELLAR_USDC_SAC,
@@ -111,6 +116,45 @@ describe('runAgentBurn - relayed, session-key-signed, user-paid nothing', () => 
     })
     expect(out).toBeNull()
     expect(buildAgentAuthedInvokeMock).not.toHaveBeenCalled()
+  })
+
+  it('returns null when submitViaRelay reports the relay is unconfigured', async () => {
+    submitViaRelayMock.mockResolvedValue(null)
+    const out = await runAgentBurn({
+      bridgeAgentAddress: BRIDGE_AGENT,
+      amountUnits: 2_000_000n,
+      mintRecipient: MINT_RECIPIENT,
+      sessionKey,
+    })
+    expect(out).toBeNull()
+  })
+
+  it('preserves a typed relay rejection name, status, and method context', async () => {
+    const rejected = new RelayRejectedError('The Stellar relay refused this transaction', 422)
+    submitViaRelayMock.mockRejectedValue(rejected)
+    const error = await runAgentBurn({
+      bridgeAgentAddress: BRIDGE_AGENT,
+      amountUnits: 2_000_000n,
+      mintRecipient: MINT_RECIPIENT,
+      sessionKey,
+    }).catch((e) => e)
+    expect(error).toBeInstanceOf(RelayRejectedError)
+    expect(error.name).toBe('RelayRejectedError')
+    expect(error.status).toBe(422)
+    expect(error.message).toMatch(/deposit_for_burn:.*refused/)
+  })
+
+  it('preserves the underlying cause when wrapping a generic relay failure', async () => {
+    const original = new Error('The Stellar relay refused this transaction')
+    submitViaRelayMock.mockRejectedValue(original)
+    const error = await runAgentBurn({
+      bridgeAgentAddress: BRIDGE_AGENT,
+      amountUnits: 2_000_000n,
+      mintRecipient: MINT_RECIPIENT,
+      sessionKey,
+    }).catch((e) => e)
+    expect(error.message).toMatch(/deposit_for_burn:.*refused/)
+    expect(error.cause).toBe(original)
   })
 
   it('a relay rejection bubbles with the method name for context, not a bare message', async () => {

@@ -20,6 +20,7 @@ vi.mock('../classicAccount.js', async () => {
 vi.mock('../session.js', () => ({ getUnlocked: vi.fn() }))
 
 import { getUnlocked } from '../session.js'
+import { withSecret } from '../classicAccount.js'
 
 const FROM = Keypair.random().publicKey()
 const ISSUER = Keypair.random().publicKey()
@@ -122,6 +123,15 @@ describe('addTrustline', () => {
     expect(result).toEqual({ hash: 'deadbeef', status: 'SUCCESS', code: 'USDC', issuer: ISSUER })
     expect(horizon.loadAccount).toHaveBeenCalledWith(FROM)
     expect(horizon.submitTransaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('binds local signing to the unlocked account public key', async () => {
+    getUnlocked.mockResolvedValueOnce({ publicKey: FROM, key: {}, blob: {} })
+    const horizon = stubHorizon()
+
+    await addTrustline({ code: 'USDC', issuer: ISSUER, horizon })
+
+    expect(withSecret).toHaveBeenCalledWith(expect.any(Function), { expectedPublicKey: FROM })
   })
 
   it('throws on an invalid asset without touching horizon or session', async () => {

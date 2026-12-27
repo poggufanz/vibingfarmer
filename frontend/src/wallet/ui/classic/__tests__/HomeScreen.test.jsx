@@ -7,7 +7,7 @@
 // (fail closed -- no dead button, mirroring MM12/VFW9's Base stop-access precedent).
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import HomeScreen from '../HomeScreen.jsx'
 
 afterEach(cleanup)
@@ -197,5 +197,23 @@ describe('HomeScreen — address + copy', () => {
     render(<HomeScreen publicKey={G_ADDRESS} portfolio={null} unfunded={false} />)
     expect(screen.getByText(G_ADDRESS.slice(0, 6), { exact: false })).toBeTruthy()
     expect(screen.queryByText(G_ADDRESS)).toBeNull()
+  })
+
+  it('does not claim Copied when the clipboard write fails', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    render(<HomeScreen publicKey={G_ADDRESS} portfolio={null} unfunded={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /^copy$/i }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(G_ADDRESS))
+    expect(screen.getByRole('button', { name: /^copy$/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /copied/i })).toBeNull()
+  })
+
+  it('does not claim Copied when the clipboard API is unavailable', () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    render(<HomeScreen publicKey={G_ADDRESS} portfolio={null} unfunded={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /^copy$/i }))
+    expect(screen.getByRole('button', { name: /^copy$/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /copied/i })).toBeNull()
   })
 })

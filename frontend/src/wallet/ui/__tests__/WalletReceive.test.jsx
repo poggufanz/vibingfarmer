@@ -5,10 +5,13 @@
 // WalletOnboarding.jsx already uses for its own back-able screens.
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { WalletReceive } from '../WalletReceive.jsx'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+})
 
 const G_ACCOUNT = {
   kind: 'G',
@@ -37,11 +40,32 @@ describe('WalletReceive', () => {
   })
 
   it('shows the full address as technical text and offers a copy confirmation', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
     render(<WalletReceive account={G_ACCOUNT} onBack={() => {}} />)
     expect(screen.getByTestId('receive-address').textContent).toBe(G_ACCOUNT.address)
     const copyButton = screen.getByRole('button', { name: /copy address/i })
     fireEvent.click(copyButton)
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(G_ACCOUNT.address))
     expect(await screen.findByText(/copied to clipboard/i)).toBeTruthy()
+  })
+
+  it('does not confirm copied when the clipboard write fails', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+    render(<WalletReceive account={G_ACCOUNT} onBack={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /copy address/i }))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(G_ACCOUNT.address))
+    expect(screen.queryByText(/copied to clipboard/i)).toBeNull()
+    expect(screen.getByRole('button', { name: /copy address/i })).toBeTruthy()
+  })
+
+  it('does not confirm copied when the clipboard API is unavailable', () => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    render(<WalletReceive account={G_ACCOUNT} onBack={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /copy address/i }))
+    expect(screen.queryByText(/copied to clipboard/i)).toBeNull()
+    expect(screen.getByRole('button', { name: /copy address/i })).toBeTruthy()
   })
 
   // VF Wallet Task 10 -- real-browser 320px measurement (getBoundingClientRect, not a screenshot

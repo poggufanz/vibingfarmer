@@ -58,7 +58,7 @@ export async function addTrustline({ code, issuer, limit, horizon = horizonServe
 
   // Deliberate divergence from send.js (caller-supplied `from`): the trustline source is
   // always the session's own account, so it's read here; withSecret re-reads the session at
-  // sign time — a lock/switch between the two reads fails closed (Horizon signature mismatch).
+  // sign time and checks the same expectedPublicKey, so a lock/switch fails closed before signing.
   const u = await getUnlocked()
   if (!u) throw new Error('locked')
 
@@ -69,7 +69,7 @@ export async function addTrustline({ code, issuer, limit, horizon = horizonServe
     limit,
     horizon,
   })
-  await withSecret(async (kp) => tx.sign(kp))
+  await withSecret(async (kp) => tx.sign(kp), { expectedPublicKey: u.publicKey })
   try {
     const res = await horizon.submitTransaction(tx)
     return { hash: res.hash, status: 'SUCCESS', code: classified.code, issuer: classified.issuer }

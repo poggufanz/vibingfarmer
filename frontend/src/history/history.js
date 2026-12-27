@@ -32,6 +32,14 @@ function writeStore(key, entries) {
   }
 }
 
+function removeStore(key) {
+  try {
+    localStorage.removeItem(key)
+  } catch (err) {
+    console.warn('[History] localStorage remove failed:', err.message)
+  }
+}
+
 function addEntry(key, entry) {
   const entries = readStore(key)
   entries.push({ ...entry, id: crypto.randomUUID(), savedAt: Date.now() })
@@ -97,7 +105,7 @@ export function getTransactions() {
 }
 
 export function clearTransactions() {
-  localStorage.removeItem(KEYS.transactions)
+  removeStore(KEYS.transactions)
 }
 
 // ─── B: Strategy Session History ─────────────────────────────────────────────
@@ -148,7 +156,7 @@ export function getStrategies() {
 }
 
 export function clearStrategies() {
-  localStorage.removeItem(KEYS.strategies)
+  removeStore(KEYS.strategies)
 }
 
 // ─── D: AI Reasoning Log ─────────────────────────────────────────────────────
@@ -190,7 +198,7 @@ export function getReasoningLog() {
 }
 
 export function clearReasoningLog() {
-  localStorage.removeItem(KEYS.reasoning)
+  removeStore(KEYS.reasoning)
 }
 
 // ─── E: Positions derived from transaction history ───────────────────────────
@@ -220,10 +228,11 @@ export function positionsFromHistory(VAULT_CATALOG) {
     .forEach((tx) => {
       const key = tx.vaultAddress?.toLowerCase() || tx.vaultName
 
-      const catalogEntry = (VAULT_CATALOG || []).find(
-        (v) =>
-          v.protocol === tx.protocol || v.address?.toLowerCase() === tx.vaultAddress?.toLowerCase()
-      )
+      const txAddress = tx.vaultAddress?.toLowerCase()
+      const catalogEntry =
+        (txAddress
+          ? (VAULT_CATALOG || []).find((v) => v.address?.toLowerCase() === txAddress)
+          : null) || (VAULT_CATALOG || []).find((v) => v.protocol === tx.protocol)
 
       const apy = evidencedApy(tx.apy, tx.yieldEvidence)
       const amount = parseFloat(tx.amountUsdc) || 0
@@ -250,7 +259,7 @@ export function positionsFromHistory(VAULT_CATALOG) {
 // ─── Combined ─────────────────────────────────────────────────────────────────
 
 export function clearAllHistory() {
-  Object.values(KEYS).forEach((k) => localStorage.removeItem(k))
+  Object.values(KEYS).forEach(removeStore)
 }
 
 export function getHistorySummary() {

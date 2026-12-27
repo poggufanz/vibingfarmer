@@ -25,7 +25,7 @@ export default function UnlockScreen({ publicKey, onUnlock, error, busy }) {
           placeholder="Enter password"
           value={pw}
           onChange={(e) => setPw(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && onUnlock(pw)}
+          onKeyDown={(e) => e.key === 'Enter' && pw && !busy && onUnlock(pw)}
         />
       </div>
       <p className="pc-route-intro">This password unlocks the local vault in this browser.</p>

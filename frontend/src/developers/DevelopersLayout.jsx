@@ -107,7 +107,11 @@ export default function DevelopersLayout({ developersRead, read }) {
       const { address, signChallenge } = await connectWallet()
       const jwt = await signIn({ account: address, signChallenge })
       const s = { jwt, address, expiresAt: Date.now() + SESSION_TTL_MS }
-      sessionStorage.setItem(SESSION_KEY, JSON.stringify(s))
+      try {
+        sessionStorage.setItem(SESSION_KEY, JSON.stringify(s))
+      } catch {
+        // Storage blocked/full — keep the authenticated session in memory for this mount.
+      }
       setSession(s)
     } catch (e) {
       setError(e.message)

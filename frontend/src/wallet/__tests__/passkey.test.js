@@ -84,34 +84,45 @@ describe('passkey challenge binding', () => {
 })
 
 describe('passkey ceremony runner', () => {
-  it('passes the bound challenge to the authenticator and returns normalized parts', async () => {
-    const fakeAssertion = {
-      response: {
-        authenticatorData: new Uint8Array([0xaa]).buffer,
-        clientDataJSON: new TextEncoder().encode(
-          JSON.stringify({ type: 'webauthn.get', challenge: 'CH', origin: 'chrome-extension://x' })
-        ).buffer,
-        signature: Uint8Array.from([
-          0x30,
-          0x44,
-          0x02,
-          0x20,
-          ...new Uint8Array(32).fill(1),
-          0x02,
-          0x20,
-          ...new Uint8Array(32).fill(2),
-        ]).buffer,
-      },
-    }
+  it('passes the decoded challenge bytes to the authenticator and returns normalized parts', async () => {
+    const preimage = Uint8Array.from(createHash('sha256').update('vf-ceremony').digest())
+    const challenge = await buildChallenge(preimage)
     const provider = {
       get: async (opts) => {
         provider.seen = opts
-        return fakeAssertion
+        const responseChallenge = Buffer.from(opts.publicKey.challenge)
+          .toString('base64')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '')
+        return {
+          response: {
+            authenticatorData: new Uint8Array([0xaa]).buffer,
+            clientDataJSON: new TextEncoder().encode(
+              JSON.stringify({
+                type: 'webauthn.get',
+                challenge: responseChallenge,
+                origin: 'chrome-extension://x',
+              })
+            ).buffer,
+            signature: Uint8Array.from([
+              0x30,
+              0x44,
+              0x02,
+              0x20,
+              ...new Uint8Array(32).fill(1),
+              0x02,
+              0x20,
+              ...new Uint8Array(32).fill(2),
+            ]).buffer,
+          },
+        }
       },
     }
-    const out = await runCeremony({ kind: 'get', challenge: 'CH', rpId: 'localhost', provider })
-    // challenge reached the authenticator:
-    expect(new TextDecoder().decode(provider.seen.publicKey.challenge)).toContain('CH')
+    const out = await runCeremony({ kind: 'get', challenge, rpId: 'localhost', provider })
+    expect(provider.seen.publicKey.challenge).toBeInstanceOf(Uint8Array)
+    expect(Buffer.from(provider.seen.publicKey.challenge).equals(Buffer.from(preimage))).toBe(true)
     expect(out.signature.length).toBe(64) // DER → raw, already low-S
+    expect(JSON.parse(out.clientDataJSON).challenge).toBe(challenge)
   })
 })

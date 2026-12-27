@@ -53,6 +53,12 @@ function base64urlNoPad(bytes) {
     .replace(/=+$/, '')
 }
 
+function base64urlToBytes(str) {
+  const base64 = str.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), '=')
+  return Uint8Array.from(Buffer.from(padded, 'base64'))
+}
+
 // Caller passes the 32-byte signature_payload that Soroban's __check_auth receives:
 // payload = sha256(HashIdPreimage::SorobanAuthorization XDR) — the exact hash VF's
 // ed25519 path already signs. WebAuthn binds it as the challenge with a SINGLE
@@ -80,7 +86,7 @@ export function assertChallengeMatches(clientDataJSON, expectedChallenge) {
 export async function runCeremony({ kind, challenge, rpId, allowCredentials, provider }) {
   const creds = provider ?? globalThis.navigator?.credentials
   if (!creds) throw new Error('no credentials provider (run inside the ceremony tab)')
-  const challengeBytes = new TextEncoder().encode(challenge)
+  const challengeBytes = base64urlToBytes(challenge)
   let assertion
   if (kind === 'get') {
     assertion = await creds.get({
