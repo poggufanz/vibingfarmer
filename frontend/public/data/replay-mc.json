@@ -9,12 +9,12 @@
     "groundTruthSource": "frontend/public/data/replay-usdc-depeg.json"
   },
   "manual": {
-    "p5": 700084341121469600000,
-    "p50": 702381467976903400000,
-    "p95": 703462366382381300000
+    "p5": "700084341121469478061",
+    "p50": "702381467976902978191",
+    "p95": "703462366382381702080"
   },
   "agentic": {
-    "deterministic": 700875391021734400000,
+    "deterministic": "700875391021734441116",
     "basis": "first block after signal (~12-24s)"
   },
   "provenance": {

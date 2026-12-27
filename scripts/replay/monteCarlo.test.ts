@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { interpolateExit, summarize, run } from './monteCarlo.js';
 
@@ -37,5 +38,36 @@ describe('monteCarlo', () => {
     const a = run(ground, 200, 7);
     const b = run(ground, 200, 7);
     expect(a.manual).toEqual(b.manual);
+  });
+
+  it('preserves uint256 string ground values exactly as decimal strings', () => {
+    const groundStrings = {
+      delay_15: '700059766102760211479',
+      delay_150: '703583939852660558946',
+      delay_2: '700875391021734441116',
+      delay_50: '701826432701406659347',
+      delay_600: '700017511103007510563',
+    };
+    const r = run(groundStrings, 20, 123);
+    expect(r.agentic.deterministic).toBe('700875391021734441116');
+    expect(typeof r.manual.p5).toBe('string');
+    expect(typeof r.manual.p50).toBe('string');
+    expect(typeof r.manual.p95).toBe('string');
+    expect(BigInt(r.manual.p5) <= BigInt(r.manual.p50)).toBe(true);
+    expect(BigInt(r.manual.p50) <= BigInt(r.manual.p95)).toBe(true);
+  });
+
+  it('committed replay-mc derives agentic exactly from ground and keeps decimal strings', () => {
+    const ground = JSON.parse(
+      readFileSync(new URL('../../frontend/public/data/replay-usdc-depeg.json', import.meta.url), 'utf8')
+    );
+    const mc = JSON.parse(
+      readFileSync(new URL('../../frontend/public/data/replay-mc.json', import.meta.url), 'utf8')
+    );
+    expect(mc.agentic.deterministic).toBe(ground.delay_2);
+    for (const key of ['p5', 'p50', 'p95']) {
+      expect(typeof mc.manual[key]).toBe('string');
+      expect(mc.manual[key]).toMatch(/^\d+$/);
+    }
   });
 });
