@@ -78,6 +78,12 @@ describe('market endpoints', () => {
     expect(out).toHaveProperty('protocol')
     expect(out).toHaveProperty('facts')
   })
+  it('vault-facts fails closed on an unknown protocol instead of throwing', async () => {
+    const res = mockRes()
+    await vfRouter(mk('GET', '/vault-facts?protocol=unknown', undefined, key), res)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toEqual({ error: 'Unknown protocol' })
+  })
   it('eligibility evaluates and returns allow/verdict/reasons', async () => {
     const res = mockRes()
     await vfRouter(
