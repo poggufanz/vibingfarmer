@@ -341,6 +341,19 @@ describe('core route adapters use the Foundation contracts', () => {
     }
   })
 
+  it('fails closed for inherited object keys instead of returning prototype labels as available', () => {
+    for (const mode of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+      const view = toPermissionCopy(mode)
+      expect(view).toMatchObject({
+        label: 'Permission unavailable',
+        status: 'Unavailable',
+        confirmationCount: null,
+        copy: 'Permission details are unavailable.',
+      })
+      expect(typeof view.label).toBe('string')
+    }
+  })
+
   it('requires explicit gap-free and no-later-mutation allowance proof for reuse copy', () => {
     const decision = {
       mode: 'reuse',
