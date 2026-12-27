@@ -91,6 +91,28 @@ describe('TxDetailPage', () => {
     expect(screen.queryByText(/^Fee-bump relayer$/)).toBeNull()
   })
 
+  it('clears confirmed-fact metadata when a local record is not independently verified', () => {
+    renderTx(
+      recordFor('current', {
+        fact: factFor('confirmed', {
+          checkedAt: CHECKED_AT,
+          staleAfterMs: 120000,
+          confirmedLedger: '98765',
+          confirmedBlock: '4321',
+        }),
+      })
+    )
+    expect(screen.queryByText(CHECKED_AT)).toBeNull()
+    expect(document.querySelector('[data-fact-field="confirmedLedger"]').textContent).toBe(
+      'Unavailable'
+    )
+    expect(document.querySelector('[data-fact-field="confirmedBlock"]').textContent).toBe(
+      'Unavailable'
+    )
+    expect(document.querySelector('[data-fact-field="checkedAt"]').textContent).toBe('Unavailable')
+    expect(document.querySelector('[data-fact-field="staleAfterMs"]').textContent).toBe('Unavailable')
+  })
+
   it('converts a production scalar amountUsdc to exact canonical USDC at the detail boundary', () => {
     renderTx({
       txHash: TX_HASH,
