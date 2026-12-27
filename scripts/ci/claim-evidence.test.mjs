@@ -210,9 +210,23 @@ test("validateEvidenceMatrix: candidate tag, freeze, and production policy are e
   wrongTag.candidate.tag = "v1.14.9-beta";
   assert.match(failuresFor(wrongTag).join("\n"), /candidate.*tag/i);
 
-  const inactiveFreeze = matrixWithClaims();
-  inactiveFreeze.freeze.active = false;
-  assert.match(failuresFor(inactiveFreeze).join("\n"), /freeze.*active/i);
+  const nonBooleanFreeze = matrixWithClaims();
+  nonBooleanFreeze.freeze.active = "yes";
+  assert.match(failuresFor(nonBooleanFreeze).join("\n"), /freeze.*active/i);
+
+  const undocumentedLift = matrixWithClaims();
+  undocumentedLift.freeze.active = false;
+  assert.match(
+    failuresFor(undocumentedLift).join("\n"),
+    /liftedOn.*liftedReason|liftedOn/i,
+  );
+
+  const documentedLift = matrixWithClaims();
+  documentedLift.freeze.active = false;
+  documentedLift.freeze.liftedOn = "2026-12-27";
+  documentedLift.freeze.liftedReason =
+    "Owner lifted freeze for next feature wave.";
+  assert.equal(validateEvidenceMatrix(documentedLift, repoRoot).ok, true);
 
   const productionPublish = matrixWithClaims();
   productionPublish.candidate.productionPublish = true;
@@ -243,7 +257,11 @@ test("the checked-in freeze baseline is a real ancestor of the current commit", 
     ["merge-base", "--is-ancestor", baselineSha, "HEAD"],
     { cwd: repoRoot, encoding: "utf8" },
   );
-  assert.equal(ancestry.status, 0, `baseline ${baselineSha} must be an ancestor of HEAD: ${ancestry.stderr}`);
+  assert.equal(
+    ancestry.status,
+    0,
+    `baseline ${baselineSha} must be an ancestor of HEAD: ${ancestry.stderr}`,
+  );
 });
 
 test("validateEvidenceMatrix: evidence paths cannot escape the repository root", () => {
@@ -329,6 +347,22 @@ test("evaluateFeatureFreeze: rejects conventional feat subjects including scoped
     assert.equal(result.ok, false, subject);
     assert.ok(result.failures.some((failure) => failure.includes(subject)));
   }
+});
+
+test("evaluateFeatureFreeze: allows feat commits when freeze is explicitly lifted", () => {
+  const freeze = {
+    ...matrixWithClaims().freeze,
+    active: false,
+    liftedOn: "2026-12-27",
+    liftedReason: "Owner lifted freeze for next feature wave.",
+  };
+  assert.deepEqual(
+    evaluateFeatureFreeze(freeze, [
+      "feat: add pool",
+      "feat(ui)!: replace flow",
+    ]),
+    { ok: true, failures: [] },
+  );
 });
 
 test("evaluateFeatureFreeze: allows fixes, tests, docs, and release chores", () => {
@@ -853,6 +887,27 @@ test("CLI: rejects a feat commit in the supplied freeze range as policy exit 1",
   );
   assert.equal(result.status, 1);
   assert.match(result.stderr, /feature freeze|feat\(ui\)!/i);
+});
+
+test("CLI: allows a feat commit in the supplied range when freeze is explicitly lifted", () => {
+  const fixture = makeGitRange("feat(ui): open planned feature work");
+  const matrixFile = path.join(fixture.root, "release", "evidence-matrix.json");
+  const matrix = JSON.parse(readFileSync(matrixFile, "utf8"));
+  matrix.freeze.active = false;
+  matrix.freeze.liftedOn = "2026-12-27";
+  matrix.freeze.liftedReason = "Owner lifted freeze for next feature wave.";
+  writeFileSync(matrixFile, JSON.stringify(matrix, null, 2));
+  const result = runCli(
+    {
+      CLAIM_EVIDENCE_MATRIX_PATH: matrixFile,
+      CLAIM_EVIDENCE_REPO_ROOT: fixture.root,
+      FREEZE_BASE_SHA: fixture.baseSha,
+      FREEZE_HEAD_SHA: fixture.headSha,
+    },
+    fixture.root,
+  );
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /claim-evidence OK/);
 });
 
 test("CLI: a release merge replaying pre-freeze feat commits still passes", () => {
