@@ -171,6 +171,28 @@ describe('Task 16 container contract', () => {
     expect(compose.cloudflared.command).toContain('${CLOUDFLARED_TUNNEL_TOKEN}');
   });
 
+  it('root dockerignore whitelists only relayer build inputs and deployment facts', () => {
+    expect(composeText).toMatch(/context:\s*\.\./);
+    const rootDockerignore = readFileSync(join(root, '.dockerignore'), 'utf8');
+    const lines = rootDockerignore.split(/\r?\n/);
+    for (const pattern of [
+      '*',
+      '!relayer',
+      '!relayer/package.json',
+      '!relayer/package-lock.json',
+      '!relayer/server-runner.mjs',
+      '!relayer/src',
+      '!deployments',
+      '!deployments/stellar-testnet.json',
+      '!deployments/base-sepolia.json',
+    ]) {
+      expect(lines).toContain(pattern);
+    }
+    const patterns = lines.filter((line) => line && !line.startsWith('#'));
+    expect(patterns.some((line) => line.includes('deploy/'))).toBe(false);
+    expect(patterns.some((line) => line.includes('.env'))).toBe(false);
+  });
+
   it('keeps the graceful shutdown deadline below Compose relayer stop grace (default 10s)', async () => {
     const { DEFAULT_SHUTDOWN_TIMEOUT_MS } = await import('../src/server.mjs');
     expect(Number.isSafeInteger(DEFAULT_SHUTDOWN_TIMEOUT_MS)).toBe(true);
