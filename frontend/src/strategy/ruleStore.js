@@ -83,14 +83,13 @@ export function upsertSeeds(seeds = SEED_RULES) {
 
 /** One-time fold of the old {id:{helpful,harmful}} counter map into matching records. */
 function foldLegacy(doc) {
-  doc.legacyFolded = true
   let legacy
   try {
     legacy = JSON.parse(localStorage.getItem(LEGACY_KEY) || '{}')
   } catch {
     return
   }
-  if (!legacy || typeof legacy !== 'object') return
+  if (!legacy || typeof legacy !== 'object' || Array.isArray(legacy)) return
   for (const r of doc.rules) {
     const c = legacy[r.id]
     if (c) {
@@ -99,6 +98,7 @@ function foldLegacy(doc) {
       r.evals = r.helpful + r.harmful
     }
   }
+  doc.legacyFolded = true
 }
 
 export function retireRule(id) {

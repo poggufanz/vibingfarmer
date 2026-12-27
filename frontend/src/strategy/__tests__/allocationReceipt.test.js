@@ -70,6 +70,16 @@ describe('createAllocationReceipt', () => {
     expect(() => createAllocationReceipt({})).toThrow(/networkId/)
   })
 
+  test.each([
+    ['missing', undefined],
+    ['null', null],
+    ['string', 'intent'],
+    ['number', 1],
+    ['array', []],
+  ])('rejects a %s intent instead of persisting an invalid receipt', (_label, intent) => {
+    expect(() => baseReceipt({ intent })).toThrow(/intent must be an object/)
+  })
+
   // Controller ruling point 3: unknown/confirmed:false is reachable ONLY at INSERT time.
   test('opens at unknown/unconfirmed with a null amount when the caller has no observed pre-movement position', () => {
     const r = baseReceipt({

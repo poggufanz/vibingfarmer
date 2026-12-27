@@ -132,6 +132,13 @@ function assertAmount(amount, field) {
   return { token, units: amount.units, decimals: amount.decimals }
 }
 
+function requireIntent(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('intent must be an object')
+  }
+  return shallowCopy(value)
+}
+
 function initialPhases() {
   return Object.fromEntries(RECEIPT_PHASES.map((phase) => [phase, 'not_started']))
 }
@@ -223,7 +230,7 @@ export function createAllocationReceipt({
     childId: optionalString(childId, 'childId'),
     worker: requireString(worker, 'worker'),
     agent: requireString(agent, 'agent'),
-    intent: shallowCopy(intent),
+    intent: requireIntent(intent),
     phases: initialPhases(),
     custody: initialCustodyState(initialCustody, amount),
     attempts: [],

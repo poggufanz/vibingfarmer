@@ -394,6 +394,35 @@ describe('pollBaseRecoveryEvidence', () => {
     expect(wait).toHaveBeenCalledTimes(1)
   })
 
+  it('removes the abort listener after each default wait resolves', async () => {
+    const listeners = new Set()
+    const signal = {
+      aborted: false,
+      addEventListener: vi.fn((type, listener) => {
+        if (type === 'abort') listeners.add(listener)
+      }),
+      removeEventListener: vi.fn((type, listener) => {
+        if (type === 'abort') listeners.delete(listener)
+      }),
+    }
+    const readEvidence = vi.fn(async () => bundle())
+    await pollBaseRecoveryEvidence({
+      identity: IDENTITY,
+      afterVersion: 1,
+      limit: 3,
+      intervalMs: 0,
+      signal,
+      readEvidence,
+    })
+    expect(signal.addEventListener).toHaveBeenCalledTimes(2)
+    expect(signal.removeEventListener).toHaveBeenCalledTimes(2)
+    for (const [index, call] of signal.addEventListener.mock.calls.entries()) {
+      expect(call[0]).toBe('abort')
+      expect(signal.removeEventListener.mock.calls[index].slice(0, 2)).toEqual(call.slice(0, 2))
+    }
+    expect(listeners.size).toBe(0)
+  })
+
   it('returns the last exact public bundle on timeout and never invokes an executor', async () => {
     const readEvidence = vi.fn(async () => bundle())
     await expect(

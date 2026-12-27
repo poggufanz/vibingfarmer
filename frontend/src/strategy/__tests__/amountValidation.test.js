@@ -136,6 +136,38 @@ describe('validateExecutionAllocations', () => {
     expect(r.message).toMatch(/Could not verify the vault minimum/)
   })
 
+  test.each([
+    ['empty agents', { agents: [] }],
+    ['missing plan', undefined],
+  ])('rejects %s even when the vault is already seeded', (_label, plan) => {
+    const r = validateExecutionAllocations({ plan, vaultTotalShares: 500_0000000n })
+    expect(r.ok).toBe(false)
+    expect(r.code).toBe('NO_AGENTS')
+    expect(r.field).toBe('agents')
+    expect(r.units).toBe(0n)
+  })
+
+  test('allows a bridge-only plan with positive agent amounts', () => {
+    const plan = {
+      agents: [
+        {
+          allocationId: 'run:bridge:base',
+          kind: 'bridge',
+          allocation: { token: 'USDC', units: '10', decimals: 7 },
+          children: [
+            {
+              allocationId: 'run:bridge:pool',
+              allocation: { token: 'USDC', units: '10', decimals: 6 },
+            },
+          ],
+        },
+      ],
+    }
+    const r = validateExecutionAllocations({ plan, vaultTotalShares: 500_0000000n })
+    expect(r.ok).toBe(true)
+    expect(r.units).toBe(0n)
+  })
+
   test('every real AgentInit must receive positive integer units', () => {
     const plan = {
       agents: [

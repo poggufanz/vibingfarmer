@@ -515,11 +515,16 @@ function defaultWait(ms, signal) {
   if (signal?.aborted)
     return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms)
+    let timer
     const abort = () => {
       clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
     }
+    timer = setTimeout(() => {
+      signal?.removeEventListener('abort', abort)
+      resolve()
+    }, ms)
     signal?.addEventListener('abort', abort, { once: true })
   })
 }

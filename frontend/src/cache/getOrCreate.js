@@ -74,9 +74,12 @@ export function createCache({
 
 /** Batasi konkurensi fan-out (batch fetch) agar tidak memborbardir upstream. */
 export async function mapWithLimit(items, limit, fn) {
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    throw new RangeError('mapWithLimit limit must be a positive safe integer')
+  }
   const out = new Array(items.length)
   let i = 0
-  const workers = new Array(Math.max(1, Math.min(limit, items.length))).fill(null).map(async () => {
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (i < items.length) {
       const idx = i++
       out[idx] = await fn(items[idx], idx)

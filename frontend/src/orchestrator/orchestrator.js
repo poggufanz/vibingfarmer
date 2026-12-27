@@ -1928,19 +1928,22 @@ export class OrchestratorAgent {
           error: bridgeMaterialError,
           allocations: bridgeChildren.map((child) => ({
             allocationId: child.allocationId,
-            amount: child.allocation,
+            amount: child.allocation || child.cap,
             error: bridgeMaterialError,
             custody: { location: 'unknown', confirmed: false, checkedAt: null },
           })),
         }
       }
-      const baseVaults = bridgeChildren.map((child) => ({
-        address: child.address,
-        allocationId: child.allocationId,
-        allocationAmount: child.allocation,
-        amountBaseUnits: BigInt(child.allocation.units),
-        allocation: 1,
-      }))
+      const baseVaults = bridgeChildren.map((child) => {
+        const amount = child.allocation || child.cap
+        return {
+          address: child.address,
+          allocationId: child.allocationId,
+          allocationAmount: amount,
+          amountBaseUnits: BigInt(amount.units),
+          allocation: 1,
+        }
+      })
       const { executeBaseLeg } = await import('./baseLeg.js')
       this.assertCurrentAccount()
       const baseCustodyDeps = bindBaseLegCustodyDeps({
@@ -1984,7 +1987,7 @@ export class OrchestratorAgent {
             error: baseSettled.reason?.message || String(baseSettled.reason),
             allocations: bridgeChildren.map((child) => ({
               allocationId: child.allocationId,
-              amount: child.allocation,
+              amount: child.allocation || child.cap,
               success: false,
               bridgeAgentAddress: bridgeWorker?.agentAddress || null,
               kernelAddress: mandate.kernelAddress,

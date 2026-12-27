@@ -100,6 +100,31 @@ describe('buildMergedCatalog — truthful venue records (Strategy Task 1)', () =
   })
 })
 
+describe('buildMergedCatalog live yield freshness after stamping', () => {
+  it('keeps asOf on stamped live yields so venueYield expires them after the TTL', () => {
+    const asOf = 1_800_000_000_000
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(asOf)
+      const cat = buildMergedCatalog({
+        baseAvailable: false,
+        liveVaults: [
+          {
+            name: 'Live',
+            address: 'CLIVE',
+            yield: { state: 'live', apy: 5, asOf },
+          },
+        ],
+      })
+      expect(cat[0].yield).toEqual({ state: 'live', apy: 5, asOf })
+      vi.setSystemTime(asOf + 6 * 60 * 60 * 1000 + 1)
+      expect(venueYield(cat[0])).toEqual({ state: 'unavailable', apy: null })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('checkRelayerHealth', () => {
   const readyConfig = {
     networkId: 'stellar-testnet',

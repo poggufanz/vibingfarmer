@@ -145,7 +145,7 @@ describe('CCTP transfer journal v1', () => {
     checkpoint(local, REQUEST_ID, 'burn_submitting', 'burn_confirmed', { burnTxHash: BURN_TX_HASH })
     checkpoint(local, REQUEST_ID, 'burn_confirmed', 'attach_pending')
     checkpoint(local, REQUEST_ID, 'attach_pending', 'settling')
-    checkpoint(local, REQUEST_ID, 'settling', 'done', { reasonCode: 'job_error' })
+    checkpoint(local, REQUEST_ID, 'settling', 'done', { reasonCode: 'job_done' })
 
     expect(readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })).toEqual(
       expect.objectContaining({
@@ -171,7 +171,7 @@ describe('CCTP transfer journal v1', () => {
     })
     checkpoint(local, UNWIND_JOB_ID, 'unwind_confirmed', 'relay_pending')
     checkpoint(local, UNWIND_JOB_ID, 'relay_pending', 'settling')
-    checkpoint(local, UNWIND_JOB_ID, 'settling', 'done', { reasonCode: 'job_error' })
+    checkpoint(local, UNWIND_JOB_ID, 'settling', 'done', { reasonCode: 'job_done' })
 
     expect(
       readCctpTransfer({ owner: OWNER, requestId: UNWIND_JOB_ID }, { storage: local })
@@ -560,12 +560,36 @@ describe('CCTP transfer journal v1', () => {
     ).toEqual([REQUEST_ID, OTHER_REQUEST_ID])
   })
 
+  test.each(['length', 'key'])(
+    'maps a throwing Storage %s getter to journal_unavailable while listing',
+    (field) => {
+      const local = makeStorage()
+      createCctpTransfer(forward(), { storage: local })
+      const blocked = {
+        getItem: (key) => local.getItem(key),
+        setItem: (key, value) => local.setItem(key, value),
+        removeItem: (key) => local.removeItem(key),
+        get length() {
+          if (field === 'length') throw new DOMException('blocked', 'SecurityError')
+          return 1
+        },
+        key(index) {
+          if (field === 'key') throw new DOMException('blocked', 'SecurityError')
+          return local.key(index)
+        },
+      }
+      expectCode(() => listCctpTransfers(OWNER, { storage: blocked }), 'journal_unavailable')
+    }
+  )
+
   test.each(['done', 'error', 'uncertain', 'blocked'])(
     'keeps %s terminal evidence immutable except for its exact replay',
     (terminal) => {
       const local = makeStorage()
       createCctpTransfer(forward(), { storage: local })
-      checkpoint(local, REQUEST_ID, 'intent_creating', terminal, { reasonCode: 'job_error' })
+      checkpoint(local, REQUEST_ID, 'intent_creating', terminal, {
+        reasonCode: terminal === 'done' ? 'job_done' : `job_${terminal}`,
+      })
       const saved = readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
       expect(checkpoint(local, REQUEST_ID, terminal, terminal)).toEqual(saved)
       expectCode(() => checkpoint(local, REQUEST_ID, terminal, 'settling'), 'journal_conflict')

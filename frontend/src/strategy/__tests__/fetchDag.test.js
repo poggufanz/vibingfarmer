@@ -103,6 +103,24 @@ describe('runFetchDag', () => {
     expect(wallMs).toBeLessThan(timings.fast + timings.slow)
   })
 
+  it('isolates a throwing start observer without losing a successful node result', async () => {
+    const nodes = [{ id: 'a', deps: [], run: async () => 'A' }]
+    const onEvent = vi.fn((event) => {
+      if (event.phase === 'start') throw new Error('observer failure')
+    })
+    const { results } = await runFetchDag(nodes, {}, onEvent)
+    expect(results).toEqual({ a: 'A' })
+  })
+
+  it('isolates a throwing end observer without overwriting a successful node result', async () => {
+    const nodes = [{ id: 'a', deps: [], run: async () => 'A' }]
+    const onEvent = vi.fn((event) => {
+      if (event.phase === 'end' && event.ok) throw new Error('observer failure')
+    })
+    const { results } = await runFetchDag(nodes, {}, onEvent)
+    expect(results).toEqual({ a: 'A' })
+  })
+
   it('fails unsatisfiable nodes as null instead of hanging', async () => {
     const nodes = [{ id: 'orphan', deps: ['missing'], run: async () => 'never' }]
     const { results } = await runFetchDag(nodes)

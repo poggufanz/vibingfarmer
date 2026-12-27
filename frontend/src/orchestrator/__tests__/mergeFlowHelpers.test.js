@@ -598,6 +598,19 @@ describe('applyBaseLegOutcome', () => {
     expect(second.createdAt).toBe(first.createdAt)
   })
 
+  it.each(['uncertain', 'blocked'])(
+    'finalStatus %s is reported as a terminal failure, never still settling',
+    (status) => {
+      const out = applyBaseLegOutcome(
+        { success: true, jobId: 'j4', finalStatus: status, baseAccount: '0x66fe' },
+        { storage: fakeStorage() }
+      )
+      expect(out.event).toBe('AgentFailed')
+      expect(out.meta).toContain(status)
+      expect(out.meta).not.toContain('settling')
+    }
+  )
+
   it('without stellarOwner, writes only the legacy keys (no crash, no v2 write) — pre-migration callers still work', () => {
     const storage = fakeStorage()
     applyBaseLegOutcome(
@@ -623,6 +636,9 @@ describe('mapBaseLegEvent', () => {
     })
     expect(mandate.step).toBe('approve')
     expect(mandate.stepStatus).toBe('confirmed')
+    expect(mandate.memory.meta).toContain('0xabcd…cdef')
+    expect(mandate.memory.meta).toContain('7d TTL')
+    expect(mandate.memory.meta).not.toContain('1h')
 
     expect(mapBaseLegEvent('farm-burn-started', {}).stepStatus).toBe('running')
     const burn = mapBaseLegEvent('farm-burn-confirmed', {
@@ -648,6 +664,13 @@ describe('mapBaseLegEvent', () => {
     const failed = mapBaseLegEvent('farm-failed', { stage: 'burn', error: 'trustline missing' })
     expect(failed.status).toBe('failed')
     expect(failed.memory.meta).toContain('trustline missing')
+    const coded = mapBaseLegEvent('farm-failed', {
+      stage: 'intent',
+      reasonCode: 'intent_unavailable',
+    })
+    expect(coded.status).toBe('failed')
+    expect(coded.memory.meta).toContain('intent_unavailable')
+    expect(coded.memory.meta).not.toContain('undefined')
     expect(mapBaseLegEvent('baseleg-failed', { stage: 'owner', error: 'x' }).log).toBe(
       'AgentFailed'
     )
@@ -679,6 +702,18 @@ describe('pollBaseLegUntilSettled', () => {
       .mockResolvedValueOnce({ status: 'error' })
     expect(await pollBaseLegUntilSettled({ jobId: 'j2', pollOnce, sleep: noSleep })).toBe('error')
   })
+
+  it.each(['uncertain', 'blocked'])(
+    'stops polling once the relayer reports terminal %s',
+    async (status) => {
+      const pollOnce = vi
+        .fn()
+        .mockResolvedValueOnce({ status: 'pending' })
+        .mockResolvedValueOnce({ status })
+      expect(await pollBaseLegUntilSettled({ jobId: 'j4', pollOnce, sleep: noSleep })).toBe(status)
+      expect(pollOnce).toHaveBeenCalledTimes(2)
+    }
+  )
 
   it('gives up quietly (null) when the budget runs out, and no-ops without a jobId', async () => {
     const pollOnce = vi.fn(async () => ({ status: 'pending' }))

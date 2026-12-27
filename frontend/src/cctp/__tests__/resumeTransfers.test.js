@@ -367,8 +367,11 @@ describe('CCTP reload resume', () => {
       await resumePendingCctpTransfers(OWNER, { storage: local, pollForwardStatus, ...unsafe })
       expect(pollForwardStatus).toHaveBeenCalledTimes(1)
       expect(
-        readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
-      ).toBe(status)
+        readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
+      ).toMatchObject({
+        state: status,
+        reasonCode: status === 'done' ? 'job_done' : `job_${status}`,
+      })
       expect(trap).not.toHaveBeenCalled()
     }
   )
@@ -453,7 +456,7 @@ describe('CCTP reload resume', () => {
         requestId: REQUEST_ID,
         from: 'settling',
         to: 'done',
-        patch: { reasonCode: 'job_error' },
+        patch: { reasonCode: 'job_done' },
       },
       { storage: local }
     )
@@ -667,8 +670,11 @@ describe('CCTP reload resume', () => {
       await resumePendingCctpTransfers(OWNER, { storage: local, pollUnwindStatus, ...unsafe })
       expect(pollUnwindStatus).toHaveBeenCalledTimes(1)
       expect(
-        readCctpTransfer({ owner: OWNER, requestId: UNWIND_JOB_ID }, { storage: local })?.state
-      ).toBe(status)
+        readCctpTransfer({ owner: OWNER, requestId: UNWIND_JOB_ID }, { storage: local })
+      ).toMatchObject({
+        state: status,
+        reasonCode: status === 'done' ? 'job_done' : `job_${status}`,
+      })
       expect(trap).not.toHaveBeenCalled()
     }
   )
@@ -856,6 +862,33 @@ describe('CCTP reload resume', () => {
       readCctpTransfer({ owner: OWNER, requestId: OTHER_REQUEST_ID }, { storage: local })?.state
     ).toBe('intent_creating')
   })
+
+  test.each(['length', 'key'])(
+    'returns an empty summary when a sandboxed Storage %s getter blocks listing',
+    async (field) => {
+      const blocked = {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+        get length() {
+          if (field === 'length') throw new DOMException('blocked', 'SecurityError')
+          return 1
+        },
+        key() {
+          if (field === 'key') throw new DOMException('blocked', 'SecurityError')
+          return null
+        },
+      }
+      await expect(resumePendingCctpTransfers(OWNER, { storage: blocked })).resolves.toEqual({
+        owner: OWNER,
+        resumed: [],
+        held: [],
+        terminal: [],
+        uncertain: [],
+        blocked: [],
+      })
+    }
+  )
 
   test('never leaks poisoned network secrets into the durable row, summary, error, or console', async () => {
     const local = storage()

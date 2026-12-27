@@ -36,6 +36,7 @@ const REASONS = new Set([
   'receipt_reverted',
   'receipt_evidence_unverified',
   'unwind_attach_unavailable',
+  'job_done',
   'job_error',
   'job_uncertain',
   'job_blocked',
@@ -349,7 +350,12 @@ export function listCctpTransfers(owner, { storage, limit = 20 } = {}) {
   const selected = storageOf(storage)
   const prefix = `${PREFIX}${ownerKey(owner)}:`
   const found = []
-  const keys = Array.from({ length: selected.length }, (_, i) => selected.key(i))
+  let keys
+  try {
+    keys = Array.from({ length: selected.length }, (_, i) => selected.key(i))
+  } catch {
+    fail('journal_unavailable')
+  }
   for (const key of keys) {
     if (!key?.startsWith(prefix)) continue
     const requestId = key.slice(prefix.length)

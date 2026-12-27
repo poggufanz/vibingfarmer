@@ -9,7 +9,7 @@ import { newSessionKey } from '../stellar/sessionKey.js'
 import { runAgentDeposit, readVaultShares } from '../stellar/agentDeposit.js'
 import { writeMemory, createEntry, buildLesson } from '../store/memory.js'
 import { createSubmitGate } from '../strategy/submitGate.js'
-import { MAX_TOKEN_AGE_MS } from '../strategy/eligibilityGate.js'
+import { MAX_CLOCK_SKEW_MS, MAX_TOKEN_AGE_MS } from '../strategy/eligibilityGate.js'
 
 export class WorkerAgent {
   /**
@@ -105,7 +105,16 @@ export class WorkerAgent {
       // Enforcement B (hardening) — internal fail-closed assertion. NOT a security boundary; the
       // on-chain scope already bounds a malicious client. Blocks accidental code-path skips of the gate.
       const t = this.eligibilityToken
-      if (!t || t.eligible !== true || Date.now() - t.asOf > MAX_TOKEN_AGE_MS) {
+      const age = Date.now() - t?.asOf
+      if (
+        !t ||
+        t.eligible !== true ||
+        typeof t.asOf !== 'number' ||
+        !Number.isFinite(t.asOf) ||
+        !Number.isFinite(age) ||
+        age < -MAX_CLOCK_SKEW_MS ||
+        age > MAX_TOKEN_AGE_MS
+      ) {
         throw new Error(
           'Eligibility check failed. This deposit does not have a valid approval token.'
         )
@@ -139,12 +148,13 @@ export class WorkerAgent {
       }
 
       // Snapshot shares BEFORE — the only honest success signal.
-      const baseline = await readVaultShares(this.agentAddress)
+      const baseline = await readVaultShares(this.agentAddress, { vault: this.vault })
 
       this.emit('step', { step: 'deposit', status: 'pending' })
       depositResult = await runAgentDeposit({
         agentAddress: this.agentAddress,
         amount: this.amount,
+        vault: this.vault,
         sessionKey: this.sessionKey,
         activeAccount: this.activeAccount,
         getCurrentActiveAccount: this.getCurrentActiveAccount,
@@ -241,7 +251,7 @@ export class WorkerAgent {
     const attempts = this.verifyAttempts
     for (let i = 0; i < attempts; i++) {
       const pollStartedAt = Date.now()
-      const cur = await readVaultShares(this.agentAddress)
+      const cur = await readVaultShares(this.agentAddress, { vault: this.vault })
       if (cur != null && cur > baseline) return { minted: true, shares: cur - baseline }
       if (i < attempts - 1) {
         // Keep the configured start-to-start interval without adding a full sleep after a slow RPC.

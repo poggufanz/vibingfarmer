@@ -58,6 +58,29 @@ describe('WorkerAgent (Stellar)', () => {
     )
   })
 
+  test('threads its configured vault to runAgentDeposit and both vault-share reads', async () => {
+    runAgentDeposit.mockResolvedValue({ hash: 'vault-deposit', status: 'SUCCESS' })
+    readVaultShares.mockResolvedValueOnce(0n).mockResolvedValue(50_000_000n)
+    const w = new WorkerAgent({
+      agentId: 'worker-vault',
+      user: 'GUSER',
+      vault: 'CCUSTOMVAULT',
+      amount: 50_000_000n,
+      sessionId: 's-vault',
+      onEvent: () => {},
+      agentAddress: 'CCRG...AGENT',
+      sessionKey: sessionKey(),
+      eligibilityToken: goodToken(),
+    })
+
+    const res = await w.execute()
+
+    expect(res.success).toBe(true)
+    expect(runAgentDeposit).toHaveBeenCalledWith(expect.objectContaining({ vault: 'CCUSTOMVAULT' }))
+    expect(readVaultShares).toHaveBeenNthCalledWith(1, 'CCRG...AGENT', { vault: 'CCUSTOMVAULT' })
+    expect(readVaultShares).toHaveBeenNthCalledWith(2, 'CCRG...AGENT', { vault: 'CCUSTOMVAULT' })
+  })
+
   test("emits the swap step as SKIPPED so the UI's 3-step progress can reach 3/3 (6/9 freeze regression)", async () => {
     // The exec screen counts swap/approve/deposit per agent; 'completed' confirms approve +
     // deposit, but swap is only ever set by a worker step event. Without this emission every

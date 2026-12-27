@@ -46,6 +46,7 @@ export function baseMandateRequiresReview(previous, next) {
 // hari") — matches the window Task 6's run-time ceremony used to request before the rework moved
 // ceremony out of the run path.
 const MANDATE_WINDOW_SECONDS = 7 * 24 * 3600
+const MANDATE_WINDOW_DAYS = MANDATE_WINDOW_SECONDS / (24 * 3600)
 // ponytail: a setup-time mandate doesn't know any future run's allocation yet, so every catalog
 // pool gets the same flat ceiling (used only to derive the CallPolicy's single aggregate per-call
 // cap — see policyEngine.js's module note; the pool allowlist itself is enforced on-chain by
@@ -312,7 +313,7 @@ export async function pollBaseLegUntilSettled({
     } catch {
       continue // transient failure: keep waiting, next tick retries
     }
-    if (last?.status === 'done' || last?.status === 'error') return last.status
+    if (['done', 'error', 'uncertain', 'blocked'].includes(last?.status)) return last.status
   }
   return null
 }
@@ -348,7 +349,7 @@ export function mapBaseLegEvent(evName, data = {}) {
         memory: {
           status: 'confirmed',
           title: 'Mandate signed',
-          meta: `Session key ${short(data.sessionKeyAddress)} (1h TTL)`,
+          meta: `Session key ${short(data.sessionKeyAddress)} (${MANDATE_WINDOW_DAYS}d TTL)`,
         },
         log: 'ApproveExecuted',
       }
@@ -420,7 +421,7 @@ export function mapBaseLegEvent(evName, data = {}) {
         memory: {
           status: 'failed',
           title: 'Cross-chain leg failed',
-          meta: `${data.stage}: ${data.error}`,
+          meta: `${data.stage}: ${data.error ?? data.reasonCode ?? 'unknown'}`,
         },
         log: 'AgentFailed',
       }
@@ -485,6 +486,12 @@ export function applyBaseLegOutcome(baseLeg, { storage, stellarOwner } = {}) {
     return {
       event: 'AgentFailed',
       meta: `Cross-chain relay reported an error (job ${baseLeg.jobId}) — the burn succeeded, funds are recoverable on Base; check the dashboard before retrying.`,
+    }
+  }
+  if (baseLeg.finalStatus === 'uncertain' || baseLeg.finalStatus === 'blocked') {
+    return {
+      event: 'AgentFailed',
+      meta: `Cross-chain relay reported ${baseLeg.finalStatus} (job ${baseLeg.jobId}) — check the dashboard before retrying and do not repeat the burn.`,
     }
   }
   return {
