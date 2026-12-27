@@ -347,7 +347,7 @@ export default function VaultDetailPage({ positions = {}, vaultRead } = {}) {
           protocol,
           status: 'current',
           amount: { token: 'USDC', units: assets.toString(), decimals: SOROBAN_DECIMALS },
-          checkedAt: Date.now(),
+          checkedAt: new Date().toISOString(),
         })
       })
       .catch(() => {
