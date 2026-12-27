@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearAllHistory,
+  clearReasoningLog,
+  clearStrategies,
+  clearTransactions,
   getReasoningLog,
   getStrategies,
   getTransactions,
@@ -152,6 +155,22 @@ describe('history storage validation', () => {
   it('treats a stored JSON null as an empty list', () => {
     localStorage.setItem('yv_history_strategies', 'null')
     expect(getStrategies()).toEqual([])
+  })
+
+  it('never throws when storage removal is blocked', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const removeItem = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    try {
+      expect(() => clearTransactions()).not.toThrow()
+      expect(() => clearStrategies()).not.toThrow()
+      expect(() => clearReasoningLog()).not.toThrow()
+      expect(() => clearAllHistory()).not.toThrow()
+    } finally {
+      removeItem.mockRestore()
+      warn.mockRestore()
+    }
   })
 })
 
