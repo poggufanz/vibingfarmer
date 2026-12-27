@@ -46,6 +46,12 @@ function assertUnits(value, label) {
   return value
 }
 
+function parseUnits(value) {
+  if (typeof value === 'bigint') return value >= 0n ? value : null
+  if (typeof value !== 'string' || !UNITS_RE.test(value)) return null
+  return BigInt(value)
+}
+
 function sha256Hex(obj) {
   return '0x' + hash(JSON.stringify(canonicalizeStrategy(obj))).toString('hex')
 }
@@ -393,11 +399,18 @@ export async function proveReusablePermission({
     return freshDecision(base, 'permission-expired')
 
   // 5. Exact remaining budget, read from the router — never inferred from a local receipt.
-  const requestedUnits = agentInits.reduce((sum, a) => sum + BigInt(a.cap.units), 0n)
-  const remainingUnits = BigInt(
-    assertUnits(await readRemainingBudget({ router, permissionId, server }), 'remainingBudget')
+  const requestedUnits = []
+  for (const init of agentInits) {
+    const units = parseUnits(init?.cap?.units)
+    if (units === null) return freshDecision(base, 'scope-drift')
+    requestedUnits.push(units)
+  }
+  const requestedTotalUnits = requestedUnits.reduce((sum, units) => sum + units, 0n)
+  const remainingUnits = parseUnits(
+    await readRemainingBudget({ router, permissionId, server })
   )
-  if (remainingUnits < requestedUnits) return freshDecision(base, 'headroom-insufficient')
+  if (remainingUnits === null || remainingUnits < requestedTotalUnits)
+    return freshDecision(base, 'headroom-insufficient')
 
   // 6. The SEP-41 allowance behind it, with a gap-free event proof. A bounded RPC history with a
   //    hole cannot prove the absence of a later mutation, so it is not evidence.
@@ -545,15 +558,26 @@ export async function proveReusablePermission({
   // none is added; the field is unread anywhere else in this file.
   for (let i = 0; i < agentInits.length; i++) {
     const cap = bound[i].capPerPeriodUnits
-    if (cap == null || BigInt(cap) !== BigInt(agentInits[i].cap.units))
+    const onChainCap = parseUnits(cap)
+    const reviewedCap = parseUnits(agentInits[i]?.cap?.units)
+    if (
+      cap == null ||
+      onChainCap === null ||
+      reviewedCap === null ||
+      onChainCap !== reviewedCap
+    )
       return freshDecision(base, 'agent-cap-drift')
   }
 
   // 8. The V4 per-execution cap, which the cumulative ceiling does not imply.
   for (let i = 0; i < agentInits.length; i++) {
     const cap = bound[i].perExecutionMaxUnits
-    if (cap != null && BigInt(agentInits[i].cap.units) > BigInt(cap))
-      return freshDecision(base, 'per-execution-cap')
+    if (cap != null) {
+      const onChainCap = parseUnits(cap)
+      const reviewedCap = parseUnits(agentInits[i]?.cap?.units)
+      if (onChainCap === null || reviewedCap === null || reviewedCap > onChainCap)
+        return freshDecision(base, 'per-execution-cap')
+    }
   }
 
   // 9. The signing credential must still be reachable, AND must belong to the SAME agent this
