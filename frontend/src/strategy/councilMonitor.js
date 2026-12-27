@@ -12,8 +12,9 @@ export function saveSnapshot(result, marketData) {
       apyByVault: marketData.apyByVault || {},
       turbulence: marketData.turbulence || 'calm',
       gasGwei: marketData.gasGwei ?? null,
-      VaR: result?.VaR ?? null,
-      CVaR: result?.CVaR ?? null,
+      VaR: result?.VaR ?? result?.estimatedVaR ?? marketData.VaR ?? marketData.estimatedVaR ?? null,
+      CVaR:
+        result?.CVaR ?? result?.estimatedCVaR ?? marketData.CVaR ?? marketData.estimatedCVaR ?? null,
       blendedApy: marketData.blendedApy ?? null,
     },
   }
@@ -116,6 +117,10 @@ export function diffMarket(currentData, snapshot, thresholds = {}) {
 }
 
 export async function fastReeval(strategy, input, currentData, deps = {}) {
+  const riskMetrics = {
+    VaR: currentData.estimatedVaR ?? null,
+    CVaR: currentData.estimatedCVaR ?? null,
+  }
   const { ROLE_RULES } = await import('./playbookRules.js')
 
   const debateInput = buildDebateInput(strategy, {
@@ -149,7 +154,12 @@ Has anything changed materially? Is the previous permission still safe?`,
   })
 
   if (!riskCompResult) {
-    return { passed: false, error: 'Risk/Compliance unavailable', level: 'skip' }
+    return {
+      passed: false,
+      error: 'Risk/Compliance unavailable',
+      level: 'skip',
+      ...riskMetrics,
+    }
   }
 
   if (riskCompResult.action === 'WITHDRAW') {
@@ -158,6 +168,7 @@ Has anything changed materially? Is the previous permission still safe?`,
       error: 'Risk & Compliance recommends withdrawing from the deposit.',
       violations: riskCompResult.violationsFound,
       level: 'full',
+      ...riskMetrics,
     }
   }
 
@@ -167,6 +178,7 @@ Has anything changed materially? Is the previous permission still safe?`,
       error: 'Compliance violation detected',
       violations: riskCompResult.violationsFound,
       level: 'full',
+      ...riskMetrics,
     }
   }
 
@@ -190,6 +202,7 @@ Are these numbers still consistent? Does the VaR/CVaR stay within acceptable ran
       passed: false,
       error: 'The validator rejected the update because VaR and CVaR do not match.',
       level: 'full',
+      ...riskMetrics,
     }
   }
 
@@ -198,6 +211,7 @@ Are these numbers still consistent? Does the VaR/CVaR stay within acceptable ran
     level: 'fast',
     riskCompliance: riskCompResult,
     validator: validatorResult,
+    ...riskMetrics,
     permissionSentence: summarizeToSentence(
       riskCompResult,
       riskCompResult,
