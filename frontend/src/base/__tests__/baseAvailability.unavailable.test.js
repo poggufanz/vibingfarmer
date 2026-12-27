@@ -108,4 +108,35 @@ describe('legacy Base deployment global execution fence', () => {
     })
     expect(fetchImpl).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['empty allocations', []],
+    [
+      'a wire-looking allocation without allocationId',
+      [{ poolAddress: `0x${'11'.repeat(20)}`, amount: { token: 'USDC', units: '1', decimals: 6 } }],
+    ],
+    [
+      'a wire allocation with a foreign run allocationId',
+      [
+        {
+          allocationId: 'other-run:bridge:aave-v3',
+          poolAddress: `0x${'11'.repeat(20)}`,
+          amount: { token: 'USDC', units: '1', decimals: 6 },
+        },
+      ],
+    ],
+  ])('postFarm still enforces the availability fence for malformed persisted wire: %s', async (_label, allocations) => {
+    const fetchImpl = vi.fn()
+    await expect(
+      postFarm({
+        requestId: '55'.repeat(16),
+        sourceDomain: 27,
+        mandateId: '22'.repeat(16),
+        runId: 'run-1',
+        allocations,
+        deps: { fetchImpl },
+      })
+    ).rejects.toMatchObject({ code: 'BASE_CROSS_CHAIN_UNAVAILABLE' })
+    expect(fetchImpl).not.toHaveBeenCalled()
+  })
 })
