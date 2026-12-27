@@ -5,6 +5,9 @@ import {
   parseArgs,
   candidateFromRouterEvent,
   candidateFromRegistryEvent,
+  buildRegistryWasmLookup,
+  resolveRegistryCandidate,
+  collectArchivalSource,
   pageArchivalSource,
   interpretArchivalPage,
   evidenceHashFor,
@@ -99,6 +102,71 @@ describe('candidateFromRegistryEvent', () => {
     const rec = authorizedRecord({ owner: OWNER_A, agent: AGENT_A, ledger: 7, txHash: 'TX2' })
     const c = candidateFromRegistryEvent(REGISTRY, rec, undefined)
     expect(c.wasmLookupFailed).toBe(true)
+  })
+})
+
+describe('registry wasm resolution', () => {
+  const WASM_HASH = 'd61ceaaaf5a3fd9fd25987eba0f843ccb79880f3eaa137e066b5f63ab9eaa2ba'
+  const fakeSdk = {
+    xdr: { ScVal: { scvLedgerKeyContractInstance: () => 'contract-instance-key' } },
+    rpc: { Durability: { Persistent: 'persistent' } },
+  }
+  const entryWith = (executable) => ({
+    val: { contractData: () => ({ val: () => ({ instance: () => ({ executable: () => executable }) }) }) },
+  })
+
+  it('resolves a registry agent wasm hash through a contract-instance read', async () => {
+    const server = {
+      getContractData: async (_address, key, durability) => {
+        expect(key).toBe('contract-instance-key')
+        expect(durability).toBe('persistent')
+        return entryWith({
+          switch: () => ({ name: 'contractExecutableWasm' }),
+          wasmHash: () => Buffer.from(WASM_HASH, 'hex'),
+        })
+      },
+    }
+    const lookup = buildRegistryWasmLookup({ server, sdk: fakeSdk })
+    await expect(lookup(AGENT_A)).resolves.toBe(WASM_HASH)
+  })
+
+  it('distinguishes a non-wasm executable (null) from a failed lookup (undefined)', async () => {
+    const nonWasm = buildRegistryWasmLookup({
+      server: { getContractData: async () => entryWith({ switch: () => ({ name: 'contractExecutableStellarAsset' }) }) },
+      sdk: fakeSdk,
+    })
+    const failed = buildRegistryWasmLookup({
+      server: { getContractData: async () => { throw new Error('rpc down') } },
+      sdk: fakeSdk,
+    })
+    await expect(nonWasm(AGENT_A)).resolves.toBeNull()
+    await expect(failed(AGENT_A)).resolves.toBeUndefined()
+  })
+
+  it('resolves registry candidates with a lookup and keeps unresolved lookups flagged', async () => {
+    const rec = authorizedRecord({ owner: OWNER_A, agent: AGENT_A, ledger: 7, txHash: 'TX2' })
+    const resolved = await resolveRegistryCandidate(REGISTRY, rec, async () => WASM_HASH)
+    expect(resolved).toMatchObject({ wasmHash: WASM_HASH, wasmLookupFailed: false })
+    const failed = await resolveRegistryCandidate(REGISTRY, rec, async () => undefined)
+    expect(failed).toMatchObject({ wasmHash: null, wasmLookupFailed: true })
+  })
+
+  it('collects registry archival events with resolved wasm hashes', async () => {
+    const rec = authorizedRecord({ owner: OWNER_A, agent: AGENT_A, ledger: 7, txHash: 'TX2' })
+    const eventSource = {
+      providerId: 'archival-rpc',
+      oldestAvailableLedger: 1,
+      latestAvailableLedger: 10,
+      getAgentWasmHash: async () => WASM_HASH,
+      getEvents: async () => ({
+        events: [rec], cursor: null, latestLedger: 10, scannedThroughLedger: 10,
+      }),
+    }
+    const out = await collectArchivalSource(REGISTRY, { eventSource })
+    expect(out.candidates).toHaveLength(1)
+    expect(out.candidates[0]).toMatchObject({
+      address: AGENT_A, wasmHash: WASM_HASH, wasmLookupFailed: false,
+    })
   })
 })
 
