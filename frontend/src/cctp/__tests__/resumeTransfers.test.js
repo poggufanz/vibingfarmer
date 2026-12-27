@@ -215,7 +215,7 @@ describe('CCTP reload resume', () => {
     expect(trap).not.toHaveBeenCalled()
   })
 
-  test('replays a persisted canonical wire allocation through the production postFarm contract without legacy allocation conversion', async () => {
+  test('gate rejects a persisted canonical wire allocation through postFarm while Base deployment facts are unavailable', async () => {
     const local = storage()
     writeForward(local, 'intent_creating')
     const fetchImpl = vi.fn(async () => ({
@@ -225,17 +225,17 @@ describe('CCTP reload resume', () => {
     }))
     const postFarmIntent = (body) => postFarm({ ...body, deps: { fetchImpl } })
 
-    await resumePendingCctpTransfers(OWNER, { storage: local, postFarmIntent })
+    const result = await resumePendingCctpTransfers(OWNER, { storage: local, postFarmIntent })
 
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
-    const wire = JSON.parse(fetchImpl.mock.calls[0][1].body)
-    expect(wire.allocations).toEqual(forward().transfer.allocations)
+    expect(result.held).toEqual([REQUEST_ID])
+    expect(result.resumed).toEqual([])
+    expect(fetchImpl).not.toHaveBeenCalled()
     expect(
-      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
-    ).toMatchObject({ state: 'intent_acked', transfer: { jobId: JOB_ID } })
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
+    ).toBe('intent_creating')
   })
 
-  test('replays a persisted intent through postFarmPersistedIntent even when Base deployment facts are unavailable', async () => {
+  test('gate rejects a persisted intent through postFarmPersistedIntent while Base deployment facts are unavailable', async () => {
     const local = storage()
     writeForward(local, 'intent_creating')
     const fetchImpl = vi.fn(async () => ({
@@ -247,12 +247,12 @@ describe('CCTP reload resume', () => {
 
     const result = await resumePendingCctpTransfers(OWNER, { storage: local, postFarmIntent })
 
-    expect(result.resumed).toEqual([REQUEST_ID])
-    expect(result.held).toEqual([])
-    expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(result.held).toEqual([REQUEST_ID])
+    expect(result.resumed).toEqual([])
+    expect(fetchImpl).not.toHaveBeenCalled()
     expect(
-      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })
-    ).toMatchObject({ state: 'intent_acked', transfer: { jobId: JOB_ID } })
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: local })?.state
+    ).toBe('intent_creating')
   })
 
   test('keeps intent_creating retryable after a lost response and repeats the exact durable request on the next resume', async () => {

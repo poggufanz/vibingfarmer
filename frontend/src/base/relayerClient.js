@@ -445,10 +445,9 @@ export async function postFarm({
         typeof allocation.amount === 'object' &&
         typeof allocation.amount.units === 'string'
     )
-  // A reload may safely repeat only an already-durable intent, even if local deployment facts
-  // are unavailable; it never creates a new chain action. Live intent construction remains
-  // behind the availability fence.
-  if (!persistedWire) assertBaseCrossChainAvailable()
+  // Persisted-wire replay still stays behind the same Base availability fence as live intent
+  // construction: while the hardened deployment is unavailable, no farm intent is sent.
+  assertBaseCrossChainAvailable()
   const base = requireSameOriginBaseUrl(baseUrl)
   requireMandateIdentity(mandateId)
   requireJobIdentity(requestId)
@@ -488,11 +487,13 @@ export async function postFarm({
 }
 
 // Reload uses the immutable, already-normalized journal wire snapshot.  It must not pass that
-// snapshot through the live allocation converter (which expects bigint/display allocation input).
+// snapshot through the live allocation converter (which expects bigint/display allocation input),
+// and it still passes through the same Base availability gate as a live farm intent.
 export async function postFarmPersistedIntent(
   body,
   { baseUrl = DEFAULT_BASE_URL, deps = {} } = {}
 ) {
+  assertBaseCrossChainAvailable()
   const base = requireSameOriginBaseUrl(baseUrl)
   const fields = [
     'requestId',
