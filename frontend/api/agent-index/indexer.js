@@ -738,18 +738,23 @@ export function coverageProof({
         networkId: creator.networkId,
         creatorAddress: creator.address,
       })
-      const row = bySourceId.get(sourceId)
       const rows = backfillAudit.filter((a) => a.sourceId === sourceId)
-      const requiredThrough = Number.isInteger(row?.indexedThroughLedger)
-        ? row.indexedThroughLedger
-        : creator.coverageStartLedger
-      const coversHistoricalRange = (audit) =>
-        audit?.result === 'verified' &&
-        (audit.networkId == null || audit.networkId === creator.networkId) &&
-        Number.isInteger(audit.fromLedger) &&
-        Number.isInteger(audit.throughLedger) &&
-        audit.fromLedger <= creator.coverageStartLedger &&
-        audit.throughLedger >= requiredThrough
+      const coversHistoricalRange = (audit) => {
+        if (audit?.result !== 'verified') return false
+        if (audit.networkId != null && audit.networkId !== creator.networkId) return false
+        if (!Number.isInteger(audit.fromLedger) || !Number.isInteger(audit.throughLedger)) {
+          return false
+        }
+        if (audit.fromLedger > creator.coverageStartLedger) return false
+        if (audit.throughLedger < audit.fromLedger) return false
+        if (audit.throughLedger < creator.coverageStartLedger) return false
+        if (creator.retiredLedger != null) {
+          return (
+            Number.isInteger(creator.retiredLedger) && audit.throughLedger >= creator.retiredLedger
+          )
+        }
+        return true
+      }
       if (rows.some(coversHistoricalRange)) continue
       if (rows.length === 0) sawMissing = true
       else sawFailure = true

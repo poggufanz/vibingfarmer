@@ -2084,7 +2084,39 @@ describe('coverageProof — historical direct-deploy backfill gate', () => {
     expect(proof.status).toBe('complete')
   })
 
-  it('does not accept a verified audit whose range does not cover the creator/source window', () => {
+  it('keeps a verified audit valid after indexedThroughLedger advances far past the audit range', () => {
+    const LEGACY = creator({
+      address: 'CLEGACY5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      coverageStartLedger: 1,
+      deployedLedger: null,
+    })
+    const manifest = {
+      version: AGENT_CREATOR_MANIFEST_VERSION,
+      hash: AGENT_CREATOR_MANIFEST_HASH,
+      schemaVersion: AGENT_INDEX_SCHEMA_VERSION,
+      creators: [LEGACY],
+    }
+    const sources = [
+      sourceRow({
+        address: LEGACY.address,
+        coverageStartLedger: 1,
+        indexedThroughLedger: 9_000_000,
+      }),
+    ]
+    const backfillAudit = [
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 1,
+        throughLedger: 999,
+      },
+    ]
+    const proof = coverageProof({ manifest, sources, gaps: [], backfillAudit, now: NOW })
+    expect(proof.historicalBackfill).toBe('verified')
+    expect(proof.status).toBe('complete')
+  })
+
+  it('requires verified audit ranges to start at/before coverageStartLedger and reach retiredLedger when present', () => {
     const LEGACY = creator({
       address: 'CLEGACY4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
       coverageStartLedger: 1,
@@ -2108,18 +2140,55 @@ describe('coverageProof — historical direct-deploy backfill gate', () => {
         sourceId: `${NET}:${LEGACY.address}`,
         result: 'verified',
         fromLedger: 1,
-        throughLedger: 999,
+        throughLedger: null,
       },
       {
         sourceId: `${NET}:${LEGACY.address}`,
         result: 'verified',
-        fromLedger: 1,
-        throughLedger: null,
+        fromLedger: 10,
+        throughLedger: 5,
       },
     ]) {
       const proof = coverageProof({ manifest, sources, gaps: [], backfillAudit: [audit], now: NOW })
       expect(proof.historicalBackfill).not.toBe('verified')
     }
+
+    const RETIRED = {
+      ...creator({ address: LEGACY.address, coverageStartLedger: 1, deployedLedger: null }),
+      retiredLedger: 3000,
+    }
+    const retiredManifest = { ...manifest, creators: [RETIRED] }
+    const retiredSources = [sourceRow({ address: LEGACY.address, coverageStartLedger: 1 })]
+    const tooEarly = coverageProof({
+      manifest: retiredManifest,
+      sources: retiredSources,
+      gaps: [],
+      backfillAudit: [
+        {
+          sourceId: `${NET}:${LEGACY.address}`,
+          result: 'verified',
+          fromLedger: 1,
+          throughLedger: 2999,
+        },
+      ],
+      now: NOW,
+    })
+    expect(tooEarly.historicalBackfill).not.toBe('verified')
+    const reachesRetired = coverageProof({
+      manifest: retiredManifest,
+      sources: retiredSources,
+      gaps: [],
+      backfillAudit: [
+        {
+          sourceId: `${NET}:${LEGACY.address}`,
+          result: 'verified',
+          fromLedger: 1,
+          throughLedger: 3000,
+        },
+      ],
+      now: NOW,
+    })
+    expect(reachesRetired.historicalBackfill).toBe('verified')
   })
 
   it('reports failed when an audit was attempted and failed with no later verified attempt', () => {
