@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "vitest run",
+    "lint": "node ../scripts/ci/lint-backend.mjs",
     "mandates:migrate-encryption": "node src/migrateMandateKeys.mjs"
   },
   "dependencies": {

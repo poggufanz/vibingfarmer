@@ -1,0 +1,13 @@
+{
+  "name": "vibing-farmer-devtools",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint:backend": "node scripts/ci/lint-backend.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.4",
+    "eslint": "9.39.4",
+    "globals": "17.6.0"
+  }
+}

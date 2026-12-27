@@ -740,16 +740,23 @@ test('workflow: both test matrices run every shard and skip only pixel compariso
 test('workflow: a required frontend shard runs each build and static check', () => {
   const job = loadWorkflow().jobs['frontend-unit-build']
   const commands = job.steps
-    .filter((step) => job.strategy.matrix.shard.some((n) => step.if === `matrix.shard == ${n}`))
+    .filter(
+      (step) =>
+        typeof step.run === 'string' &&
+        job.strategy.matrix.shard.some((n) => step.if === `matrix.shard == ${n}`)
+    )
     .flatMap((step) => step.run.trim().split('\n'))
   assert.deepEqual(commands, [
     'npm run lint:ci',
     'npm run format:check',
     'npm run brand:check',
+    'npm run lint:backend',
+    'node --test ../scripts/ci/lint-backend.test.mjs ../scripts/ci/artifact-checksums.test.mjs ../scripts/ci/slither-config.test.mjs ../scripts/ci/quick-checks.test.mjs',
     'npm run build',
     'npm run build:ext',
     'npm run manifest:check',
     'node ../scripts/ci/extension-banned-scan.mjs extension-dist',
+    'node ../scripts/ci/artifact-checksums.mjs --web dist --extension extension-dist --out ../artifact-checksums/web-extension-SHA256SUMS.txt',
   ])
 })
 

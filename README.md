@@ -239,6 +239,24 @@ npm run build:ext              # VF Wallet extension → extension-dist/
 npm run pages:dev              # build + wrangler pages dev (Functions locally)
 ```
 
+### Contributor quick checks and opt-in hooks
+
+Run the same fast checks locally before pushing (lint, formatting, brand assets, backend ESLint,
+and CI tooling tests). Install the standalone repo-root backend lint tooling once:
+
+```bash
+npm ci
+cd frontend && npm ci && cd ..
+bash scripts/quick-checks.sh
+```
+
+A pre-commit hook is available but **opt-in** — the repository never configures git automatically.
+Enable it yourself with:
+
+```bash
+git config core.hooksPath .githooks
+```
+
 ### CI/CD
 
 `.github/workflows/frontend.yml` triggers on every `push` to `main`/`dev`, every `pull_request`, and `merge_group` (no narrowing `types`/`paths` filters — the gate always evaluates). Six stable jobs always report a result: `frontend-unit-build` (`npm ci`, `lint:ci`, `format:check`, `brand:check`, unit tests, `build`, `build:ext`, `manifest:check`, banned-string scan), `relayer`, `keeper`, `soroban` (pinned Ubuntu 24.04 + Rust 1.93.0 + `stellar-cli` 26.1.0 — the CLI's MSRV, which satisfies the SDK's 1.91.0 MSRV, not the plan's stated 1.82.0 — `stellar contract build`, `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`), `playwright` (`test:visual`, uploads the report/traces on failure), and `claim-evidence` (public-claim scan, evidence matrix, and feature-freeze validation). `release-gate` (`if: always()`, `needs` on all six, evaluated by `scripts/ci/release-gate.mjs`) is the intended single required check — it fails if any job is anything other than `success`, including skipped. The checked-in candidate forbids production publishing; if a GitHub Release event reaches `claim-evidence`, it fails with policy status 1 before the gate. `deploy` needs only `release-gate`, so no other job can be bypassed to reach Cloudflare Pages: `dev` → preview, `main` → the `production` GitHub Environment, with a non-secret readiness check before the traffic-shifting `wrangler pages deploy` step and serialized (non-cancelling) concurrency per ref.
