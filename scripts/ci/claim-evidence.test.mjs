@@ -238,6 +238,12 @@ test("the checked-in freeze baseline is a real ancestor of the current commit", 
     { cwd: repoRoot, encoding: "utf8" },
   ).trim();
   assert.equal(type, "commit");
+  const ancestry = spawnSync(
+    "git",
+    ["merge-base", "--is-ancestor", baselineSha, "HEAD"],
+    { cwd: repoRoot, encoding: "utf8" },
+  );
+  assert.equal(ancestry.status, 0, `baseline ${baselineSha} must be an ancestor of HEAD: ${ancestry.stderr}`);
 });
 
 test("validateEvidenceMatrix: evidence paths cannot escape the repository root", () => {
