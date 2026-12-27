@@ -19,9 +19,10 @@ const STATES = Object.freeze([
 ])
 const CATALOG_CHECKED_AT = 'catalog'
 
-const deepFreeze = (value) => {
-  if (!value || typeof value !== 'object' || Object.isFrozen(value)) return value
-  Object.values(value).forEach(deepFreeze)
+const deepFreeze = (value, seen = new WeakSet()) => {
+  if (!value || typeof value !== 'object' || seen.has(value)) return value
+  seen.add(value)
+  Object.values(value).forEach((child) => deepFreeze(child, seen))
   return Object.freeze(value)
 }
 
@@ -131,7 +132,7 @@ const TESTNET_CARDS = [
 const MAINNET_LENDING_IDS = new Set(['autofarm-vault', 'blend-capital-v2'])
 
 function normalizedState(value) {
-  return STATES.includes(value) ? value : 'current'
+  return STATES.includes(value) ? value : 'unavailable'
 }
 
 function catalogCards({ deployment, baseProxyVerified }) {
