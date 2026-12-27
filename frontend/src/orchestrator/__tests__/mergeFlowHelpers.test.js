@@ -240,6 +240,17 @@ describe('setupBaseMandate v3 lifecycle', () => {
     )
   })
 
+  it('drops extra non-secret relayer fields so the active record survives readBaseMandate', async () => {
+    const deps = okDeps()
+    const storage = fakeStorage()
+    deps.waitForMandateActivation.mockResolvedValue(activeEvidence({ expiresAt: NOW + 7_200 }))
+
+    await setupBaseMandate({ connectedAddress: OWNER, deps: { ...deps, storage } })
+
+    expect(readBaseMandate(OWNER, storage)).toEqual(activeEvidence())
+    expect(JSON.stringify(storage.dump())).not.toContain('expiresAt')
+  })
+
   it('createMandate is asked for a future expiry and at least one pool', async () => {
     const deps = okDeps()
     deps.waitForMandateActivation.mockResolvedValue(activeEvidence())

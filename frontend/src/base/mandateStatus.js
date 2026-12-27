@@ -38,8 +38,29 @@ function scrub(value) {
   )
 }
 
+const PUBLIC_MANDATE_FIELDS = new Set([
+  'version',
+  'mandateId',
+  'stellarOwner',
+  'kernelAddress',
+  'sessionKeyAddress',
+  'relayerOrigin',
+  'validUntilSeconds',
+  'status',
+  'bindingId',
+  'bindingHash',
+  'reasonCodes',
+  'expected',
+  'observed',
+  'checks',
+])
+
 export function publicBaseMandateEvidence(value) {
-  return scrub(value || {})
+  const scrubbed = scrub(value || {})
+  if (!scrubbed || typeof scrubbed !== 'object' || Array.isArray(scrubbed)) return {}
+  return Object.fromEntries(
+    Object.entries(scrubbed).filter(([key]) => PUBLIC_MANDATE_FIELDS.has(key))
+  )
 }
 
 export function isVerifiedBaseMandateStatus(value) {
