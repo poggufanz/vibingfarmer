@@ -7,15 +7,21 @@ import { useEffect, useState } from 'react'
 
 export default function ReceiveScreen({ publicKey }) {
   const [src, setSrc] = useState('')
+  const [qrError, setQrError] = useState(false)
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {
     let cancelled = false
-    import('./qr.js').then(({ addressQrDataUrl }) =>
-      addressQrDataUrl(publicKey).then((url) => {
+    setSrc('')
+    setQrError(false)
+    import('./qr.js')
+      .then(({ addressQrDataUrl }) => addressQrDataUrl(publicKey))
+      .then((url) => {
         if (!cancelled) setSrc(url)
       })
-    )
+      .catch(() => {
+        if (!cancelled) setQrError(true)
+      })
     return () => {
       cancelled = true
     }
@@ -38,6 +44,8 @@ export default function ReceiveScreen({ publicKey }) {
 
       {src ? (
         <img src={src} alt="Wallet address QR" width={176} height={176} />
+      ) : qrError ? (
+        <p className="pc-field-help">QR code unavailable.</p>
       ) : (
         <p className="pc-field-help">Loading QR…</p>
       )}
