@@ -420,3 +420,15 @@ test('redeploy --from=deploy runs both deploy scripts when all three addresses a
     cleanup(fixture)
   }
 })
+
+test('blend roundtrip smoke targets the live autofarm vault and strategy1', () => {
+  const source = readFileSync(
+    path.join(repoRoot, 'scripts/soroban/blend-roundtrip-smoke.sh'),
+    'utf8'
+  )
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['autofarmVault'\]\['address'\]/)
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['autofarmVault'\]\['token'\]/)
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['strategy1'\]\['address'\]/)
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['strategy1'\]\['pool'\]/)
+  assert.doesNotMatch(source, /\['vault'\]/)
+})

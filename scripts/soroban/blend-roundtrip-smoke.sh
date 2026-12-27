@@ -20,14 +20,17 @@ RPC="${SOROBAN_RPC_URL:-https://soroban-testnet.stellar.org}"
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT="$ROOT/deployments/stellar-testnet.json"
 
-V=$(python3 -c "import json;print(json.load(open('$OUT'))['vault']['address'])")
-U=$(python3 -c "import json;print(json.load(open('$OUT'))['vault']['token'])")
-P=$(python3 -c "import json;print(json.load(open('$OUT'))['vault'].get('blendPool',''))")
+V=$(python3 -c "import json;print(json.load(open('$OUT'))['autofarmVault']['address'])")
+U=$(python3 -c "import json;print(json.load(open('$OUT'))['autofarmVault']['token'])")
+S=$(python3 -c "import json;print(json.load(open('$OUT'))['strategy1']['address'])")
+P=$(python3 -c "import json;print(json.load(open('$OUT'))['strategy1']['pool'])")
 H=$(stellar keys address "$HOLDER_KEY")
-[ -n "$P" ] || { echo "FAIL: vault.blendPool not set in $OUT — pool not wired (offline VFUSD deploy)"; exit 1; }
+[ -n "$V" ] || { echo "FAIL: autofarmVault.address not set in $OUT"; exit 1; }
+[ -n "$S" ] || { echo "FAIL: strategy1.address not set in $OUT"; exit 1; }
+[ -n "$P" ] || { echo "FAIL: strategy1.pool not set in $OUT — live Blend strategy not wired"; exit 1; }
 inv(){ stellar contract invoke --id "$1" --rpc-url "$RPC" --source "$HOLDER_KEY" -- "${@:2}"; }
 
-echo "vault=$V token=$U pool=$P holder=$H amount=$AMOUNT"
+echo "vault=$V strategy=$S token=$U pool=$P holder=$H amount=$AMOUNT"
 USDC0=$(inv "$U" balance --id "$H")
 echo "USDC before: $USDC0"
 
