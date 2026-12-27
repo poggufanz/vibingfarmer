@@ -827,10 +827,14 @@ describe('My Money presentation clock wiring', () => {
     const start = src.indexOf('path="/home"')
     const end = src.indexOf('<Route', start + 1)
     const homeRoute = src.slice(start, end)
-    expect(homeRoute).toMatch(/<MyMoneyRoute[\s\S]*nowMs=\{presentationNowMs\}/)
+    expect(homeRoute).toMatch(/<MyMoneyRouteWithPresentationClock/)
+    expect(homeRoute).not.toMatch(/nowMs=\{presentationNowMs\}/)
     expect(src).toMatch(
-      /useE\(\(\) => startPresentationClock\(\{ setNow: setPresentationNowMs \}\), \[\]\)/
+      /export function MyMoneyRouteWithPresentationClock\([\s\S]*?useE\(\(\) => startPresentationClock\(\{ setNow: setPresentationNowMs \}\), \[\]\)[\s\S]*?<MyMoneyRoute \{\.\.\.props\} nowMs=\{presentationNowMs\} \/>/
     )
+    const appBody = src.slice(src.indexOf('const App = () =>'))
+    expect(appBody).not.toMatch(/startPresentationClock/)
+    expect(appBody).not.toMatch(/presentationNowMs/)
   })
 
   it('advances only from finite injected time and stops scheduling after cleanup', () => {

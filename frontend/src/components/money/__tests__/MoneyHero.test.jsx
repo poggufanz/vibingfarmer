@@ -311,7 +311,7 @@ describe('MoneyHero — earned/APY only with valid evidence', () => {
   it('labels the Earned row as unrealized, before fee/slippage', () => {
     const model = baseModel({ earned: { state: 'known', amount: amt(12_0000000n) } })
     render(<MoneyHero model={model} />)
-    expect(screen.getByText(/unrealized, sebelum fee\/slippage/)).toBeTruthy()
+    expect(screen.getByText(/unrealized, before fee\/slippage/)).toBeTruthy()
   })
 
   it('links each deposit txHash to stellar.expert', () => {
@@ -359,7 +359,7 @@ describe('MoneyHero — earned/APY only with valid evidence', () => {
     })
     render(<MoneyHero model={model} />)
     expect(screen.getByText(/Earned -10/)).toBeTruthy()
-    expect(screen.getByText(/unrealized, sebelum fee\/slippage/)).toBeTruthy()
+    expect(screen.getByText(/unrealized, before fee\/slippage/)).toBeTruthy()
   })
 
   it('shows neither an Earned row nor basis links while earned is unavailable', () => {

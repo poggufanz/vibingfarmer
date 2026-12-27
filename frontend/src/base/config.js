@@ -4,10 +4,12 @@
 // address here is a VITE_ env override synced from deployments/base-sepolia.json (SP1) — see
 // docs/deploy-checklist.md for the sync step.
 import { getAddress } from 'viem'
-import { baseSepolia } from 'viem/chains'
 import { RECORDED_BASE_DEPLOYMENT } from './deploymentFacts.js'
 
-export const BASE_CHAIN = baseSepolia // chainId 84532 (Base Sepolia)
+// Numeric Base Sepolia chain id for eager callers that only need the id. The full viem chain
+// object (contracts/formatters/serializers) lives in ./sdkChain.js and is imported only by the
+// lazy Base/ZeroDev SDK modules.
+export const BASE_CHAIN_ID = 84532
 export const ENTRY_POINT_VERSION = '0.7'
 // Kernel v3.1 — the version spikes/smart-sessions/session-test.mjs proved the drain-proof
 // session policy against (SP0-GATE.md). Do not bump without re-running that gate.
@@ -296,7 +298,7 @@ export const BASE_SEPOLIA_RPC_URL =
   import.meta.env?.VITE_BASE_SEPOLIA_RPC_URL || 'https://sepolia.base.org'
 
 // ZeroDev's unified v3 RPC serves as BOTH bundler and paymaster transport (proven in SP0).
-export function zerodevRpcUrl(chainId = BASE_CHAIN.id, projectId = ZERODEV_PROJECT_ID) {
+export function zerodevRpcUrl(chainId = BASE_CHAIN_ID, projectId = ZERODEV_PROJECT_ID) {
   if (!projectId) {
     throw new Error('VITE_ZERODEV_PROJECT_ID is missing. See docs/deploy-checklist.md.')
   }

@@ -34,8 +34,6 @@ import { Sidebar, TopBar, STEPS } from './components.jsx'
 // and only wired the Plan branch. The owner has since authorized StrategyRoute.jsx as a scoped
 // exception (now wiring Plan/Protect/Start), so app.jsx renders `<StrategyRoute>` instead of
 // keeping its own copy — one wrapper definition, not two that can drift.
-import { StrategyRoute } from './components/strategy/StrategyRoute.jsx'
-import { RisksPage } from './components/strategy/RisksPage.jsx'
 import { RisksGateModal } from './components/strategy/RisksGateModal.jsx'
 import { needsRisksAck, saveRisksAck } from './strategy/risksAck.js'
 import { strategyFlowReducer, initialStrategyFlowState } from './strategy/flowState.js'
@@ -50,6 +48,7 @@ import { Dialog } from './components/pocket/Primitives.jsx'
 import { ErrorBoundary, RouteLoading } from './components/ErrorBoundary.jsx'
 import { resolveDocumentTitle } from './app/appShellTitle.js'
 import { shortAddr } from './screens.jsx'
+import { startVisibilityPolling } from './async/visibilityPolling.js'
 import { MemoryModal, makeInitialExecState } from './agents.jsx'
 import { useTweaks, TweaksPanel, TweakSection, TweakRadio } from './dev/tweaks-panel.jsx'
 import { applyTheme, normalizeTheme } from './design/theme.js'
@@ -69,7 +68,6 @@ import {
   discoverAgentsFromVault,
 } from './stellar/events.js'
 import { saveResume, loadResume, clearResume } from './strategy/sessionResume.js'
-import OnboardingFlow from './screens/OnboardingFlow.jsx'
 import { OrchestratorAgent } from './orchestrator/orchestrator.js'
 import {
   readRecoveryReceipt,
@@ -134,13 +132,14 @@ import {
 } from './store/positionsStore.js'
 import { getViewAsAddress } from './dev/viewAs.js'
 import {
+  canStartCouncilAiAttempt,
   diffMarket,
   fastReeval,
   loadLatestSnapshot,
+  recordCouncilAiAttempt,
   saveSnapshot,
 } from './strategy/councilMonitor.js'
 import SkillDrawer from './components/SkillDrawer.jsx'
-import HistoryPanel from './screens/HistoryPanel.jsx'
 import { saveTransaction } from './history/history.js'
 import {
   startBackgroundAgent,
@@ -167,7 +166,6 @@ import { MyMoneyRoute } from './components/money/MyMoneyRoute.jsx'
 import { WithdrawDialog } from './components/money/WithdrawDialog.jsx'
 import { StopAccessDialog } from './components/money/StopAccessDialog.jsx'
 import { RecoveryPanel } from './components/money/RecoveryPanel.jsx'
-import { CrewRoute } from './components/crew/CrewRoute.jsx'
 import { selectCrewDecisions } from './components/crew/selectCrewDecisions.js'
 import { discoverOwnerScopes } from './stellar/ownerDiscovery.js'
 import { readOwnerMoney, aggregateOwnerPositions } from './money/readOwnerMoney.js'
@@ -194,12 +192,23 @@ const ExplorerPage = lazy(() => import('./screens/ExplorerPage.jsx'))
 const EcosystemPage = lazy(() => import('./screens/EcosystemPage.jsx'))
 const ReplayPage = lazy(() => import('./screens/ReplayPage.jsx'))
 const DevelopersLayout = lazy(() => import('./developers/DevelopersLayout.jsx'))
-import SettingsPage from './screens/SettingsPage.jsx'
+const StrategyRoute = lazy(() =>
+  import('./components/strategy/StrategyRoute.jsx').then((m) => ({ default: m.StrategyRoute }))
+)
+const RisksPage = lazy(() =>
+  import('./components/strategy/RisksPage.jsx').then((m) => ({ default: m.RisksPage }))
+)
+const CrewRoute = lazy(() =>
+  import('./components/crew/CrewRoute.jsx').then((m) => ({ default: m.CrewRoute }))
+)
+const OnboardingFlow = lazy(() => import('./screens/OnboardingFlow.jsx'))
+const HistoryPanel = lazy(() => import('./screens/HistoryPanel.jsx'))
+const SettingsPage = lazy(() => import('./screens/SettingsPage.jsx'))
+const VaultDetailPage = lazy(() => import('./screens/VaultDetailPage.jsx'))
+const TxDetailPage = lazy(() => import('./screens/TxDetailPage.jsx'))
 import { loadSettings, saveSetting } from './store/settingsStore.js'
 import { clearUserSkill } from './skills/skillLoader.js'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
-import VaultDetailPage from './screens/VaultDetailPage.jsx'
-import TxDetailPage from './screens/TxDetailPage.jsx'
 
 import { toSummary as scopeSummary } from './strategy/permissionScope.js'
 import { buildStrategyState, enforceActionSpace, scoreReward } from './strategy/mdp.js'
@@ -1232,6 +1241,26 @@ export function startPresentationClock({
   }
 }
 
+// The wall-clock presentation tick lives INSIDE the /home route subtree, not in App's root
+// state: otherwise every second re-renders the whole shell on unrelated routes (Stitch 15).
+// It starts from a fresh Date.now() whenever /home mounts, so stale-data / status ages stay
+// correct when navigating back to the route.
+export function MyMoneyRouteWithPresentationClock(props) {
+  const [presentationNowMs, setPresentationNowMs] = useS(() => Date.now())
+  useE(() => startPresentationClock({ setNow: setPresentationNowMs }), [])
+  return <MyMoneyRoute {...props} nowMs={presentationNowMs} />
+}
+
+// Route-level lazy-screen boundary: keeps non-first screens out of the eager entry bundle while
+// giving every deferred route the shared loading fallback and a per-path crash recovery boundary.
+function LazyScreen({ resetKey, children }) {
+  return (
+    <ErrorBoundary resetKey={resetKey}>
+      <Suspense fallback={<RouteLoading />}>{children}</Suspense>
+    </ErrorBoundary>
+  )
+}
+
 /* ---------- App ---------- */
 const App = () => {
   const devMode = isDevMode()
@@ -1515,6 +1544,11 @@ const App = () => {
   agentSettingsRef.current = agentSettings
   const agentDataRef = useR(agentData)
   agentDataRef.current = agentData
+  const strategyRef = useR(strategy)
+  strategyRef.current = strategy
+  const marketLiveRef = useR(marketLive)
+  marketLiveRef.current = marketLive
+  const councilAiInFlightRef = useR(new Set())
   const handleAgentEventRef = useR(null)
   // vf-autofarm KeeperPanel state — populated by the SAME 15s poll that already fetches
   // keeper events below (keeperLedgerRef), never a second interval.
@@ -1674,57 +1708,64 @@ const App = () => {
     const captured = activeAccount
     const isCurrent = () => activeAccountRef.current === captured
     const sync = async () => {
+      const hidden =
+        typeof document !== 'undefined' &&
+        (document.visibilityState === 'hidden' || document.hidden === true)
       const startedAt = Date.now()
-      // vf-base-dashboard Task 10 — piggybacks this SAME 15s poll (never a second interval).
-      // loadDeviceBasePositions never throws (see its own guard/catch); [] for Stellar-only users.
-      loadDeviceBasePositions({ stellarOwner: realAddress }).then((bp) => {
-        if (alive && isCurrent()) setBasePositions(bp)
-      })
-      // Prefer the scope-derived agent list (per-run grant agents — kept fresh via
-      // positionsAgentsRef); fall back to saved/discovered agents (fresh-browser case),
-      // then to reconcilePositions' default (demo agent) when nothing is known.
-      const scopeAgents = positionsAgentsRef.current
-      let pollAgents = scopeAgents?.length
-        ? scopeAgents
-        : (() => {
-            const stored = loadDeployedAgents(realAddress)
-            return stored.length ? stored : deployedAgentsRef.current || []
-          })()
-      // Discover from on-chain events when no cached agent addresses.
-      // Strategy: Registry first (fast, single call), then vault deposit event scan
-      // (fallback for agents deployed with registryAuthorize=false, the default).
-      if (!pollAgents.length) {
-        let discovered = await queryAgentsByOwner(realAddress).catch(() => [])
-        if (!discovered.length) {
-          discovered = await discoverAgentsFromHorizon(realAddress).catch(() => [])
+      // Balance reads are the only part of sync allowed to pause while the tab is hidden;
+      // keeper events, PPS, Lifeboat state and the council risk monitor below keep running.
+      if (!hidden) {
+        // vf-base-dashboard Task 10 — piggybacks this SAME 15s poll (never a second interval).
+        // loadDeviceBasePositions never throws (see its own guard/catch); [] for Stellar-only users.
+        loadDeviceBasePositions({ stellarOwner: realAddress }).then((bp) => {
+          if (alive && isCurrent()) setBasePositions(bp)
+        })
+        // Prefer the scope-derived agent list (per-run grant agents — kept fresh via
+        // positionsAgentsRef); fall back to saved/discovered agents (fresh-browser case),
+        // then to reconcilePositions' default (demo agent) when nothing is known.
+        const scopeAgents = positionsAgentsRef.current
+        let pollAgents = scopeAgents?.length
+          ? scopeAgents
+          : (() => {
+              const stored = loadDeployedAgents(realAddress)
+              return stored.length ? stored : deployedAgentsRef.current || []
+            })()
+        // Discover from on-chain events when no cached agent addresses.
+        // Strategy: Registry first (fast, single call), then vault deposit event scan
+        // (fallback for agents deployed with registryAuthorize=false, the default).
+        if (!pollAgents.length) {
+          let discovered = await queryAgentsByOwner(realAddress).catch(() => [])
+          if (!discovered.length) {
+            discovered = await discoverAgentsFromHorizon(realAddress).catch(() => [])
+          }
+          if (!discovered.length) {
+            discovered = await discoverAgentsFromVault(realAddress).catch(() => [])
+          }
+          if (!alive || !isCurrent()) return
+          if (discovered.length) {
+            saveDeployedAgents(realAddress, discovered)
+            deployedAgentsRef.current = discovered
+            pollAgents = discovered
+          }
         }
-        if (!discovered.length) {
-          discovered = await discoverAgentsFromVault(realAddress).catch(() => [])
+        const chain = await reconcilePositionsFromChain(
+          realAddress,
+          pollAgents.length ? { agents: pollAgents } : undefined
+        ).catch(() => null)
+        if (alive && isCurrent() && chain) {
+          // A tick's reads can straddle a withdraw: dispatched before the sweep, resolved after
+          // the withdraw's own reconcile corrected the vault — and applyChainPositions REPLACES,
+          // so the stale snapshot would repaint the swept balance for a tick. While a vault's
+          // withdraw is newer than this tick's start, that reconcile owns the key; skip it here.
+          for (const k of Object.keys(chain)) {
+            if ((lastWithdrawAtRef.current[k.toLowerCase()] || 0) >= startedAt) delete chain[k]
+          }
+          setAgentData((d) => ({
+            ...d,
+            positions: applyChainPositions(d.positions, chain),
+            lastUpdated: Date.now(),
+          }))
         }
-        if (!alive || !isCurrent()) return
-        if (discovered.length) {
-          saveDeployedAgents(realAddress, discovered)
-          deployedAgentsRef.current = discovered
-          pollAgents = discovered
-        }
-      }
-      const chain = await reconcilePositionsFromChain(
-        realAddress,
-        pollAgents.length ? { agents: pollAgents } : undefined
-      ).catch(() => null)
-      if (alive && isCurrent() && chain) {
-        // A tick's reads can straddle a withdraw: dispatched before the sweep, resolved after
-        // the withdraw's own reconcile corrected the vault — and applyChainPositions REPLACES,
-        // so the stale snapshot would repaint the swept balance for a tick. While a vault's
-        // withdraw is newer than this tick's start, that reconcile owns the key; skip it here.
-        for (const k of Object.keys(chain)) {
-          if ((lastWithdrawAtRef.current[k.toLowerCase()] || 0) >= startedAt) delete chain[k]
-        }
-        setAgentData((d) => ({
-          ...d,
-          positions: applyChainPositions(d.positions, chain),
-          lastUpdated: Date.now(),
-        }))
       }
       // vf-autofarm keeper event feed (Compound/Rebalance) — piggybacks this SAME 15s poll
       // rather than opening a second interval. keeperLedgerRef advances past every ledger
@@ -1849,24 +1890,28 @@ const App = () => {
         currentSettings.riskMonitoring &&
         Object.keys(currentPositions).length
       ) {
-        try {
-          const apyByVault = {}
-          for (const addr of Object.keys(currentPositions)) {
-            const meta = VAULT_CATALOG.find((v) => v.addr.toLowerCase() === addr.toLowerCase())
-            if (meta?.apy) apyByVault[addr] = meta.apy
-          }
-          await runCouncilMonitorCheck(currentSettings, apyByVault)
-        } catch (e) {
-          console.warn('[council] monitor check failed:', e)
+        const apyByVault = {}
+        for (const addr of Object.keys(currentPositions)) {
+          const meta = VAULT_CATALOG.find((v) => v.address.toLowerCase() === addr.toLowerCase())
+          if (meta?.apy) apyByVault[addr] = meta.apy
         }
+        scheduleCouncilMonitorCheck(currentSettings, apyByVault, captured)
       }
     }
-    sync() // once on connect
     // ponytail: 15s poll. A Soroban event subscription would make it instant if needed.
-    const id = setInterval(sync, 15000)
+    // Always runs (even hidden) for Lifeboat/risk monitoring; overlap guard is shared with the
+    // immediate first cycle.
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return sync()
+      },
+      intervalMs: 15_000,
+      immediate: true,
+      pauseWhenHidden: false,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
     }
   }, [realAddress, activeAccount])
 
@@ -1932,7 +1977,7 @@ const App = () => {
       // 15s poll handles council monitor even without strategy (page refresh).
       // Only run the check here when a strategy exists (normal session flow).
       if (strategy?.agents?.length) {
-        runCouncilMonitorCheck(settings, ev.apyByVault)
+        scheduleCouncilMonitorCheck(settings, ev.apyByVault)
       }
       return
     }
@@ -2453,12 +2498,35 @@ const App = () => {
     }
   }
 
-  const runCouncilMonitorCheck = async (settings, apyByVault = {}) => {
-    if (!strategy?.agents?.length && Object.keys(agentData.positions).length === 0) return
+  const scheduleCouncilMonitorCheck = (settings, apyByVault = {}, capturedAccount) => {
+    const account = capturedAccount || activeAccountRef.current
+    if (!account?.address || account !== activeAccountRef.current) return
+    const key = account.address.toLowerCase()
+    const inFlight = councilAiInFlightRef.current
+    if (inFlight.has(key)) return
+    if (!canStartCouncilAiAttempt(account.address)) return
+    inFlight.add(key)
+    Promise.resolve(runCouncilMonitorCheck(settings, apyByVault, account))
+      .catch((e) => {
+        console.warn('[council] monitor check failed:', e)
+      })
+      .finally(() => {
+        inFlight.delete(key)
+      })
+  }
+
+  const runCouncilMonitorCheck = async (settings, apyByVault = {}, capturedAccount) => {
+    const account = capturedAccount || activeAccountRef.current
+    if (!account?.address || account !== activeAccountRef.current) return
+    const isCurrentAccount = () => account === activeAccountRef.current
+    const currentStrategy = strategyRef.current
+    const currentPositions = agentDataRef.current.positions
+    if (!currentStrategy?.agents?.length && Object.keys(currentPositions).length === 0) return
     const snapshot = loadLatestSnapshot()
     const currentData = {
       apyByVault,
-      turbulence: strategy?.mdpState?.turbulence || marketLive?.turbulence || 'calm',
+      turbulence:
+        currentStrategy?.mdpState?.turbulence || marketLiveRef.current?.turbulence || 'calm',
       gasGwei: latestGasRef.current?.gwei ?? null,
       estimatedVaR: snapshot?.result?.VaR ?? snapshot?.marketData?.VaR ?? null,
       estimatedCVaR: snapshot?.result?.CVaR ?? snapshot?.marketData?.CVaR ?? null,
@@ -2466,13 +2534,18 @@ const App = () => {
     }
     const diff = diffMarket(currentData, snapshot, settings)
     // Full debate requires strategy object — cap to fast re-eval on page refresh (strategy null)
-    const safeLevel = !strategy?.agents?.length && diff.level === 'full' ? 'fast' : diff.level
+    const safeLevel =
+      !currentStrategy?.agents?.length && diff.level === 'full' ? 'fast' : diff.level
     if (safeLevel === 'skip') return
+    if (!isCurrentAccount()) return
+    if (!canStartCouncilAiAttempt(account.address)) return
+    recordCouncilAiAttempt(account.address)
 
     if (safeLevel === 'fast') {
-      const result = await fastReeval(strategy, snapshot?.result || null, currentData, {
+      const result = await fastReeval(currentStrategy, snapshot?.result || null, currentData, {
         devApiKey: devApiKey || null,
       })
+      if (!isCurrentAccount()) return
       if (result.passed) {
         saveSnapshot(result, currentData)
         if (settings.autoApprove) return
@@ -2496,14 +2569,14 @@ const App = () => {
         const state = buildStrategyState({
           amountUsdc: Number(amount) || 0,
           riskLevel: risk,
-          numVaults: strategy?.agents?.length || Object.keys(agentData.positions).length || 1,
+          numVaults: currentStrategy?.agents?.length || Object.keys(currentPositions).length || 1,
           vaultData: VAULT_CATALOG,
-          marketContext: marketLive,
-          positions: agentData.positions,
+          marketContext: marketLiveRef.current,
+          positions: currentPositions,
           gas: latestGasRef.current,
-          maxDrawdownPct: agentSettings.maxDrawdownPct,
+          maxDrawdownPct: settings.maxDrawdownPct,
         })
-        const sim = runSimulation(allocationsFromStrategy(strategy), state, {
+        const sim = runSimulation(allocationsFromStrategy(currentStrategy), state, {
           runs: 200,
           horizonDays: 30,
           seed: 1,
@@ -2513,7 +2586,7 @@ const App = () => {
             gasGwei: currentData.gasGwei,
           },
         })
-        const input = buildDebateInput(strategy, sim, state)
+        const input = buildDebateInput(currentStrategy, sim, state)
         const result = await councilDebate(input, {
           proposer: proposerVerdict,
           riskCompliance: riskComplianceVerdict,
@@ -2523,6 +2596,7 @@ const App = () => {
           maxIterations: settings.maxIterations || 5,
           convergenceThreshold: 0.15,
         })
+        if (!isCurrentAccount()) return
         saveSnapshot(result, currentData)
         addLog({
           event: result.verdict === 'keep' ? 'OrchestratorPlanned' : 'AgentFailed',
@@ -2559,8 +2633,6 @@ const App = () => {
   // signing itself stays inside stellar/exit.js, stellar/revoke.js, stellar/partialWithdraw.js
   // (wallet-kit popup / relayer ceremony), which this controller only calls, never inspects.
   const [moneyModel, setMoneyModel] = useS(() => buildMyMoneyModel({ owner: null }))
-  const [presentationNowMs, setPresentationNowMs] = useS(() => Date.now())
-  useE(() => startPresentationClock({ setNow: setPresentationNowMs }), [])
   // moneyDiscovery is declared earlier in this component now (My Money Task 13 Part B item 5's
   // positionsAgents needs it before this block runs) -- see that declaration's own comment.
   const [moneyRead, setMoneyRead] = useS(null) // readOwnerMoney-derived MoneySnapshot (buildMoneySnapshot)
@@ -2860,13 +2932,16 @@ const App = () => {
         now: Date.now(),
       })
     )
-    refreshMoney(realAddress)
-    const id = setInterval(() => {
-      if (alive) refreshMoney(realAddress)
-    }, 30_000)
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return refreshMoney(realAddress)
+      },
+      intervalMs: 30_000,
+      immediate: true,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
       moneyFetchAbortRef.current?.abort()
       moneyFetchAbortRef.current = null
       ownerController?.abort()
@@ -2900,13 +2975,16 @@ const App = () => {
       setMoneyGrantError(null)
       return undefined
     }
-    refreshMoneyGrant(realAddress)
-    const id = setInterval(() => {
-      if (alive) refreshMoneyGrant(realAddress)
-    }, 60_000)
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return refreshMoneyGrant(realAddress)
+      },
+      intervalMs: 60_000,
+      immediate: true,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
     }
   }, [realAddress])
 
@@ -2934,16 +3012,16 @@ const App = () => {
       setMoneyLiveYield(null)
       return undefined
     }
-    refreshMoneyLiveYield()
-    const id = setInterval(
-      () => {
-        if (alive) refreshMoneyLiveYield()
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return refreshMoneyLiveYield()
       },
-      15 * 60 * 1000
-    )
+      intervalMs: 15 * 60 * 1000,
+      immediate: true,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
     }
   }, [realAddress])
 
@@ -4795,14 +4873,16 @@ const App = () => {
       <>
         <SkipLink />
         <RouteFocus pathname={location.pathname} />
-        <OnboardingFlow
-          connected={!!realAddress}
-          onConnect={handleConnect}
-          onComplete={() => {
-            localStorage.setItem('yv_onboarded', 'true')
-            setOnboarded(true)
-          }}
-        />
+        <LazyScreen resetKey="onboarding">
+          <OnboardingFlow
+            connected={!!realAddress}
+            onConnect={handleConnect}
+            onComplete={() => {
+              localStorage.setItem('yv_onboarded', 'true')
+              setOnboarded(true)
+            }}
+          />
+        </LazyScreen>
       </>
     )
   }
@@ -4913,7 +4993,7 @@ const App = () => {
                     </button>
                   </div>
                 )}
-                <MyMoneyRoute
+                <MyMoneyRouteWithPresentationClock
                   model={moneyModel}
                   agents={moneyRead?.agents ?? []}
                   personaByAddress={personaByAddress}
@@ -4935,7 +5015,6 @@ const App = () => {
                   revokePending={moneyGrantPending}
                   revokeError={moneyGrantError}
                   liveYield={moneyLiveYield}
-                  nowMs={presentationNowMs}
                 />
               </>
             }
@@ -4950,23 +5029,27 @@ const App = () => {
               // every handler that only they called) rather than re-gating it on a stricter
               // check — the route's only production output is the real Plan/Protect/Start
               // surface.
-              renderStrategyRoute()
+              <LazyScreen resetKey={`${location.pathname}:${strategyFlow.moment}`}>
+                {renderStrategyRoute()}
+              </LazyScreen>
             }
           />
           <Route
             path="/agent"
             element={
-              <CrewRoute
-                crew={crew}
-                model={moneyModel}
-                keeper={moneyKeeper}
-                keeperEvents={keeperActivity}
-                decisions={crewDecisions}
-                onRenewMandate={() => handleMoneyPrimaryAction('renew-protection')}
-                onCancelAgent={(address) => setMoneyStopAccessAddress(address)}
-                onStartStrategy={() => navigate('/strategy')}
-                actionPending={moneyActionPending}
-              />
+              <LazyScreen resetKey={location.pathname}>
+                <CrewRoute
+                  crew={crew}
+                  model={moneyModel}
+                  keeper={moneyKeeper}
+                  keeperEvents={keeperActivity}
+                  decisions={crewDecisions}
+                  onRenewMandate={() => handleMoneyPrimaryAction('renew-protection')}
+                  onCancelAgent={(address) => setMoneyStopAccessAddress(address)}
+                  onStartStrategy={() => navigate('/strategy')}
+                  actionPending={moneyActionPending}
+                />
+              </LazyScreen>
             }
           />
           {/* The legacy routes below opt into `.pc-route` (pocket-crew.css) so their content column
@@ -4979,7 +5062,9 @@ const App = () => {
             path="/history"
             element={
               <div className="pc-route">
-                <HistoryPanel connectedAddress={realAddress} />
+                <LazyScreen resetKey={location.pathname}>
+                  <HistoryPanel connectedAddress={realAddress} />
+                </LazyScreen>
               </div>
             }
           />
@@ -4987,7 +5072,9 @@ const App = () => {
             path="/risks"
             element={
               <div className="pc-route">
-                <RisksPage />
+                <LazyScreen resetKey={location.pathname}>
+                  <RisksPage />
+                </LazyScreen>
               </div>
             }
           />
@@ -4995,12 +5082,14 @@ const App = () => {
             path="/settings"
             element={
               <div className="pc-route-flush">
-                {/* onRefresh restated explicitly (same expression as settingsPageProps): pinned by
-                    app.settings.test.jsx "keeps the Settings refresh bridge explicitly bound". */}
-                <SettingsPage
-                  {...settingsPageProps}
-                  onRefresh={() => refreshBaseView(activeAccount)}
-                />
+                <LazyScreen resetKey={location.pathname}>
+                  {/* onRefresh restated explicitly (same expression as settingsPageProps): pinned by
+                      app.settings.test.jsx "keeps the Settings refresh bridge explicitly bound". */}
+                  <SettingsPage
+                    {...settingsPageProps}
+                    onRefresh={() => refreshBaseView(activeAccount)}
+                  />
+                </LazyScreen>
               </div>
             }
           />
@@ -5008,7 +5097,9 @@ const App = () => {
             path="/vault/:protocol"
             element={
               <div className="pc-route">
-                <VaultDetailPage positions={agentData.positions} />
+                <LazyScreen resetKey={location.pathname}>
+                  <VaultDetailPage positions={agentData.positions} />
+                </LazyScreen>
               </div>
             }
           />
@@ -5016,7 +5107,9 @@ const App = () => {
             path="/tx/:txHash"
             element={
               <div className="pc-route">
-                <TxDetailPage />
+                <LazyScreen resetKey={location.pathname}>
+                  <TxDetailPage />
+                </LazyScreen>
               </div>
             }
           />
@@ -5074,7 +5167,11 @@ const App = () => {
           label="Settings"
           className="pc-settings-dialog"
         >
-          <SettingsPage {...settingsPageProps} />
+          {settingsOpen && (
+            <LazyScreen resetKey="settings-dialog">
+              <SettingsPage {...settingsPageProps} />
+            </LazyScreen>
+          )}
         </Dialog>
         <StopAccessDialog
           open={Boolean(moneyStopAccessAddress)}

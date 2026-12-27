@@ -587,6 +587,65 @@ describe('Pocket Crew shared shell geometry contract', () => {
     expect(skipRule).toMatch(/z-index:\s*var\(--pc-z-skip-link\)/)
   })
 
+  it('keeps the mobile bottom nav on one row at 390x844 with the final content reachable above it', async () => {
+    const { container, unmount } = render(
+      <MemoryRouter initialEntries={['/home']}>
+        <Sidebar extended onToggle={() => {}} agentCount={2} />
+      </MemoryRouter>
+    )
+    const sidebarHtml = container.innerHTML
+    unmount()
+    const page = await browser.newPage()
+    try {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.setContent(
+        `<!doctype html><html><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
+          '<body><div class="app sb-extended" data-pocket-shell>' +
+          sidebarHtml +
+          '<main class="main" data-pocket-main><div class="pc-route">' +
+          '<div class="tall-content" style="height:1400px"></div>' +
+          '<section class="last-content">Last content</section>' +
+          '</div></main></div></body></html>'
+      )
+      const before = await page.evaluate(() => {
+        const nav = document.querySelector('[data-pocket-sidebar]')
+        const items = [...document.querySelectorAll('[data-pocket-sidebar] .sb-item')].filter(
+          (el) => el.getClientRects().length > 0
+        )
+        const rects = items.map((el) => el.getBoundingClientRect())
+        return {
+          nav: nav.getBoundingClientRect().toJSON(),
+          rows: new Set(rects.map((r) => Math.round(r.top))).size,
+          maxRight: Math.max(...rects.map((r) => r.right)),
+          scrollWidth: document.documentElement.scrollWidth,
+          viewportWidth: document.documentElement.clientWidth,
+        }
+      })
+      expect(before.rows).toBe(1)
+      expect(before.maxRight).toBeLessThanOrEqual(before.viewportWidth + 0.5)
+      expect(before.scrollWidth).toBe(before.viewportWidth)
+      expect(before.nav.height).toBeLessThanOrEqual(96)
+
+      const after = await page.evaluate(async () => {
+        const main = document.querySelector('[data-pocket-main]')
+        main.scrollTop = main.scrollHeight
+        await new Promise((resolve) => requestAnimationFrame(() => resolve()))
+        const nav = document.querySelector('[data-pocket-sidebar]').getBoundingClientRect()
+        const last = document.querySelector('.last-content').getBoundingClientRect()
+        const mainRect = main.getBoundingClientRect()
+        return {
+          lastBottom: last.bottom,
+          navTop: nav.top,
+          mainBottom: mainRect.bottom,
+        }
+      })
+      expect(after.lastBottom).toBeLessThanOrEqual(after.navTop - 1)
+      expect(after.lastBottom).toBeLessThanOrEqual(after.mainBottom - 1)
+    } finally {
+      await page.close()
+    }
+  }, 20000)
+
   it('collapses both mobile shell states to one column instead of keeping the compact rail width', async () => {
     const page = await browser.newPage()
     try {

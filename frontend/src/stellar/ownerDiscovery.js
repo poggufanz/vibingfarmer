@@ -50,6 +50,23 @@ function emptyEnvelope(networkId, owner) {
   }
 }
 
+function normalizeVaultDiscovery(result) {
+  const addresses = []
+  const verifiedScopes = new Map()
+  if (!Array.isArray(result)) return { addresses, verifiedScopes }
+  for (const entry of result) {
+    if (typeof entry === 'string') {
+      addresses.push(entry)
+      continue
+    }
+    if (!entry || typeof entry !== 'object' || typeof entry.address !== 'string') continue
+    if (!entry.address) continue
+    addresses.push(entry.address)
+    if (entry.scope != null) verifiedScopes.set(entry.address, entry.scope)
+  }
+  return { addresses, verifiedScopes }
+}
+
 function throwIfAborted(signal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
 }
@@ -159,34 +176,38 @@ export async function discoverOwnerScopes({
     cached = []
   }
   throwIfAborted(signal)
-  // Keep the singleton router/registry reads from overlapping the vault's eight-wide scope queue;
-  // otherwise the owner-wide cap could briefly become ten even though each mapper was bounded.
-  const rpcEvents = SOROBAN_FUNDING_ROUTER_ADDRESS
-    ? await fallbackUnlessAborted(
-        fetchRpcEvents({
-          server: s,
-          routerAddress: SOROBAN_FUNDING_ROUTER_ADDRESS,
-          owner,
-          signal,
-        }),
-        [],
-        signal
-      )
-    : []
-  const registryAgents = await fallbackUnlessAborted(
-    queryRegistry(owner, { server: s, signal }),
-    [],
-    signal
-  )
-  // ponytail: discoverVaultAgents() already runs its own getEvents scan (~100k ledgers) plus
-  // bounded N+1 scope_of reads to owner-verify each holder, and the queue below re-reads scope_of
-  // for every one of these addresses again. Upgrade: return/cache the scopes if latency warrants.
-  const vaultAgents = await fallbackUnlessAborted(
-    discoverVaultAgents(owner, { server: s, signal }),
+  // The router and registry scans are independent singleton reads: run them in parallel. They
+  // each make at most one RPC call at a time, and we await both before starting the vault's
+  // eight-wide verification queue so the owner-wide RPC cap stays at eight (2 overlapping scans,
+  // then 8 vault reads — never 8 + 2).
+  const [rpcEvents, registryAgents] = await Promise.all([
+    SOROBAN_FUNDING_ROUTER_ADDRESS
+      ? fallbackUnlessAborted(
+          fetchRpcEvents({
+            server: s,
+            routerAddress: SOROBAN_FUNDING_ROUTER_ADDRESS,
+            owner,
+            signal,
+          }),
+          [],
+          signal
+        )
+      : Promise.resolve([]),
+    fallbackUnlessAborted(queryRegistry(owner, { server: s, signal }), [], signal),
+  ])
+  throwIfAborted(signal)
+  // discoverVaultAgents() already runs its getEvents scan plus bounded scope_of reads to
+  // owner-verify each holder. Ask it for those verified scopes so the hydration pass below does
+  // not call scope_of a second time for the same agent. Injected seams that still return plain
+  // address strings keep the old behavior (hydrate with readScope).
+  const vaultResult = await fallbackUnlessAborted(
+    discoverVaultAgents(owner, { server: s, signal, includeScopes: true }),
     [],
     signal
   )
   throwIfAborted(signal)
+  const { addresses: vaultAgents, verifiedScopes: vaultVerifiedScopes } =
+    normalizeVaultDiscovery(vaultResult)
 
   // Candidate union, deduped by address — dedup never drops WHICH sources saw an address
   // (discoverySources below), and an API-known row's identity is never overwritten by a hint stub.
@@ -217,10 +238,13 @@ export async function discoverOwnerScopes({
   // internally), so allSettled here is belt-and-braces, not load-bearing.
   const settled = await mapSettledWithConcurrency(
     [...candidates.values()],
-    async (c) => ({
-      ...c,
-      scope: await fallbackUnlessAborted(readScope(c.address, { server: s, signal }), null, signal),
-    }),
+    async (c) => {
+      throwIfAborted(signal)
+      const scope = vaultVerifiedScopes.has(c.address)
+        ? vaultVerifiedScopes.get(c.address)
+        : await fallbackUnlessAborted(readScope(c.address, { server: s, signal }), null, signal)
+      return { ...c, scope }
+    },
     { concurrency: 8, signal }
   )
 

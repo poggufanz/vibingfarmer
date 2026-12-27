@@ -17,12 +17,12 @@ export function makeVfClient({ apiKey, base = '/api/vf' }) {
           .filter((field) => Object.prototype.hasOwnProperty.call(out, field))
           .map((field) => [field, out[field]])
       )
-      const error = new RelaySubmissionUnknownError(
+      throw new RelaySubmissionUnknownError(
         out.error || 'VF relay submission outcome is unknown',
-        Object.keys(result).length > 0 ? result : null
+        Object.keys(result).length > 0 ? result : null,
+        undefined,
+        { status: r.status }
       )
-      error.httpStatus = r.status
-      throw error
     }
     if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`)
     return out

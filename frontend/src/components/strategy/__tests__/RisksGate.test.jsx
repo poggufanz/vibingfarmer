@@ -48,14 +48,14 @@ describe('RisksGateModal — checkbox required before continuing', () => {
     expect(container.innerHTML).toBe('')
   })
 
-  it('disables continue until "saya paham" is checked, then confirms', () => {
+  it('disables continue until the English acknowledgement is checked, then confirms', () => {
     const onConfirm = vi.fn()
     render(<RisksGateModal open onConfirm={onConfirm} onClose={vi.fn()} />)
     const continueBtn = screen.getByRole('button', { name: 'Acknowledge and continue' })
     expect(continueBtn.disabled).toBe(true)
     fireEvent.click(continueBtn)
     expect(onConfirm).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('checkbox', { name: /saya paham/i }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /i understand the risks above/i }))
     expect(screen.getByRole('button', { name: 'Acknowledge and continue' }).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Acknowledge and continue' }))
     expect(onConfirm).toHaveBeenCalledTimes(1)
@@ -72,7 +72,7 @@ describe('RisksGateModal — checkbox required before continuing', () => {
 
   it('reopening resets the checkbox', () => {
     const { rerender } = render(<RisksGateModal open onConfirm={vi.fn()} onClose={vi.fn()} />)
-    fireEvent.click(screen.getByRole('checkbox', { name: /saya paham/i }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /i understand the risks above/i }))
     expect(screen.getByRole('button', { name: 'Acknowledge and continue' }).disabled).toBe(false)
     rerender(<RisksGateModal open={false} onConfirm={vi.fn()} onClose={vi.fn()} />)
     rerender(<RisksGateModal open onConfirm={vi.fn()} onClose={vi.fn()} />)

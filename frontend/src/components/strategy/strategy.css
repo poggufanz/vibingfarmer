@@ -1281,6 +1281,23 @@
   text-align: right;
 }
 
+/* At 1024-1280px the desktop three-column row is still inside the narrower aside, so the value's
+ * auto track starves the label to a vertical-text trap. Wrap the value beneath the label for the
+ * whole range (320/390/768 already stack via the mobile/tablet rules; >1280 keeps three columns). */
+@media (max-width: 1280px) {
+  .pc-fact-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .pc-fact-value {
+    grid-column: 2;
+    grid-row: 2;
+    justify-self: start;
+    min-width: 0;
+    text-align: left;
+  }
+}
+
 .pc-fact-value .pc-proof-label {
   margin-right: var(--pc-space-1);
   font-size: var(--pc-type-technical);

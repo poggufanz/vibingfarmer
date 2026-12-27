@@ -222,6 +222,30 @@ Output JSON only: {"consistent":true|false,"VaRAcceptable":true|false,"CVaRAccep
 }
 
 export function buildDebateInput(strategy, simulation, state = {}) {
+  if (strategy == null) {
+    return {
+      amountUsdc: null,
+      numVaults: null,
+      blendedApy: null,
+      projectedAnnualUsdc: null,
+      riskAdjustedScore: null,
+      riskPenalty: null,
+      projection: { state: 'unavailable', value: null },
+      turbulence: state?.market?.turbulence ?? null,
+      violations: [],
+      maxDrawdown: null,
+      riskTier: state?.profile?.riskLevel ?? null,
+      gasGwei: state?.gas?.gwei ?? null,
+      gasLevel: state?.gas?.level ?? null,
+      marketSignals: state?.market?.signals || [],
+      vaults: [],
+      VaR: simulation?.VaR ?? null,
+      CVaR: simulation?.CVaR ?? null,
+      expectedValue: simulation?.expectedValue ?? null,
+      probProfit: simulation?.probProfit ?? null,
+      maxDrawdownPct: state?.profile?.maxDrawdownPct ?? null,
+    }
+  }
   const reward = strategy?.reward || {}
   const mdp = strategy?.mdpState || {}
   const vaults = (strategy?.agents || []).map((a) => ({
@@ -258,17 +282,25 @@ export function buildDebateInput(strategy, simulation, state = {}) {
   }
 }
 
+function formatProposedDeposit(input) {
+  if (input.amountUsdc == null || input.numVaults == null) {
+    return 'not available (no active strategy)'
+  }
+  return `${input.amountUsdc} USDC across ${input.numVaults} vault(s)`
+}
+
 function buildProposerPrompt(input, riskFeedback) {
   const vaults = input.vaults
     .map(
       (v) => `${v.name} (${v.protocol}) ${fmtApy(v.apy)}, ${v.allocationPct}% alloc, ${v.riskTier}`
     )
     .join('; ')
+  const vaultList = input.vaults.length ? vaults : 'not available'
   const yieldUnavailable = input.projection?.state === 'unavailable'
-  let prompt = `Proposed deposit: ${input.amountUsdc} USDC across ${input.numVaults} vault(s): ${vaults}
-Market regime: ${input.turbulence}
-Profile risk: ${input.riskTier}
-Max drawdown limit: ${input.maxDrawdownPct}%
+  let prompt = `Proposed deposit: ${formatProposedDeposit(input)}: ${vaultList}
+Market regime: ${input.turbulence ?? 'not available'}
+Profile risk: ${input.riskTier ?? 'not available'}
+Max drawdown limit: ${input.maxDrawdownPct != null ? `${input.maxDrawdownPct}%` : 'not available'}
 Blended APY: ${yieldUnavailable ? 'not available' : `${input.blendedApy}%`}
 Risk-adjusted projected annual: ${yieldUnavailable ? 'not available' : `${input.projectedAnnualUsdc} USDC`}`
   if (riskFeedback && riskFeedback.length) {
@@ -283,11 +315,12 @@ function buildRiskCompliancePrompt(input, proposer) {
       (v) => `${v.name} (${v.protocol}) ${fmtApy(v.apy)}, ${v.allocationPct}% alloc, ${v.riskTier}`
     )
     .join('; ')
-  let prompt = `Proposed deposit: ${input.amountUsdc} USDC across ${input.numVaults} vault(s): ${vaults}
-Market regime: ${input.turbulence}
-Max drawdown: ${input.maxDrawdown}%
-Max drawdown limit: ${input.maxDrawdownPct}%
-Profile risk: ${input.riskTier}
+  const vaultList = input.vaults.length ? vaults : 'not available'
+  let prompt = `Proposed deposit: ${formatProposedDeposit(input)}: ${vaultList}
+Market regime: ${input.turbulence ?? 'not available'}
+Max drawdown: ${input.maxDrawdown != null ? `${input.maxDrawdown}%` : 'not available'}
+Max drawdown limit: ${input.maxDrawdownPct != null ? `${input.maxDrawdownPct}%` : 'not available'}
+Profile risk: ${input.riskTier ?? 'not available'}
 
 Proposer argument:
   Action: ${proposer?.action || 'unknown'}
@@ -302,7 +335,7 @@ function buildValidatorPrompt(input, proposer, riskComp) {
   // expectedValue/probProfit/VaR/CVaR are all outputs of the SAME runSimulation Monte Carlo
   // distribution (blended-APY basis) that reports projection — unavailable yield makes every
   // one of them fabricated, not just blendedApy.
-  return `Proposed deposit: ${input.amountUsdc} USDC across ${input.numVaults} vault(s)
+  return `Proposed deposit: ${formatProposedDeposit(input)}
 Blended APY: ${yieldUnavailable ? 'not available' : `${input.blendedApy}%`}
 Expected value (30d): ${yieldUnavailable ? 'not available' : `${input.expectedValue ?? 'n/a'} USDC`}
 VaR (${input.VaR != null ? '95%' : 'n/a'}): ${yieldUnavailable ? 'not available' : `${input.VaR ?? 'n/a'} USDC`}
@@ -312,7 +345,7 @@ Probability of profit: ${yieldUnavailable ? 'not available' : input.probProfit !
 Proposer: ${proposer?.action || 'unknown'} (conf ${proposer?.confidence ?? 'n/a'})
 Risk/Compliance: ${riskComp?.action || 'unknown'} (conf ${riskComp?.confidence ?? 'n/a'}, pass: ${riskComp?.compliancePass ?? 'n/a'})
 
-Are these numbers consistent? Does the VaR/CVaR stay within acceptable range for a ${input.riskTier} risk profile?`
+Are these numbers consistent? Does the VaR/CVaR stay within acceptable range for a ${input.riskTier ?? 'not available'} risk profile?`
 }
 
 async function runProposer(input, riskFeedback, deps) {
@@ -425,7 +458,11 @@ export function summarizeToSentence(proposer, riskComp, validator, input) {
     : input.probProfit != null
       ? ` Profit likelihood: ${(input.probProfit * 100).toFixed(0)}%.`
       : ''
-  return `${input.amountUsdc} USDC across ${input.numVaults} vault(s). Recommendation: ${action}. Confidence: ${pConf}%. Compliance: ${compPass}. VaR: ${vaRatio}.${profitOdds}`
+  const scope =
+    input.amountUsdc != null && input.numVaults != null
+      ? `${input.amountUsdc} USDC across ${input.numVaults} vault(s)`
+      : 'Deposit size not available (no active strategy)'
+  return `${scope}. Recommendation: ${action}. Confidence: ${pConf}%. Compliance: ${compPass}. VaR: ${vaRatio}.${profitOdds}`
 }
 
 export async function councilDebate(input, deps = {}) {

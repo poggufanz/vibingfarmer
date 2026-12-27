@@ -1990,6 +1990,12 @@ pre,
     so [data-pocket-main] measured 0px and every wheel gesture went nowhere.
     `min-height: 0` lets row 1 keep the full viewport for scrolling content. */
     min-height: 0;
+    /* Bottom-bar: one horizontal row, not the desktop column. */
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--pc-space-1);
+    padding: var(--pc-space-1) var(--pc-space-2);
     /* Bottom-bar: pemisah via shadow token, 2px mengikuti separator desktop. */
     border-top: 0;
     box-shadow: 0 -2px 0 var(--pc-shadow-color);
@@ -2004,14 +2010,20 @@ pre,
     display: none;
   }
 
+  /* The Risks footer wrapper must not create a second flex column/row of its own: its button
+     participates directly in the single bottom-nav row beside the four primary items. */
+  [data-pocket-sidebar] .sb-footer {
+    display: contents;
+  }
+
   [data-pocket-sidebar] .sb-item,
   [data-pocket-shell].sb-extended [data-pocket-sidebar] .sb-item {
     flex: 1 1 0;
     max-width: 64px;
     min-width: 0;
     min-height: var(--pc-touch-target);
-    height: var(--pc-touch-target);
-    padding: var(--pc-space-1) var(--pc-space-1);
+    height: auto;
+    padding: var(--pc-space-1) 2px;
     flex-direction: column;
     justify-content: center;
     border-radius: var(--pc-radius-control);

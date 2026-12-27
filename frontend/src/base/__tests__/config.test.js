@@ -343,7 +343,8 @@ describe('base/config', () => {
   test('exposes the Base Sepolia chain, ABIs, and 6dp unit helpers', async () => {
     vi.stubEnv('VITE_YIELD_ROUTER_ADDRESS', '0x1111111111111111111111111111111111111111')
     const mod = await import('../config.js')
-    expect(mod.BASE_CHAIN.id).toBe(84532)
+    expect(mod.BASE_CHAIN_ID).toBe(84532)
+    expect(mod.BASE_CHAIN).toBeUndefined()
     expect(mod.BASE_USDC_DECIMALS).toBe(6)
     expect(mod.toBaseChainUnits(1)).toBe(1_000_000n)
     expect(mod.fromBaseChainUnits(1_000_000n)).toBeCloseTo(1, 6)

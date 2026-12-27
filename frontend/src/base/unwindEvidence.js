@@ -15,14 +15,14 @@ export async function readKnownUnwindUserOperation({
   const [
     { createPublicClient, http, parseEventLogs },
     { createBundlerClient },
-    {
-      BASE_CHAIN,
-      BASE_SEPOLIA_RPC_URL,
-      zerodevRpcUrl,
-      BASE_EXIT_SWEEPER_ADDRESS,
-      BASE_EXIT_SWEEPER_ABI,
-    },
-  ] = await Promise.all([import('viem'), import('viem/account-abstraction'), import('./config.js')])
+    { BASE_SEPOLIA_RPC_URL, zerodevRpcUrl, BASE_EXIT_SWEEPER_ADDRESS, BASE_EXIT_SWEEPER_ABI },
+    { BASE_CHAIN },
+  ] = await Promise.all([
+    import('viem'),
+    import('viem/account-abstraction'),
+    import('./config.js'),
+    import('./sdkChain.js'),
+  ])
   const publicClient = (
     makePublicClient ||
     (() => createPublicClient({ chain: BASE_CHAIN, transport: http(BASE_SEPOLIA_RPC_URL) }))

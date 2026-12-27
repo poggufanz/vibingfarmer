@@ -1,5 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { submitViaRelay, getRelayerAddress, _clearRelayerAddressCache } from '../relay.js'
+import {
+  submitViaRelay,
+  getRelayerAddress,
+  _clearRelayerAddressCache,
+  RelayRejectedError,
+} from '../relay.js'
 
 describe('stellar client relay', () => {
   beforeEach(() => {
@@ -165,6 +170,98 @@ describe('stellar client relay', () => {
     global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ address: 'GREL' }) }))
     expect(await getRelayerAddress()).toBe('GREL')
   })
+
+  it('keeps only status and retryAfterSeconds on errors, with a human non-duplicated message', async () => {
+    global.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 429,
+      headers: { get: (name) => (name.toLowerCase() === 'retry-after' ? '120' : null) },
+      json: async () => ({ error: 'Too many relay requests.' }),
+    }))
+    let error
+    try {
+      await submitViaRelay({ xdr: 'x' })
+    } catch (caught) {
+      error = caught
+    }
+    expect(error).toBeInstanceOf(RelayRejectedError)
+    expect(error).toMatchObject({
+      name: 'RelayRejectedError',
+      status: 429,
+      retryAfterSeconds: 120,
+    })
+    for (const removed of ['statusCode', 'httpStatus', 'retryAfter', 'retryAfterMs']) {
+      expect(error[removed], `${removed} must not be attached`).toBeUndefined()
+    }
+    expect(error.message).toMatch(/429.*Too many relay requests\./i)
+    expect(error.message).toMatch(/Try again in 120 seconds\./)
+    expect(error.message).not.toMatch(/\.\./)
+    expect(global.fetch).toHaveBeenCalled()
+  })
+
+  it('parses an HTTP-date Retry-After and clamps it to an upper bound', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-27T12:00:00.000Z'))
+    try {
+      global.fetch = vi.fn(async () => ({
+        ok: false,
+        status: 429,
+        headers: { 'Retry-After': new Date('2026-12-27T12:01:30.000Z').toUTCString() },
+        json: async () => ({ error: 'slow down' }),
+      }))
+      await expect(submitViaRelay({ xdr: 'x' })).rejects.toMatchObject({
+        status: 429,
+        retryAfterSeconds: 90,
+      })
+
+      global.fetch = vi.fn(async () => ({
+        ok: false,
+        status: 503,
+        headers: { 'Retry-After': '999999' },
+        json: async () => ({ error: 'maintenance' }),
+      }))
+      await expect(submitViaRelay({ xdr: 'x' })).rejects.toMatchObject({
+        name: 'RelaySubmissionUnknownError',
+        status: 503,
+        retryAfterSeconds: 300,
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not retry submit automatically on unknown, 409, or 503 responses', async () => {
+    for (const fixture of [
+      { ok: false, status: 409, body: { submission: 'unknown', error: 'in flight' } },
+      { ok: false, status: 503, body: { error: 'maintenance' } },
+    ]) {
+      global.fetch = vi.fn(async () => ({
+        ...fixture,
+        headers: { 'Retry-After': '1' },
+        json: async () => ({ ...fixture.body, error: `${fixture.body.error}.` }),
+      }))
+      let error
+      try {
+        await submitViaRelay({ xdr: 'x' })
+      } catch (caught) {
+        error = caught
+      }
+      expect(error).toMatchObject({
+        name: 'RelaySubmissionUnknownError',
+        status: fixture.status,
+        retryAfterSeconds: 1,
+      })
+      expect(error).not.toBeInstanceOf(RelayRejectedError)
+      expect(error.name).toBe('RelaySubmissionUnknownError')
+      expect(error.code).toBe('VF_SUBMISSION_UNKNOWN')
+      expect(error.submission).toBe('unknown')
+      for (const removed of ['statusCode', 'httpStatus', 'retryAfter', 'retryAfterMs']) {
+        expect(error[removed], `${removed} must not be attached`).toBeUndefined()
+      }
+      expect(error.message).not.toMatch(/\.\./)
+      expect(global.fetch).toHaveBeenCalledTimes(1)
+    }
+  })
 })
 
 describe('getRelayerAddress cache', () => {
@@ -209,22 +306,94 @@ describe('getRelayerAddress cache', () => {
   })
 
   it('never caches failures (network error, non-ok, or missing address)', async () => {
+    const sleep = vi.fn(async () => {})
     global.fetch = vi.fn(async () => {
       throw new Error('offline')
     })
-    expect(await getRelayerAddress()).toBeNull()
-    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(await getRelayerAddress({ sleep })).toBeNull()
+    expect(global.fetch).toHaveBeenCalledTimes(3)
 
     global.fetch = vi.fn(async () => ({ ok: false, json: async () => ({}) }))
-    expect(await getRelayerAddress()).toBeNull()
+    expect(await getRelayerAddress({ sleep })).toBeNull()
     expect(global.fetch).toHaveBeenCalledTimes(1)
 
     global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
-    expect(await getRelayerAddress()).toBeNull()
+    expect(await getRelayerAddress({ sleep })).toBeNull()
     expect(global.fetch).toHaveBeenCalledTimes(1)
 
     global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({ address: 'GREL' }) }))
-    expect(await getRelayerAddress()).toBe('GREL')
+    expect(await getRelayerAddress({ sleep })).toBe('GREL')
     expect(global.fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries the wallet read within a ~3s total Retry-After budget, then caches the recovered address', async () => {
+    const sleep = vi.fn(async () => {})
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: { 'Retry-After': '2' },
+        json: async () => ({ error: 'slow down' }),
+      })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ address: 'GREL' }) })
+    expect(await getRelayerAddress({ sleep })).toBe('GREL')
+    expect(global.fetch).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledWith(2000)
+    expect(await getRelayerAddress({ sleep })).toBe('GREL')
+    expect(global.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('returns null immediately when Retry-After exceeds the ~3s total wait budget', async () => {
+    const sleep = vi.fn(async () => {})
+    global.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 429,
+      headers: { 'Retry-After': '7' },
+      json: async () => ({ error: 'slow down' }),
+    }))
+    expect(await getRelayerAddress({ sleep })).toBeNull()
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(sleep).not.toHaveBeenCalled()
+  })
+
+  it('stops retrying when the next Retry-After would exceed the total 3s budget', async () => {
+    const sleep = vi.fn(async () => {})
+    global.fetch = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: { 'Retry-After': '2' },
+        json: async () => ({ error: 'slow down' }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 429,
+        headers: { 'Retry-After': '2' },
+        json: async () => ({ error: 'slow down again' }),
+      })
+    expect(await getRelayerAddress({ sleep })).toBeNull()
+    expect(global.fetch).toHaveBeenCalledTimes(2)
+    expect(sleep).toHaveBeenCalledTimes(1)
+    expect(sleep).toHaveBeenCalledWith(2000)
+  })
+
+  it('does not let one caller signal abort the shared wallet request for other callers', async () => {
+    let resolveFetch
+    global.fetch = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveFetch = resolve
+        })
+    )
+    const controller = new AbortController()
+    const first = getRelayerAddress({ signal: controller.signal })
+    const second = getRelayerAddress()
+    controller.abort(new Error('caller cancelled'))
+    expect(global.fetch).toHaveBeenCalledTimes(1)
+    expect(global.fetch.mock.calls[0][1]).not.toHaveProperty('signal')
+    resolveFetch({ ok: true, json: async () => ({ address: 'GREL' }) })
+    expect(await Promise.all([first, second])).toEqual(['GREL', 'GREL'])
   })
 })

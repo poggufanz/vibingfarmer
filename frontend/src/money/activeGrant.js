@@ -16,7 +16,7 @@
 // - Ledger → wall-clock uses `SECONDS_PER_LEDGER` (grant.js, the same 5s rate the grant builder
 //   converts with) and is ALWAYS an estimate: the receipt's own chain-agreed anchor
 //   (confirmedAt/confirmedLedger from readConfirmedLedger) first, wall-clock fallback second.
-//   The component labels it "estimasi", never a precise instant.
+//   The component labels it "estimated", never a precise instant.
 // - A confirmed zero allowance (revoked or fully spent) is `{ state: 'none' }` — the card hides
 //   instead of displaying a zero. Same for a ledger-proven-expired grant.
 //
@@ -73,7 +73,7 @@ export function describeCountdown(ledgersLeft) {
  * Estimated wall-clock expiry (epoch ms) for an expiry ledger. Prefers the receipt's own
  * chain-agreed anchor (confirmedAt/confirmedLedger, both from readConfirmedLedger — never the
  * browser clock the chain never agreed to); falls back to nowMs + remaining ledgers; null when
- * neither anchor exists. ALWAYS an estimate — the component labels it "estimasi".
+ * neither anchor exists. ALWAYS an estimate — the component labels it "estimated".
  */
 export function estimateExpiryMs({
   expiryLedger,

@@ -13,7 +13,7 @@
 //   the Revoke button stays enabled (StopAccessDialog's own kill-switch precedent: an unread
 //   balance is a warning, never a removed kill switch).
 // - `{ state: 'known' }` → exact-BigInt remaining (money/assetUnits.js, never Number()) plus
-//   the countdown. The wall-clock date is ALWAYS labeled "estimasi" (activeGrant.js documents
+//   the countdown. The wall-clock date is ALWAYS labeled "estimated" (activeGrant.js documents
 //   why it can never be precise); a grant with no receipt says Expires: Unavailable instead.
 // Copy keeps the route's own vocabulary (AgentTeam's "Cap:"/"Expires:" rows) and never uses
 // em/en dashes (coreRoutes.a11y.test.jsx bans them route-wide).
@@ -38,7 +38,7 @@ export function formatGrantExpiry(view) {
   const countdown = describeCountdown(view.ledgersLeft)
   if (!countdown) return 'Expires: Unavailable'
   const when = view.estimatedExpiryMs == null ? null : formatUtcMs(view.estimatedExpiryMs)
-  return `Expires in ${countdown}${when === null || when === 'Unavailable' ? '' : `, estimasi ${when}`}`
+  return `Expires in ${countdown}${when === null || when === 'Unavailable' ? '' : `, estimated ${when}`}`
 }
 
 export function ActiveGrantCard({ grant, onRevoke, revokePending = false, revokeError = null }) {
