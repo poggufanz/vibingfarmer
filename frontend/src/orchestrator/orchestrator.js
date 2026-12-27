@@ -2463,7 +2463,7 @@ export class OrchestratorAgent {
     workers.forEach((w, i) => {
       this.assertCurrentAccount()
       w.agentAddress = submitted.agentAddresses[i]
-      saveCachedAgent({
+      const stored = saveCachedAgent({
         owner: this.user,
         vault: SOROBAN_ACTIVE_VAULT_ADDRESS,
         entry: {
@@ -2475,6 +2475,13 @@ export class OrchestratorAgent {
           createdAt: Date.now(),
         },
       })
+      if (stored === false) {
+        throw new PermissionPhaseError({
+          phase: 'fresh-grant',
+          code: 'VF_CREDENTIAL_STORAGE_FAILED',
+          message: `The session credential for allocation ${w.allocationId} could not be stored; no worker was started.`,
+        })
+      }
     })
     // Save + fingerprint the GrantReceiptV1 BEFORE dispatchPermissioned emits 'grant-confirmed' —
     // that event IS the "permission is now active" signal a caller (app.jsx) waits on, so the
