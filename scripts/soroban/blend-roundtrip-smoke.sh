@@ -57,4 +57,13 @@ USDC1=$(inv "$U" balance --id "$H")
 SHARES1=$(inv "$V" balance --id "$H")
 echo "redeem done: USDC after=$USDC1  shares=$SHARES1"
 [ "$SHARES1" = '"0"' ] || { echo "FAIL: shares not fully redeemed ($SHARES1)"; exit 1; }
+python3 - "$USDC0" "$USDC1" <<'PY' || exit 1
+import json, sys
+before = int(json.loads(sys.argv[1]))
+after = int(json.loads(sys.argv[2]))
+if after + 2 < before:
+    print(f"FAIL: principal not recovered: before={before} after={after}", file=sys.stderr)
+    sys.exit(1)
+print(f"principal recovered: {before} -> {after} (tolerance 2 base units)")
+PY
 echo "PASS: Blend supply -> harvest -> redeem round trip complete; principal recovered."

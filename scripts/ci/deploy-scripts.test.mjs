@@ -432,3 +432,13 @@ test('blend roundtrip smoke targets the live autofarm vault and strategy1', () =
   assert.match(source, /json\.load\(open\('\$OUT'\)\)\['strategy1'\]\['pool'\]/)
   assert.doesNotMatch(source, /\['vault'\]/)
 })
+
+test('blend roundtrip smoke asserts USDC principal recovery within tolerance', () => {
+  const source = readFileSync(
+    path.join(repoRoot, 'scripts/soroban/blend-roundtrip-smoke.sh'),
+    'utf8'
+  )
+  assert.match(source, /python3 - "\$USDC0" "\$USDC1"/)
+  assert.match(source, /after \+ 2 < before/)
+  assert.match(source, /principal not recovered/)
+})
