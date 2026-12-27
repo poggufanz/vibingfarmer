@@ -603,14 +603,14 @@ describe('mapBaseLegEvent', () => {
 
     expect(mapBaseLegEvent('farm-relay-dispatched', { jobId: 'j1' }).memory.meta).toContain('j1')
 
-    const done = mapBaseLegEvent('farm-completed', { jobId: 'j1', finalStatus: 'done' })
+    const done = mapBaseLegEvent('farm-completed', { jobId: 'j1', status: 'done' })
     expect(done.status).toBe('completed')
     expect(done.step).toBe('deposit')
     expect(done.log).toBe('DepositExecuted')
   })
 
   it('completed-with-error and failure events mark the node failed, never lost-funds wording', () => {
-    const err = mapBaseLegEvent('farm-completed', { jobId: 'j2', finalStatus: 'error' })
+    const err = mapBaseLegEvent('farm-completed', { jobId: 'j2', status: 'error' })
     expect(err.status).toBe('failed')
     expect(err.memory.meta).toContain('recoverable')
 
@@ -623,7 +623,7 @@ describe('mapBaseLegEvent', () => {
   })
 
   it('pending farm-completed keeps the node running (memory only), unknown events return null', () => {
-    const pending = mapBaseLegEvent('farm-completed', { jobId: 'j3', finalStatus: 'pending' })
+    const pending = mapBaseLegEvent('farm-completed', { jobId: 'j3', status: 'pending' })
     expect(pending.status).toBeUndefined()
     expect(pending.memory.title).toContain('settling')
     expect(mapBaseLegEvent('orchestrator-step', {})).toBeNull()

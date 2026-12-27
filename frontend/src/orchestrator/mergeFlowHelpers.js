@@ -374,7 +374,7 @@ export function mapBaseLegEvent(evName, data = {}) {
         },
       }
     case 'farm-completed':
-      if (data.finalStatus === 'done') {
+      if (data.status === 'done') {
         return {
           step: 'deposit',
           stepStatus: 'confirmed',
@@ -387,7 +387,7 @@ export function mapBaseLegEvent(evName, data = {}) {
           log: 'DepositExecuted',
         }
       }
-      if (data.finalStatus === 'error') {
+      if (data.status === 'error') {
         return {
           status: 'failed',
           memory: {
