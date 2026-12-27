@@ -39,7 +39,7 @@ export function hashStrategy(plan) {
  */
 export async function attestStrategyOnChain(plan, { attester } = {}) {
   try {
-    const strategyHash = plan.strategyHash || hashStrategy(plan)
+    const strategyHash = hashStrategy(plan)
     if (!attester) return { strategyHash, txHash: null, explorerUrl: null }
     const r = await attestOnChain({
       attester,
