@@ -441,7 +441,14 @@ export function ProtectStage({
   const hasBridge = plan.agents.some((a) => a.kind === 'bridge')
   const permissionView =
     decision?.mode === 'fresh'
-      ? toPermissionCopy('fresh-grant', decision)
+      ? decision?.freshProofValid === false
+        ? Object.freeze({
+            ...toPermissionCopy('fresh-grant', decision),
+            status: 'Unavailable',
+            confirmationCount: null,
+            copy: 'Permission details are unavailable.',
+          })
+        : toPermissionCopy('fresh-grant', decision)
       : decision?.mode === 'reuse'
         ? decision?.version === 3
           ? toV3PermissionView(decision, reuseIsUsable(decision))

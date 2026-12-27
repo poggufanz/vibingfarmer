@@ -1285,6 +1285,26 @@ describe('ProtectStage — permission presentation stays source-backed', () => {
     expect(screen.queryByText(/wallet confirmation/)).toBeNull()
   })
 
+  it('renders a malformed fresh decision as unavailable instead of projecting an available grant', async () => {
+    const onRetryPreflight = vi.fn().mockResolvedValue(
+      freshDecisionRaw({
+        reviewedAgentInits: [reviewedAgentInit({ cap: { token: TOKEN_ADDR, units: 'bad', decimals: 7 } })],
+      })
+    )
+    render(<ProtectStage {...baseProps({ onRetryPreflight })} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Check my permission' }))
+    await screen.findByRole('button', { name: 'Check again' })
+
+    expect(screen.getByText('Fresh grant: Unavailable')).toBeTruthy()
+    expect(screen.queryByText(/wallet confirmation/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Authorize with wallet' })).toBeNull()
+    const announcement = document.querySelector(
+      '[aria-live="polite"][data-testid="protect-live-region"]'
+    )
+    expect(announcement?.textContent).not.toContain('wallet confirmation')
+    expect(announcement?.textContent).toContain('Permission details are unavailable.')
+  })
+
   it('keeps the source count and mode visible after a rejected fresh request', async () => {
     const onRequestGrant = vi.fn().mockRejectedValue(new Error('User declined access'))
     render(<ProtectStage {...baseProps({ onRequestGrant })} />)
