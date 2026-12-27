@@ -25,6 +25,9 @@ const MIGRATIONS = [
   '0007_agent_membership_owner_pages.sql',
   '0008_base_recovery_evidence.sql',
   '0009_base_recovery_lease_token_digest.sql',
+  '0010_vf_cross_rate_limits.sql',
+  '0011_faucet_daily_spend.sql',
+  '0012_pnl_ledger.sql',
 ]
 
 function applyMigrations(sqlite, through) {
@@ -158,6 +161,14 @@ describe('createAgentIndexStore', () => {
         'recordGap',
         'recordSourceError',
         'recordBackfillAudit',
+        'insertVaultPositionEvents',
+        'readOwnerVaultPositionEvents',
+        'readVaultPnlCursors',
+        'readVaultPnlGaps',
+        'ensureVaultPnlCursor',
+        'commitVaultPnlPage',
+        'recordVaultPnlGap',
+        'recordVaultPnlError',
       ].sort()
     )
   })

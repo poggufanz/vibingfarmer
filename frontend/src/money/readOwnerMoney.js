@@ -551,6 +551,7 @@ export async function readOwnerMoney({
   base = {},
   associationDelivery = null,
   depositLedger = null,
+  pnlLedger = null,
   now = Date.now(),
   signal,
 }) {
@@ -831,6 +832,10 @@ export async function readOwnerMoney({
     // aggregateOwnerPositions below; null (not []) when the caller supplies none, so "no
     // ledger" stays distinguishable from "an empty ledger" — both fail closed to unavailable.
     depositLedger: depositLedger ?? null,
+    // Stitch #39 persistent D1 PnL & principal ledger (pnlClient.js readOwnerPnl). When
+    // supplied, takes precedence over localStorage depositLedger in computeEarned and is
+    // surfaced as a structured `pnl` view-model on aggregateOwnerPositions.
+    pnlLedger: pnlLedger ?? null,
     baseValuationKind: BASE_VALUATION_KIND,
     associationCoverage,
     baseSourceCoverage,
@@ -867,7 +872,78 @@ function validDepositLedgerEntries(ledger) {
   )
 }
 
+function normalizePnlViewModel(pnlLedger) {
+  if (!pnlLedger || typeof pnlLedger !== 'object') {
+    return {
+      state: 'unavailable',
+      principalRemainingUnits: null,
+      totalDepositedUnits: null,
+      totalWithdrawnUnits: null,
+      realizedPnlUnits: null,
+      principalUnavailable: true,
+      byAgent: [],
+      coverage: { status: 'unavailable', indexedThroughLedger: null },
+    }
+  }
+  const coverageStatus = pnlLedger.coverage?.status ?? 'unavailable'
+  const unavailable =
+    pnlLedger.state === 'unavailable' ||
+    coverageStatus === 'unavailable' ||
+    pnlLedger.principalUnavailable === true
+  const state =
+    coverageStatus === 'unavailable' || pnlLedger.state === 'unavailable'
+      ? 'unavailable'
+      : coverageStatus === 'complete' && !unavailable
+        ? 'complete'
+        : 'partial'
+  return {
+    state,
+    principalRemainingUnits: unavailable ? null : (pnlLedger.principalRemainingUnits ?? null),
+    totalDepositedUnits: pnlLedger.totalDepositedUnits ?? null,
+    totalWithdrawnUnits: pnlLedger.totalWithdrawnUnits ?? null,
+    realizedPnlUnits: unavailable ? null : (pnlLedger.realizedPnlUnits ?? null),
+    principalUnavailable: unavailable || state !== 'complete',
+    byAgent: Array.isArray(pnlLedger.byAgent) ? pnlLedger.byAgent : [],
+    coverage: {
+      ...(pnlLedger.coverage && typeof pnlLedger.coverage === 'object' ? pnlLedger.coverage : {}),
+      status: coverageStatus,
+      indexedThroughLedger: pnlLedger.coverage?.indexedThroughLedger ?? null,
+    },
+  }
+}
+
 function computeEarned(reads, agents) {
+  // Stitch #39: when the persistent D1 PnL ledger is supplied, use it as the authoritative
+  // cost basis. Fails closed to unavailable whenever coverage is not complete, principal is
+  // unavailable, discovery is incomplete, or any vault leg is unread — never fabricates 0.
+  if (reads?.pnlLedger != null) {
+    const pnl = normalizePnlViewModel(reads.pnlLedger)
+    if (
+      pnl.state !== 'complete' ||
+      pnl.principalUnavailable ||
+      typeof pnl.principalRemainingUnits !== 'string' ||
+      !/^[0-9]+$/.test(pnl.principalRemainingUnits)
+    ) {
+      return { state: 'unavailable', amount: null }
+    }
+    if (reads?.status !== 'complete') return { state: 'unavailable', amount: null }
+    let currentValue = 0n
+    for (const a of agents) {
+      if (!isLegKnown(a?.vaultShares)) return { state: 'unavailable', amount: null }
+      currentValue += BigInt(a.vaultShares.amount.units)
+    }
+    const principal = BigInt(pnl.principalRemainingUnits)
+    if (principal <= 0n || currentValue <= 0n) return { state: 'unavailable', amount: null }
+    const diff = currentValue - principal
+    return {
+      state: 'known',
+      source: 'pnl-ledger',
+      amount: amountOf(diff >= 0n ? diff : -diff),
+      realizedPnlUnits: pnl.realizedPnlUnits,
+      ...(diff < 0n ? { loss: true } : {}),
+    }
+  }
+
   const rawLedger = reads?.depositLedger
   if (!Array.isArray(rawLedger)) return { state: 'unavailable', amount: null }
   if (rawLedger.some((e) => e?.principalUnavailable === true)) {
@@ -997,6 +1073,9 @@ export function aggregateOwnerPositions(reads) {
     // P0 G1: honest unrealized PnL from the deposit ledger (see computeEarned above) —
     // 'known' only with a valid ledger AND fully-known live vault value, else unavailable.
     earned: computeEarned(reads, agents),
+    // Stitch #39: persistent D1 PnL & principal ledger view-model (degrades to unavailable
+    // when absent, partial, or unreachable — never fabricates 0).
+    pnl: normalizePnlViewModel(reads?.pnlLedger),
     custodyBreakdown: Object.fromEntries(
       Object.entries(custodyBreakdown).map(([k, v]) => [k, String(v)])
     ),
