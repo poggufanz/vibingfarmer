@@ -265,6 +265,22 @@ function defineRelayStoreContract(label, makeHandle) {
       expect(h.reopen().get('exec-1')).toEqual(pendingRecord('exec-1'));
     });
 
+    it('conflicting retries with malformed expectation or invalid domain classify as conflict before validation', () => {
+      const h = makeHandle();
+      enqueuePending(h.store);
+      throwsCode(
+        () => h.store.enqueue(forwardIntent('exec-1', {
+          expectation: { ...FORWARD_EXPECTATION, amount: 'not-decimal' },
+        })),
+        'RELAY_ENQUEUE_CONFLICT',
+      );
+      throwsCode(
+        () => h.store.enqueue(forwardIntent('exec-1', { sourceDomain: 99 })),
+        'RELAY_ENQUEUE_CONFLICT',
+      );
+      expect(h.reopen().get('exec-1')).toEqual(pendingRecord('exec-1'));
+    });
+
     // Regression caught: one burn hash owned by two execution IDs double-mints one burn
     // (invariant 5: a burn hash cannot belong to two execution IDs).
     it('the same burn hash under a different execId conflicts and creates no second row', () => {

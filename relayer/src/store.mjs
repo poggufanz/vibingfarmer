@@ -276,9 +276,6 @@ export function relayEnqueueDecision({
   if (typeof execId !== 'string' || execId.length === 0) {
     throw validationError('execId must be a non-empty string');
   }
-  normalizeSourceDomain(sourceDomain);
-  const canonical = canonicalizeExpectation(expectation);
-  const digest = expectationDigest(canonical);
   if (existing) {
     let burn = null;
     try {
@@ -286,9 +283,16 @@ export function relayEnqueueDecision({
     } catch {
       burn = null; // a malformed burn can never equal the canonical stored one
     }
+    let digest = null;
+    try {
+      digest = expectationDigest(canonicalizeExpectation(expectation));
+    } catch {
+      digest = null; // a malformed expectation can never equal the canonical stored digest
+    }
     if (existing.sourceDomain !== sourceDomain
       || burn === null
       || existing.burnTxHash !== burn
+      || digest === null
       || existing.expectationDigest !== digest) {
       throw relayError(
         'RELAY_ENQUEUE_CONFLICT',
@@ -297,6 +301,9 @@ export function relayEnqueueDecision({
     }
     return { record: existing, changed: false }; // exact retry is idempotent
   }
+  normalizeSourceDomain(sourceDomain);
+  const canonical = canonicalizeExpectation(expectation);
+  const digest = expectationDigest(canonical);
   if (canonical.sourceDomain !== sourceDomain) {
     throw validationError('expectation sourceDomain must match the intent sourceDomain');
   }
