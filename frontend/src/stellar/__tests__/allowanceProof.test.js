@@ -218,13 +218,13 @@ describe('proveCurrentAllowance - getLatestLedger outage never rejects the promi
         gapFree: true,
       })
       .mockRejectedValueOnce(new Error('second scan failed'))
-    await expect(
-      proveCurrentAllowance(baseDeps({ getLatestLedger, syncEvents }))
-    ).resolves.toEqual({
-      proven: false,
-      reason: 'gapped',
-      proof: null,
-    })
+    await expect(proveCurrentAllowance(baseDeps({ getLatestLedger, syncEvents }))).resolves.toEqual(
+      {
+        proven: false,
+        reason: 'gapped',
+        proof: null,
+      }
+    )
   })
 
   test('an RPC outage on the L2 capture resolves to unproven, never throws', async () => {

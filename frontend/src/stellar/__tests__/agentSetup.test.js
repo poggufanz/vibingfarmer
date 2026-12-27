@@ -17,7 +17,13 @@ import {
   deployAgentForSession,
   WALLET_SIGN_TIMEOUT_MS,
 } from '../agentSetup.js'
-import { buildInvokeTx, buildCreateContractTx, submitUserTx, readContract, rpcServer } from '../client.js'
+import {
+  buildInvokeTx,
+  buildCreateContractTx,
+  submitUserTx,
+  readContract,
+  rpcServer,
+} from '../client.js'
 import { signTxXdr } from '../walletKit.js'
 import {
   SOROBAN_AGENT_WASM_HASH,
@@ -111,9 +117,9 @@ describe('fundAgent', () => {
 
   test('propagates a token name() read failure instead of skipping the trustline check', async () => {
     readContract.mockRejectedValueOnce(new Error('rpc down'))
-    await expect(
-      fundAgent({ owner: 'GUSER', agentAddress: 'CAGENT', amount: 1n })
-    ).rejects.toThrow(/rpc down/i)
+    await expect(fundAgent({ owner: 'GUSER', agentAddress: 'CAGENT', amount: 1n })).rejects.toThrow(
+      /rpc down/i
+    )
     expect(buildInvokeTx).not.toHaveBeenCalled()
   })
 
@@ -204,9 +210,7 @@ describe('registryAuthorizeAgent (optional record-keeping - off the critical pat
       registryAuthorizeAgent({ owner: 'GUSER', agentAddress: 'CAGENT', server })
     ).rejects.toThrow(/rpc down/i)
     expect(readContract).toHaveBeenCalledTimes(1)
-    expect(readContract).toHaveBeenCalledWith(
-      expect.objectContaining({ method: 'name', server })
-    )
+    expect(readContract).toHaveBeenCalledWith(expect.objectContaining({ method: 'name', server }))
     expect(readContract).not.toHaveBeenCalledWith(
       expect.objectContaining({ method: 'underlying_asset' })
     )

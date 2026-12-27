@@ -62,9 +62,9 @@ describe('getTestUsdc status verification', () => {
       status: 200,
       json: async () => ({ hash: 'FAILED-HASH', status: 'FAILED' }),
     }))
-    await expect(
-      getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })
-    ).rejects.toThrow(/FAILED|not confirm/i)
+    await expect(getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })).rejects.toThrow(
+      /FAILED|not confirm/i
+    )
     expect(fetchImpl).toHaveBeenCalledTimes(1)
   })
 
@@ -74,8 +74,8 @@ describe('getTestUsdc status verification', () => {
       status: 200,
       json: async () => ({ hash: 'PENDING-HASH', status: 'PENDING' }),
     }))
-    await expect(
-      getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })
-    ).rejects.toThrow(/PENDING|not confirm/i)
+    await expect(getTestUsdc({ to: 'GDEST', amount: tok(100), fetchImpl })).rejects.toThrow(
+      /PENDING|not confirm/i
+    )
   })
 })

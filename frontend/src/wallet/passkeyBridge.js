@@ -60,9 +60,7 @@ export async function ensureBaseOwner({ connectedAddress, preferLogin = false, d
   const provenLegacyName =
     legacyProvenSame && typeof legacy.passkeyName === 'string' ? legacy.passkeyName : null
   const passkeyName =
-    scoped?.passkeyName ||
-    provenLegacyName ||
-    `vibing-farmer-base-${connectedAddress.slice(0, 8)}`
+    scoped?.passkeyName || provenLegacyName || `vibing-farmer-base-${connectedAddress.slice(0, 8)}`
 
   // Two-way fallback — the OWNER_KEY record is a per-browser hint, not the truth. The truth is
   // the passkey itself (synced/phone-held), and login is DISCOVERABLE: the same credential
