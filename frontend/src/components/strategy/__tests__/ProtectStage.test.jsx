@@ -1285,6 +1285,21 @@ describe('ProtectStage — permission presentation stays source-backed', () => {
     expect(screen.queryByText(/wallet confirmation/)).toBeNull()
   })
 
+  it.each([null, {}])(
+    'does not crash when a fresh decision carries non-array reviewedAgentInits (%s)',
+    async (reviewedAgentInits) => {
+      const onRetryPreflight = vi
+        .fn()
+        .mockResolvedValue(freshDecisionRaw({ reviewedAgentInits }))
+      render(<ProtectStage {...baseProps({ onRetryPreflight })} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Check my permission' }))
+      await screen.findByRole('button', { name: 'Check again' })
+
+      expect(screen.getByText('Fresh grant: Unavailable')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Authorize with wallet' })).toBeNull()
+    }
+  )
+
   it('renders a malformed fresh decision as unavailable instead of projecting an available grant', async () => {
     const onRetryPreflight = vi.fn().mockResolvedValue(
       freshDecisionRaw({
