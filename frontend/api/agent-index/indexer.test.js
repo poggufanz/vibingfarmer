@@ -2076,12 +2076,50 @@ describe('coverageProof — historical direct-deploy backfill gate', () => {
         sourceId: `${NET}:${LEGACY.address}`,
         result: 'verified',
         fromLedger: 1,
-        throughLedger: 999,
+        throughLedger: 5000,
       },
     ]
     const proof = coverageProof({ manifest, sources, gaps: [], backfillAudit, now: NOW })
     expect(proof.historicalBackfill).toBe('verified')
     expect(proof.status).toBe('complete')
+  })
+
+  it('does not accept a verified audit whose range does not cover the creator/source window', () => {
+    const LEGACY = creator({
+      address: 'CLEGACY4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      coverageStartLedger: 1,
+      deployedLedger: null,
+    })
+    const manifest = {
+      version: AGENT_CREATOR_MANIFEST_VERSION,
+      hash: AGENT_CREATOR_MANIFEST_HASH,
+      schemaVersion: AGENT_INDEX_SCHEMA_VERSION,
+      creators: [LEGACY],
+    }
+    const sources = [sourceRow({ address: LEGACY.address, coverageStartLedger: 1 })]
+    for (const audit of [
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 100,
+        throughLedger: 5000,
+      },
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 1,
+        throughLedger: 999,
+      },
+      {
+        sourceId: `${NET}:${LEGACY.address}`,
+        result: 'verified',
+        fromLedger: 1,
+        throughLedger: null,
+      },
+    ]) {
+      const proof = coverageProof({ manifest, sources, gaps: [], backfillAudit: [audit], now: NOW })
+      expect(proof.historicalBackfill).not.toBe('verified')
+    }
   })
 
   it('reports failed when an audit was attempted and failed with no later verified attempt', () => {

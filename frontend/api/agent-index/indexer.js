@@ -738,8 +738,19 @@ export function coverageProof({
         networkId: creator.networkId,
         creatorAddress: creator.address,
       })
+      const row = bySourceId.get(sourceId)
       const rows = backfillAudit.filter((a) => a.sourceId === sourceId)
-      if (rows.some((a) => a.result === 'verified')) continue
+      const requiredThrough = Number.isInteger(row?.indexedThroughLedger)
+        ? row.indexedThroughLedger
+        : creator.coverageStartLedger
+      const coversHistoricalRange = (audit) =>
+        audit?.result === 'verified' &&
+        (audit.networkId == null || audit.networkId === creator.networkId) &&
+        Number.isInteger(audit.fromLedger) &&
+        Number.isInteger(audit.throughLedger) &&
+        audit.fromLedger <= creator.coverageStartLedger &&
+        audit.throughLedger >= requiredThrough
+      if (rows.some(coversHistoricalRange)) continue
       if (rows.length === 0) sawMissing = true
       else sawFailure = true
     }
