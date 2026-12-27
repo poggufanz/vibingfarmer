@@ -478,7 +478,10 @@ function projectionStatus(
 export function buildCrewPersonas({ moneyRead = null, moneyAgents = [], discovery } = {}) {
   const discoveryByAddress = new Map()
   const discoveryByIdentity = new Map()
-  for (const row of discovery?.agents ?? []) {
+  const discoveryAgents = Array.isArray(discovery?.agents) ? discovery.agents : []
+  const discoveryStatus =
+    discovery != null && !Array.isArray(discovery.agents) ? 'unavailable' : discovery?.status
+  for (const row of discoveryAgents) {
     if (
       typeof row?.address === 'string' &&
       row.address.length > 0 &&
@@ -532,7 +535,7 @@ export function buildCrewPersonas({ moneyRead = null, moneyAgents = [], discover
   const envelopeIncomplete = ownerCoverageIncomplete(moneyRead) || baseOwnership.incomplete
 
   const status = projectionStatus(
-    discovery?.status,
+    discoveryStatus,
     assignedChildren,
     pendingAssignments,
     incompleteJoinedRows,
@@ -551,7 +554,7 @@ export function buildCrewPersonas({ moneyRead = null, moneyAgents = [], discover
       children,
       totals: sumAmounts(children.flatMap((child) => child.workingTotals)),
       totalState:
-        discovery?.status !== 'complete' ||
+        discoveryStatus !== 'complete' ||
         pendingAssignments.length > 0 ||
         hasIncompleteJoinedRow ||
         envelopeIncomplete ||
