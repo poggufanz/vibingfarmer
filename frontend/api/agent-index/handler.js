@@ -4,6 +4,13 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Keypair, StrKey } from '@stellar/stellar-sdk'
 import { ingestAgentIndexPage, coverageProof } from './indexer.js'
+import {
+  aggregateOwnerPnl,
+  extractVaultEventsFromTransaction,
+  isValidStellarAddress,
+  isValidTxHash,
+  vaultPnlCoverage,
+} from './pnl.js'
 import { commitBackfillAudit } from './backfill.js'
 import {
   advanceBaseChildLifecycle,
@@ -1885,5 +1892,329 @@ export async function handleRead({
       coverage: coverageOut,
       pagination: { hasMore, nextCursor, snapshotThroughLedger, coverageStatus },
     },
+  }
+}
+
+// --- Persistent PnL & Principal Ledger endpoints (Stitch #39) -----------------------------
+
+const DEFAULT_PNL_RPC_TIMEOUT_MS = 10_000
+
+class PnlRpcTimeoutError extends Error {
+  constructor() {
+    super('Soroban RPC request timed out')
+    this.name = 'PnlRpcTimeoutError'
+  }
+}
+
+async function withRpcTimeout(promise, timeoutMs) {
+  let timer = null
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new PnlRpcTimeoutError()), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer != null) clearTimeout(timer)
+  }
+}
+
+function unavailablePnlBody({ owner, network, now }) {
+  return {
+    version: 1,
+    owner,
+    network,
+    principalRemainingUnits: null,
+    totalDepositedUnits: null,
+    totalWithdrawnUnits: null,
+    realizedPnlUnits: null,
+    principalUnavailable: true,
+    byAgent: [],
+    events: [],
+    coverage: {
+      status: 'unavailable',
+      indexedThroughLedger: null,
+      finalizedThroughLedger: null,
+      contiguous: false,
+      openGapCount: 0,
+      checkedAt: now,
+    },
+  }
+}
+
+/**
+ * `GET /api/agent-index/pnl?owner=<G|C>&network=<id>`
+ * Public read of exact-BigInt aggregated vault principal & realized PnL.
+ * Never fabricates `"0"` when store/coverage is unavailable or incomplete.
+ */
+export async function handlePnlRead({
+  networkId,
+  configuredNetworkId,
+  owner,
+  vaultAddresses = [],
+  store,
+  now = Date.now(),
+}) {
+  if (typeof networkId !== 'string' || !networkId) {
+    return { status: 400, body: { error: 'Invalid network', code: 'PNL_INVALID_NETWORK' } }
+  }
+  if (configuredNetworkId && networkId !== configuredNetworkId) {
+    return {
+      status: 400,
+      body: { error: 'Requested network does not match configured network', code: 'PNL_NETWORK_MISMATCH' },
+    }
+  }
+  if (!isValidStellarAddress(owner)) {
+    return { status: 400, body: { error: 'Invalid owner address', code: 'PNL_INVALID_OWNER' } }
+  }
+  if (
+    !store ||
+    typeof store.readOwnerVaultPositionEvents !== 'function' ||
+    typeof store.readVaultPnlCursors !== 'function' ||
+    typeof store.readVaultPnlGaps !== 'function'
+  ) {
+    return {
+      status: 503,
+      body: {
+        error: 'PnL ledger store unavailable',
+        code: 'PNL_STORE_UNAVAILABLE',
+        ...unavailablePnlBody({ owner, network: networkId, now }),
+      },
+    }
+  }
+
+  let events
+  let cursors
+  let gaps
+  try {
+    ;[events, cursors, gaps] = await Promise.all([
+      store.readOwnerVaultPositionEvents({ networkId, owner }),
+      store.readVaultPnlCursors({ networkId }),
+      store.readVaultPnlGaps({ networkId }),
+    ])
+  } catch {
+    return {
+      status: 503,
+      body: {
+        error: 'PnL ledger store unavailable',
+        code: 'PNL_STORE_UNAVAILABLE',
+        ...unavailablePnlBody({ owner, network: networkId, now }),
+      },
+    }
+  }
+
+  const coverage = vaultPnlCoverage({ vaultAddresses, cursors, gaps, now })
+  const aggregated = aggregateOwnerPnl({ owner, network: networkId, events, coverage })
+  return {
+    status: 200,
+    body: {
+      version: 1,
+      ...aggregated,
+    },
+  }
+}
+
+/**
+ * `POST /api/agent-index/pnl-sync`
+ * SEP-10 JWT authenticated instant post-tx sync.
+ * Strictly allows ONLY `{ networkId, txHash }` from request body; ignores any client-supplied
+ * amounts/owners/shares. Verifies tx directly via Soroban RPC, asserts configured autofarm_vault
+ * events, verifies every event's agent belongs to `jwtPayload.sub` (BOLA protection), and inserts
+ * idempotently with `source = 'rpc-verified'`.
+ */
+export async function handlePnlSync({
+  body,
+  jwtPayload,
+  configuredNetworkId,
+  vaultAddresses = [],
+  store,
+  transactionReader,
+  ownerResolver,
+  rpcTimeoutMs = DEFAULT_PNL_RPC_TIMEOUT_MS,
+  now = Date.now(),
+}) {
+  const authenticatedOwner = jwtPayload?.sub
+  if (!isValidStellarAddress(authenticatedOwner)) {
+    return { status: 401, body: { error: 'Invalid session', code: 'PNL_SYNC_UNAUTHORIZED' } }
+  }
+
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { error: 'Invalid request body', code: 'PNL_SYNC_INVALID_BODY' } }
+  }
+
+  // Strict allowlist: extract ONLY networkId and txHash. Any spoofed assets/shares/owner fields
+  // sent by the client are deliberately ignored.
+  const networkId = typeof body.networkId === 'string' ? body.networkId.trim() : ''
+  const rawTxHash = typeof body.txHash === 'string' ? body.txHash.trim() : ''
+  if (!networkId) {
+    return { status: 400, body: { error: 'networkId is required', code: 'PNL_INVALID_NETWORK' } }
+  }
+  if (configuredNetworkId && networkId !== configuredNetworkId) {
+    return {
+      status: 400,
+      body: { error: 'Requested network does not match configured network', code: 'PNL_NETWORK_MISMATCH' },
+    }
+  }
+  if (!isValidTxHash(rawTxHash)) {
+    return { status: 400, body: { error: 'Invalid txHash format', code: 'PNL_INVALID_TX_HASH' } }
+  }
+  const txHash = rawTxHash.toLowerCase()
+
+  if (
+    !store ||
+    typeof store.insertVaultPositionEvents !== 'function' ||
+    typeof store.readMembershipsByAgentAddresses !== 'function'
+  ) {
+    return {
+      status: 503,
+      body: { error: 'PnL ledger store unavailable', code: 'PNL_STORE_UNAVAILABLE' },
+    }
+  }
+  const configuredVaults = [...new Set((vaultAddresses || []).filter((v) => typeof v === 'string' && v.length > 0))]
+  if (typeof transactionReader !== 'function' || configuredVaults.length === 0) {
+    return {
+      status: 503,
+      body: { error: 'PnL RPC verifier unavailable', code: 'PNL_SYNC_UNAVAILABLE' },
+    }
+  }
+
+  let txResponse
+  try {
+    txResponse = await withRpcTimeout(transactionReader({ networkId, txHash }), rpcTimeoutMs)
+  } catch (err) {
+    if (err instanceof PnlRpcTimeoutError) {
+      return {
+        status: 504,
+        body: { error: 'Soroban RPC verification timed out', code: 'PNL_RPC_TIMEOUT' },
+      }
+    }
+    return {
+      status: 503,
+      body: { error: 'Soroban RPC verification unavailable', code: 'PNL_RPC_UNAVAILABLE' },
+    }
+  }
+
+  const extracted = extractVaultEventsFromTransaction({
+    txResponse,
+    allowedVaultAddresses: configuredVaults,
+    txHash,
+  })
+  if (!extracted.ok) {
+    const messageByReason = {
+      TX_NOT_SUCCESSFUL: 'Transaction did not succeed on-chain',
+      NO_VAULT_POSITION_EVENTS: 'Transaction contains no configured vault deposit or redeem events',
+      EVENT_SCHEMA_INVALID: 'Vault event payload could not be decoded',
+    }
+    return {
+      status: 422,
+      body: {
+        error: messageByReason[extracted.reason] ?? 'Transaction could not be verified',
+        code: `PNL_${extracted.reason}`,
+      },
+    }
+  }
+
+  // BOLA protection: verify EVERY event's holder belongs to `authenticatedOwner`.
+  const uniqueAgents = [...new Set(extracted.events.map((e) => e.agentAddress))]
+  const ownerByAgent = new Map()
+  try {
+    for (let offset = 0; offset < uniqueAgents.length; offset += D1_NETWORK_SCOPED_ADDRESS_CHUNK_SIZE) {
+      const rows = await store.readMembershipsByAgentAddresses({
+        networkId,
+        agentAddresses: uniqueAgents.slice(offset, offset + D1_NETWORK_SCOPED_ADDRESS_CHUNK_SIZE),
+      })
+      for (const row of rows) {
+        ownerByAgent.set(row.address, row.owner)
+      }
+    }
+  } catch {
+    return {
+      status: 503,
+      body: { error: 'PnL ledger store unavailable', code: 'PNL_STORE_UNAVAILABLE' },
+    }
+  }
+
+  for (const agentAddress of uniqueAgents) {
+    if (ownerByAgent.has(agentAddress)) continue
+    if (StrKey.isValidEd25519PublicKey(agentAddress)) {
+      ownerByAgent.set(agentAddress, agentAddress)
+      continue
+    }
+    if (typeof ownerResolver === 'function') {
+      try {
+        const resolved = await withRpcTimeout(
+          ownerResolver({ networkId, agentAddress }),
+          rpcTimeoutMs
+        )
+        if (isValidStellarAddress(resolved)) {
+          ownerByAgent.set(agentAddress, resolved)
+        }
+      } catch (err) {
+        if (err instanceof PnlRpcTimeoutError) {
+          return {
+            status: 504,
+            body: { error: 'Soroban RPC owner verification timed out', code: 'PNL_RPC_TIMEOUT' },
+          }
+        }
+        return {
+          status: 503,
+          body: { error: 'Soroban RPC owner verification unavailable', code: 'PNL_RPC_UNAVAILABLE' },
+        }
+      }
+    }
+  }
+
+  for (const ev of extracted.events) {
+    const resolvedOwner = ownerByAgent.get(ev.agentAddress)
+    if (!resolvedOwner || resolvedOwner !== authenticatedOwner) {
+      return {
+        status: 403,
+        body: {
+          error: 'Forbidden: transaction agent does not belong to authenticated owner',
+          code: 'PNL_SYNC_FORBIDDEN',
+        },
+      }
+    }
+  }
+
+  const nowIso = new Date(now).toISOString()
+  const rowsToInsert = extracted.events.map((ev) => ({
+    networkId,
+    ownerAddress: authenticatedOwner,
+    agentAddress: ev.agentAddress,
+    vaultAddress: ev.vaultAddress,
+    eventType: ev.eventType,
+    assetsUnits: ev.assetsUnits,
+    sharesUnits: ev.sharesUnits,
+    ppsUnits: ev.ppsUnits,
+    ledgerSeq: ev.ledgerSeq,
+    closedAt: ev.closedAt,
+    txHash: ev.txHash,
+    eventIndex: ev.eventIndex,
+    source: 'rpc-verified',
+    createdAt: nowIso,
+  }))
+
+  try {
+    const { insertedCount, skippedCount } = await store.insertVaultPositionEvents({
+      events: rowsToInsert,
+    })
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        networkId,
+        txHash,
+        insertedCount,
+        skippedCount,
+        eventCount: rowsToInsert.length,
+      },
+    }
+  } catch {
+    return {
+      status: 503,
+      body: { error: 'PnL ledger store unavailable', code: 'PNL_STORE_UNAVAILABLE' },
+    }
   }
 }

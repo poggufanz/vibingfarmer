@@ -789,3 +789,9 @@ export function coverageProof({
     status,
   }
 }
+
+export {
+  decodeVaultPositionEvent,
+  ingestVaultPositionEventsPage,
+  vaultPnlCoverage,
+} from './pnl.js'

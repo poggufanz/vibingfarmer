@@ -2479,6 +2479,250 @@ export function createAgentIndexStore(db, { enableLegacyBaseChildWrites = false 
       .run()
   }
 
+  // --- Persistent PnL & Principal Ledger (0012_pnl_ledger.sql) -----------------------------
+
+  function bindVaultPositionEventInsert(ev) {
+    return db
+      .prepare(
+        `INSERT OR IGNORE INTO vault_position_events (
+           network_id, owner_address, agent_address, vault_address,
+           event_type, assets_units, shares_units, pps_units,
+           ledger_seq, closed_at, tx_hash, event_index, source, created_at
+         ) VALUES (?,?,?,?, ?,?,?,?, ?,?,?,?,?,?)`
+      )
+      .bind(
+        ev.networkId,
+        ev.ownerAddress,
+        ev.agentAddress,
+        ev.vaultAddress,
+        ev.eventType,
+        String(ev.assetsUnits),
+        String(ev.sharesUnits),
+        ev.ppsUnits != null ? String(ev.ppsUnits) : null,
+        ev.ledgerSeq,
+        ev.closedAt ?? null,
+        ev.txHash,
+        ev.eventIndex,
+        ev.source,
+        ev.createdAt ?? new Date().toISOString()
+      )
+  }
+
+  async function insertVaultPositionEvents({ events = [] } = {}) {
+    if (!Array.isArray(events) || events.length === 0) {
+      return { insertedCount: 0, skippedCount: 0 }
+    }
+    const statements = events.map((ev) => bindVaultPositionEventInsert(ev))
+    const results = await db.batch(statements)
+    let insertedCount = 0
+    for (const r of results) {
+      insertedCount += Number(r?.meta?.changes ?? 0)
+    }
+    return {
+      insertedCount,
+      skippedCount: events.length - insertedCount,
+    }
+  }
+
+  async function readOwnerVaultPositionEvents({ networkId, owner }) {
+    const { results = [] } = await db
+      .prepare(
+        `SELECT id, network_id, owner_address, agent_address, vault_address,
+                event_type, assets_units, shares_units, pps_units,
+                ledger_seq, closed_at, tx_hash, event_index, source, created_at
+           FROM vault_position_events
+          WHERE network_id = ? AND owner_address = ?
+          ORDER BY ledger_seq ASC, tx_hash ASC, event_index ASC`
+      )
+      .bind(networkId, owner)
+      .all()
+    return results.map((row) => ({
+      id: row.id,
+      networkId: row.network_id,
+      ownerAddress: row.owner_address,
+      agentAddress: row.agent_address,
+      vaultAddress: row.vault_address,
+      eventType: row.event_type,
+      assetsUnits: row.assets_units,
+      sharesUnits: row.shares_units,
+      ppsUnits: row.pps_units ?? null,
+      ledgerSeq: Number(row.ledger_seq),
+      closedAt: row.closed_at ?? null,
+      txHash: row.tx_hash,
+      eventIndex: Number(row.event_index),
+      source: row.source,
+      createdAt: row.created_at,
+    }))
+  }
+
+  async function readVaultPnlCursors({ networkId }) {
+    const { results = [] } = await db
+      .prepare(
+        `SELECT network_id, vault_address, indexed_from_ledger, indexed_through_ledger,
+                finalized_through_ledger, reported_oldest_ledger, reported_latest_ledger,
+                cursor, status, last_success_at, last_error_at, last_error_message
+           FROM vault_pnl_index_cursors
+          WHERE network_id = ?
+          ORDER BY vault_address ASC`
+      )
+      .bind(networkId)
+      .all()
+    return results.map((row) => ({
+      networkId: row.network_id,
+      vaultAddress: row.vault_address,
+      indexedFromLedger: Number(row.indexed_from_ledger),
+      indexedThroughLedger: Number(row.indexed_through_ledger),
+      finalizedThroughLedger: Number(row.finalized_through_ledger),
+      reportedOldestLedger:
+        row.reported_oldest_ledger != null ? Number(row.reported_oldest_ledger) : null,
+      reportedLatestLedger:
+        row.reported_latest_ledger != null ? Number(row.reported_latest_ledger) : null,
+      cursor: row.cursor ?? null,
+      status: row.status,
+      lastSuccessAt: row.last_success_at ?? null,
+      lastErrorAt: row.last_error_at ?? null,
+      lastErrorMessage: row.last_error_message ?? null,
+    }))
+  }
+
+  async function readVaultPnlGaps({ networkId }) {
+    const { results = [] } = await db
+      .prepare(
+        `SELECT id, network_id, vault_address, from_ledger, through_ledger,
+                reason, status, opened_at, closed_at
+           FROM vault_pnl_index_gaps
+          WHERE network_id = ?
+          ORDER BY from_ledger ASC, id ASC`
+      )
+      .bind(networkId)
+      .all()
+    return results.map((row) => ({
+      id: row.id,
+      networkId: row.network_id,
+      vaultAddress: row.vault_address,
+      fromLedger: Number(row.from_ledger),
+      throughLedger: Number(row.through_ledger),
+      reason: row.reason,
+      status: row.status,
+      openedAt: row.opened_at,
+      closedAt: row.closed_at ?? null,
+    }))
+  }
+
+  async function ensureVaultPnlCursor({
+    networkId,
+    vaultAddress,
+    fromLedger,
+    reportedOldestLedger = null,
+    reportedLatestLedger = null,
+  }) {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO vault_pnl_index_cursors (
+           network_id, vault_address, indexed_from_ledger, indexed_through_ledger,
+           finalized_through_ledger, reported_oldest_ledger, reported_latest_ledger,
+           cursor, status
+         ) VALUES (?,?,?,?,?,?,?,?, 'ok')`
+      )
+      .bind(
+        networkId,
+        vaultAddress,
+        fromLedger,
+        fromLedger - 1,
+        fromLedger - 1,
+        reportedOldestLedger,
+        reportedLatestLedger,
+        null
+      )
+      .run()
+  }
+
+  async function commitVaultPnlPage({
+    networkId,
+    vaultAddress,
+    fromLedger,
+    throughLedger,
+    finalizedThroughLedger,
+    cursor = null,
+    events = [],
+    reportedOldestLedger = null,
+    reportedLatestLedger = null,
+    nowIso = new Date().toISOString(),
+  }) {
+    const cursorStmt = db
+      .prepare(
+        `INSERT INTO vault_pnl_index_cursors (
+           network_id, vault_address, indexed_from_ledger, indexed_through_ledger,
+           finalized_through_ledger, reported_oldest_ledger, reported_latest_ledger,
+           cursor, status, last_success_at, last_error_at, last_error_message
+         ) VALUES (?,?,?,?,?,?,?,?, 'ok', ?, NULL, NULL)
+         ON CONFLICT(network_id, vault_address) DO UPDATE SET
+           indexed_through_ledger = MAX(vault_pnl_index_cursors.indexed_through_ledger, excluded.indexed_through_ledger),
+           finalized_through_ledger = MAX(vault_pnl_index_cursors.finalized_through_ledger, excluded.finalized_through_ledger),
+           reported_oldest_ledger = COALESCE(excluded.reported_oldest_ledger, vault_pnl_index_cursors.reported_oldest_ledger),
+           reported_latest_ledger = COALESCE(excluded.reported_latest_ledger, vault_pnl_index_cursors.reported_latest_ledger),
+           cursor = excluded.cursor,
+           status = 'ok',
+           last_success_at = excluded.last_success_at,
+           last_error_at = NULL,
+           last_error_message = NULL`
+      )
+      .bind(
+        networkId,
+        vaultAddress,
+        fromLedger,
+        throughLedger,
+        finalizedThroughLedger,
+        reportedOldestLedger,
+        reportedLatestLedger,
+        cursor,
+        nowIso
+      )
+    const statements = [...events.map((ev) => bindVaultPositionEventInsert(ev)), cursorStmt]
+    await db.batch(statements)
+  }
+
+  async function recordVaultPnlGap({
+    networkId,
+    vaultAddress,
+    fromLedger,
+    throughLedger,
+    reason,
+    openedAt = new Date().toISOString(),
+  }) {
+    await db
+      .prepare(
+        `INSERT INTO vault_pnl_index_gaps (
+           network_id, vault_address, from_ledger, through_ledger,
+           reason, status, opened_at, closed_at
+         ) VALUES (?,?,?,?,?, 'open', ?, NULL)`
+      )
+      .bind(networkId, vaultAddress, fromLedger, throughLedger, reason, openedAt)
+      .run()
+  }
+
+  async function recordVaultPnlError({
+    networkId,
+    vaultAddress,
+    fromLedger,
+    message,
+    nowIso = new Date().toISOString(),
+  }) {
+    await db
+      .prepare(
+        `INSERT INTO vault_pnl_index_cursors (
+           network_id, vault_address, indexed_from_ledger, indexed_through_ledger,
+           finalized_through_ledger, status, last_error_at, last_error_message
+         ) VALUES (?,?,?,?,?, 'error', ?, ?)
+         ON CONFLICT(network_id, vault_address) DO UPDATE SET
+           status = 'error',
+           last_error_at = excluded.last_error_at,
+           last_error_message = excluded.last_error_message`
+      )
+      .bind(networkId, vaultAddress, fromLedger, fromLedger - 1, fromLedger - 1, nowIso, message)
+      .run()
+  }
+
   return {
     probeReadiness,
     issueReceiptChallenge,
@@ -2517,5 +2761,13 @@ export function createAgentIndexStore(db, { enableLegacyBaseChildWrites = false 
     recordGap,
     recordSourceError,
     recordBackfillAudit,
+    insertVaultPositionEvents,
+    readOwnerVaultPositionEvents,
+    readVaultPnlCursors,
+    readVaultPnlGaps,
+    ensureVaultPnlCursor,
+    commitVaultPnlPage,
+    recordVaultPnlGap,
+    recordVaultPnlError,
   }
 }

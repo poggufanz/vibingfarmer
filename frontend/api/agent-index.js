@@ -26,12 +26,15 @@ import {
   handleBaseRecoveryClaim,
   handleBaseRecoveryRenew,
   handleBaseRecoveryRelease,
+  handlePnlRead,
+  handlePnlSync,
 } from './agent-index/handler.js'
 import { AgentIndexUnavailableError, AgentIndexValidationError } from './agent-index/models.js'
-import { scanRpcEventsPage } from './agent-index/indexer.js'
+import { ingestVaultPositionEventsPage, scanRpcEventsPage } from './agent-index/indexer.js'
 import { createOwnerReadCursorCodec } from './agent-index/readCursor.js'
 import { rateLimit } from './_guard.js'
 import { durableRateLimit, resolveAgentIndexCrossLimit } from './durableRateLimit.js'
+import { requireJwt } from './vf/_vfauth.js'
 
 // Public GETs are durable-limited (shared D1 row per IP+route, not per-isolate
 // memory) and cheaply cacheable: all three serve on-chain-derived or committed
@@ -128,6 +131,133 @@ function configuredRouterAddresses(req) {
   if (plural.length > 0) return [...new Set(plural)]
   const singular = String(setting(req, 'SOROBAN_ROUTER_ADDRESS') || '').trim()
   return singular ? [singular] : []
+}
+
+function configuredVaultAddresses(req) {
+  const plural = String(setting(req, 'SOROBAN_VAULT_ADDRESSES') || '')
+    .split(',')
+    .map((address) => address.trim())
+    .filter(Boolean)
+  if (plural.length > 0) return [...new Set(plural)]
+  const singular = String(setting(req, 'SOROBAN_VAULT_ADDRESS') || '').trim()
+  return singular ? [singular] : []
+}
+
+function resolveAction(url) {
+  const explicit = url.searchParams.get('action') || ''
+  if (explicit) return explicit
+  const pathname = url.pathname || ''
+  if (pathname.endsWith('/pnl-sync')) return 'pnl-sync'
+  if (pathname.endsWith('/pnl')) return 'pnl'
+  return ''
+}
+
+export async function buildVaultEventSource(vaultAddress, server) {
+  const [oldestAvailableLedger, latest] = await Promise.all([
+    retentionFloor(server),
+    server.getLatestLedger(),
+  ])
+  const topics = [
+    [symbolScVal('vault_deposit').toXDR('base64')],
+    [symbolScVal('vault_redeem').toXDR('base64')],
+  ]
+  return {
+    providerId: 'soroban-rpc',
+    endpointClass: 'live',
+    oldestAvailableLedger,
+    latestAvailableLedger: latest.sequence,
+    async getEvents({ startLedger, endLedger, limit }) {
+      const WINDOW_LEDGERS = 5000
+      const MAX_WINDOWS = 8
+      const filters = [{ type: 'contract', contractIds: [vaultAddress], topics }]
+      const collected = []
+      let latestLedger = null
+      let retentionClampedFromLedger = null
+      let from = startLedger
+      const requestEnd = endLedger ?? latest.sequence
+      let windows = 0
+      let lastWindowEnd = null
+      while (windows < MAX_WINDOWS) {
+        windows += 1
+        const to = Math.min(requestEnd, from + WINDOW_LEDGERS - 1)
+        if (to < from) break
+        let res
+        try {
+          res = await server.getEvents({
+            startLedger: from,
+            endLedger: to,
+            filters,
+            limit,
+          })
+        } catch (error) {
+          const match = String(error?.message ?? '').match(
+            /startLedger must be within the ledger range:\s*(\d+)\s*-\s*(\d+)/
+          )
+          if (!match) throw error
+          const floor = Number(match[1])
+          if (!Number.isSafeInteger(floor) || floor <= from) throw error
+          if (retentionClampedFromLedger == null) retentionClampedFromLedger = floor
+          from = floor
+          continue
+        }
+        latestLedger = res.latestLedger ?? latestLedger
+        collected.push(...(res.events || []))
+        lastWindowEnd = to
+        if (to >= requestEnd) break
+        from = to + 1
+      }
+      const page = scanRpcEventsPage({
+        events: collected,
+        cursor: null,
+        latestLedger,
+        startLedger,
+        endLedger: lastWindowEnd ?? startLedger,
+      })
+      return {
+        events: page.events,
+        cursor: null,
+        scannedThroughLedger: page.scannedThroughLedger,
+        latestLedger: page.latestLedger,
+        ...(retentionClampedFromLedger != null ? { retentionClampedFromLedger } : {}),
+      }
+    },
+  }
+}
+
+/** Resilient owner resolver for pnl-sync: isolates per-router RPC failures so a flaky
+ * router never prevents trying subsequent routers or falling back to agent `scope_of`. */
+export function createPnlOwnerResolver({
+  routerAddresses = [],
+  server,
+  readContractImpl = readContract,
+} = {}) {
+  return async ({ agentAddress }) => {
+    let lastError = null
+    for (const routerAddress of routerAddresses) {
+      try {
+        const owner = await readContractImpl({
+          contract: routerAddress,
+          method: 'owner_of',
+          args: [{ addr: agentAddress }],
+          server,
+        })
+        if (owner != null) return owner
+      } catch (error) {
+        lastError = error
+      }
+    }
+    try {
+      const scope = await readContractImpl({
+        contract: agentAddress,
+        method: 'scope_of',
+        server,
+      })
+      return scope?.owner ?? null
+    } catch (error) {
+      if (lastError) throw error
+      throw error
+    }
+  }
 }
 
 /** Fresh production authority adapter. No browser hints or local epochs participate in authority. */
@@ -331,7 +461,7 @@ async function buildEventSource(source, server, sdkMod) {
       const page = scanRpcEventsPage({
         events: collected,
         cursor: null,
-        latestLedger: null,
+        latestLedger,
         startLedger,
         endLedger: lastWindowEnd ?? startLedger,
       })
@@ -363,7 +493,7 @@ async function buildEventSource(source, server, sdkMod) {
 
 export default async function handler(req, res, { rateLimitImpl = durableRateLimit } = {}) {
   const url = new URL(req.url, 'http://local')
-  const action = url.searchParams.get('action') || ''
+  const action = resolveAction(url)
   // Cache reads, not writes: mutation responses are never cacheable (skill caching).
   // GET reads set their own PUBLIC_GET_CACHE below; everything else is no-store so a
   // shared cache can neither serve nor poison a write acknowledgement.
@@ -373,6 +503,56 @@ export default async function handler(req, res, { rateLimitImpl = durableRateLim
   // any D1 business-store work. Unknown actions remain outside this policy and return 404 below.
   const crossPolicy = resolveAgentIndexCrossLimit({ method: req.method, action })
   if (crossPolicy && !(await rateLimitImpl(req, res, crossPolicy))) return
+
+  if (req.method === 'GET' && action === 'pnl') {
+    res.setHeader('Access-Control-Allow-Origin', '*')
+    const store = req.env?.VF_DB ? createAgentIndexStore(req.env.VF_DB) : null
+    const network = configuredNetwork(req)
+    const out = await handlePnlRead({
+      networkId: url.searchParams.get('network') || '',
+      configuredNetworkId: network?.networkId,
+      owner: url.searchParams.get('owner') || '',
+      vaultAddresses: configuredVaultAddresses(req),
+      store,
+    })
+    if (out.status === 200) res.setHeader('Cache-Control', PUBLIC_GET_CACHE)
+    return json(res, out.status, out.body)
+  }
+
+  if (req.method === 'POST' && action === 'pnl-sync') {
+    const jwtPayload = await requireJwt(req, res, {
+      max: 60,
+      bucket: 'agent-index-pnl-sync',
+    })
+    if (!jwtPayload) return
+    const store = req.env?.VF_DB ? createAgentIndexStore(req.env.VF_DB) : null
+    const network = configuredNetwork(req)
+    const vaultAddresses = configuredVaultAddresses(req)
+    const routerAddresses = configuredRouterAddresses(req)
+    const rpcUrl = RPC_URL(req)
+    let transactionReader = null
+    let ownerResolver = null
+    if (rpcUrl) {
+      try {
+        const sdkMod = await import('@stellar/stellar-sdk')
+        const server = new sdkMod.rpc.Server(rpcUrl)
+        transactionReader = ({ txHash }) => server.getTransaction(txHash)
+        ownerResolver = createPnlOwnerResolver({ routerAddresses, server })
+      } catch {
+        transactionReader = null
+      }
+    }
+    const out = await handlePnlSync({
+      body: req.body,
+      jwtPayload,
+      configuredNetworkId: network?.networkId,
+      vaultAddresses,
+      store,
+      transactionReader,
+      ownerResolver,
+    })
+    return json(res, out.status, out.body)
+  }
 
   if (req.method === 'GET' && action === 'receipt') {
     res.setHeader('Access-Control-Allow-Origin', '*')
@@ -619,6 +799,33 @@ export default async function handler(req, res, { rateLimitImpl = durableRateLim
       finalizedLedgerFor: async (_source, eventSource) =>
         Math.max(1, eventSource.latestAvailableLedger - AGENT_INDEX_FINALITY_LEDGERS),
     })
+    if (out.status === 200 && store) {
+      const network = configuredNetwork(req)
+      const vaults = configuredVaultAddresses(req)
+      if (network && vaults.length > 0) {
+        const settledVaults = await Promise.allSettled(
+          vaults.map(async (vaultAddress) => {
+            const eventSource = await buildVaultEventSource(vaultAddress, server)
+            const finalizedLedger = Math.max(
+              1,
+              eventSource.latestAvailableLedger - AGENT_INDEX_FINALITY_LEDGERS
+            )
+            return ingestVaultPositionEventsPage({
+              networkId: network.networkId,
+              vaultAddress,
+              store,
+              eventSource,
+              finalizedLedger,
+            })
+          })
+        )
+        out.body.vaultResults = settledVaults.map((r, i) =>
+          r.status === 'fulfilled'
+            ? { vaultAddress: vaults[i], ok: true, ...r.value }
+            : { vaultAddress: vaults[i], ok: false, error: 'VAULT_PNL_SOURCE_UNAVAILABLE' }
+        )
+      }
+    }
     return json(res, out.status, out.body)
   }
 

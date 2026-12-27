@@ -37,11 +37,25 @@ const shortAddr = (addr) =>
   typeof addr === 'string' && addr.length > 12 ? `${addr.slice(0, 4)}…${addr.slice(-4)}` : addr
 
 // 7-dp base units (vault/token convention) -> "12.50 USDC", or null when unparseable.
+// Uses exact BigInt division/remainder so large base-unit values never lose precision.
 function unitsToUsdcText(units) {
   try {
-    const n = Number(typeof units === 'bigint' ? units.toString() : (units ?? ''))
-    if (!Number.isFinite(n)) return null
-    return `${(n / 10_000_000).toFixed(2)} USDC`
+    const raw =
+      typeof units === 'bigint'
+        ? units
+        : typeof units === 'string' && /^-?[0-9]+$/.test(units.trim())
+          ? BigInt(units.trim())
+          : typeof units === 'number' && Number.isSafeInteger(units)
+            ? BigInt(units)
+            : null
+    if (raw == null) return null
+    const negative = raw < 0n
+    const abs = negative ? -raw : raw
+    // Round half-up to 2 decimal places from 7-dp base units (1e5 = 0.01 USDC).
+    const cents = (abs + 50_000n) / 100_000n
+    const whole = cents / 100n
+    const frac = (cents % 100n).toString().padStart(2, '0')
+    return `${negative ? '-' : ''}${whole}.${frac} USDC`
   } catch {
     return null
   }
@@ -209,9 +223,30 @@ export function normalizeBaseRows(rows) {
   })
 }
 
+/** Persistent D1 PnL ledger events (chain-indexed or rpc-verified) -> unified rows. */
+export function normalizePnlEventRows(events) {
+  if (events == null) return null
+  return (Array.isArray(events) ? events : []).map((ev, i) => {
+    const hash = typeof ev?.txHash === 'string' && ev.txHash.length > 0 ? ev.txHash : null
+    const isRedeem = ev?.eventType === 'redeem'
+    const amount = unitsToUsdcText(ev?.assetsUnits) ?? 'Amount unavailable'
+    return {
+      id: `pnl:${hash ?? i}:${ev?.eventIndex ?? i}`,
+      time: ev?.closedAt != null ? msOrNull(ev.closedAt) : null,
+      kind: isRedeem ? 'withdraw' : 'deposit',
+      label: isRedeem ? 'Vault redeem' : 'Vault deposit',
+      detail: `${amount}${ev?.agentAddress ? ` · ${shortAddr(ev.agentAddress)}` : ''}`,
+      hash,
+      url: stellarTxUrl(hash),
+      network: 'stellar',
+      status: 'confirmed',
+    }
+  })
+}
+
 // Richest row wins a hash collision: the local receipt (reviewed labels + amounts) beats a
 // raw indexer row for the same transaction. `null` sources are excluded, never rendered.
-const DEDUP_PRIORITY = ['local', 'horizon', 'ledger', 'keeper', 'grant', 'base']
+const DEDUP_PRIORITY = ['local', 'pnl', 'horizon', 'ledger', 'keeper', 'grant', 'base']
 
 /**
  * Merge normalized source lists into one newest-first feed. Pure.
@@ -281,16 +316,19 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
     fetchAgents = (o) => defaultFetchAgents({ owner: o }),
     fetchKeeper = () => defaultFetchKeeper(SOROBAN_RPC_URL, SOROBAN_ACTIVE_VAULT_ADDRESS),
     fetchBase = defaultFetchBaseHistory,
+    readOwnerPnl = null,
   } = deps
 
-  const [horizonRaw, receiptsRaw, ledgerRaw, agentsRaw, keeperRaw, baseRaw] = await Promise.all([
-    owner ? settle(() => fetchHistory(owner, { limit: 40 })) : [],
-    settle(() => getTransactions()),
-    owner ? settle(() => loadDepositLedger(owner)) : [],
-    owner ? settle(() => fetchAgents(owner)) : [],
-    settle(() => fetchKeeper()),
-    baseAccount ? settle(() => fetchBase({ account: baseAccount, limit: 40 })) : [],
-  ])
+  const [horizonRaw, receiptsRaw, ledgerRaw, agentsRaw, keeperRaw, baseRaw, pnlRaw] =
+    await Promise.all([
+      owner ? settle(() => fetchHistory(owner, { limit: 40 })) : [],
+      settle(() => getTransactions()),
+      owner ? settle(() => loadDepositLedger(owner)) : [],
+      owner ? settle(() => fetchAgents(owner)) : [],
+      settle(() => fetchKeeper()),
+      baseAccount ? settle(() => fetchBase({ account: baseAccount, limit: 40 })) : [],
+      owner && typeof readOwnerPnl === 'function' ? settle(() => readOwnerPnl({ owner })) : null,
+    ])
 
   const agentsPartial = Boolean(
     agentsRaw && !Array.isArray(agentsRaw) && agentsRaw.status === 'partial'
@@ -304,8 +342,17 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
           : (agentsRaw.agents ?? null)
       : null
 
+  const pnlRequested = Boolean(owner && typeof readOwnerPnl === 'function')
+  const pnlEvents =
+    pnlRequested && pnlRaw && pnlRaw.state !== 'unavailable'
+      ? Array.isArray(pnlRaw.events)
+        ? pnlRaw.events
+        : []
+      : null
+
   const lists = {
     local: normalizeReceiptRows(receiptsRaw),
+    ...(pnlRequested ? { pnl: normalizePnlEventRows(pnlEvents) } : {}),
     horizon: normalizeHorizonRows(horizonRaw),
     ledger: normalizeLedgerRows(ledgerRaw),
     keeper: normalizeKeeperRows(keeperRaw),
@@ -314,6 +361,7 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
   }
   const raws = {
     local: receiptsRaw,
+    ...(pnlRequested ? { pnl: pnlEvents } : {}),
     horizon: horizonRaw,
     ledger: ledgerRaw,
     keeper: keeperRaw,
@@ -324,9 +372,11 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
     Object.entries(raws).map(([source, raw]) => [source, statusOf(raw)])
   )
   if (agentsPartial) sources.grant = 'partial'
+  if (pnlRequested && pnlRaw?.state === 'partial') sources.pnl = 'partial'
   return {
     rows: mergeActivityRows(lists),
     sources,
     partial: Object.values(sources).some((s) => s === 'unavailable' || s === 'partial'),
+    ...(pnlRequested ? { pnl: pnlRaw ?? { state: 'unavailable', principalUnavailable: true } } : {}),
   }
 }
