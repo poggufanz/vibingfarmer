@@ -64,6 +64,22 @@ describe('GET /usage', () => {
     expect(body.sinceDay <= today).toBe(true)
   })
 
+  it('serializes a finite numeric cap even when the env value is malformed', async () => {
+    process.env.VF_GLOBAL_DAILY_CAP = '5,000'
+    try {
+      const res = makeRes()
+      await usage(
+        { method: 'GET', headers: { authorization: `Bearer ${jwt}` }, url: '/api/vf/usage' },
+        res
+      )
+      expect(res.statusCode).toBe(200)
+      const body = JSON.parse(res.body)
+      expect(body.cap).toBe(5000)
+    } finally {
+      delete process.env.VF_GLOBAL_DAILY_CAP
+    }
+  })
+
   it('throttles polling per session with 429 + Retry-After', async () => {
     const polling = await signJwt({ sub: 'G_POLL' }, 'usage-test-secret-000', 3600)
     let res

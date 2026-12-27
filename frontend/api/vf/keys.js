@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { runtimeValue } from '../_guard.js'
 import { storeFrom } from './_db.js'
-import { requireJwt } from './_vfauth.js'
+import { parseFiniteSafeInt, requireJwt } from './_vfauth.js'
 import { issueKey, revokeKey, SCOPES } from './_keystore.js'
 
 const json = (res, status, obj, headers = {}) => {
@@ -27,10 +27,8 @@ const ISSUE_THROTTLE = { max: 10, bucket: 'vf-keys-issue' }
 const REVOKE_THROTTLE = { max: 30, bucket: 'vf-keys-revoke' }
 const LIST_THROTTLE = { max: 60, bucket: 'vf-keys-list' }
 
-const maxKeysPerOwner = (req) => {
-  const n = Number(runtimeValue(req, 'VF_MAX_KEYS_PER_OWNER', 10) || 10)
-  return Number.isSafeInteger(n) && n >= 1 ? n : 10
-}
+const maxKeysPerOwner = (req) =>
+  parseFiniteSafeInt(runtimeValue(req, 'VF_MAX_KEYS_PER_OWNER', 10), 10, { min: 1 })
 
 const IssueSchema = z.object({
   scopes: z.array(z.enum(SCOPES)).nonempty(),
