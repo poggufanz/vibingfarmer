@@ -31,6 +31,7 @@ import {
   startPresentationClock,
   replaceMoneyFetchAbortController,
   toKeeperHeartbeatEvents,
+  fullExitPerAgentOutcomes,
 } from '../../app.jsx'
 import { buildMyMoneyModel } from '../../money/myMoneyModel.js'
 import { nextReconciliationToken } from '../../money/freshness.js'
@@ -51,6 +52,20 @@ function amount(units, decimals = 7, token = 'USDC') {
 // Race condition 1 (brief Step 1/2): wallet switch must invalidate the prior owner's
 // discovery/money/risk journal.
 // ---------------------------------------------------------------------------------------------
+describe('fullExitPerAgentOutcomes — sweep result agreement', () => {
+  it('treats a decoded 0n sweep with no error as not succeeded, matching agentController', () => {
+    const out = fullExitPerAgentOutcomes(['CA1', 'CA2'], {
+      swept: [10n, 0n],
+      txHashes: ['H1', 'H1'],
+      errors: [undefined, undefined],
+    })
+    expect(out[0]).toMatchObject({ ok: true, status: 'SUCCESS' })
+    expect(out[1]).toMatchObject({ ok: false })
+    expect(out[1].status).toBeUndefined()
+    expect(out[1].error).toMatch(/nothing to sweep|refused/i)
+  })
+})
+
 describe('isMoneyFetchForCurrentOwner — wallet-switch invalidation', () => {
   it('same owner -> current', () => {
     expect(isMoneyFetchForCurrentOwner({ fetchOwner: 'GA', currentOwner: 'GA' })).toBe(true)

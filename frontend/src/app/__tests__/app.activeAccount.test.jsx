@@ -580,7 +580,11 @@ beforeEach(() => {
     redeemHash: 'HREDEEM',
     transferHash: 'HTRANSFER',
   })
-  sweepAgents.mockReset().mockResolvedValue({ errors: [], txHashes: [] })
+  sweepAgents.mockReset().mockResolvedValue({
+    swept: Array.from({ length: 501 }, () => 1_000_000n),
+    errors: [],
+    txHashes: [],
+  })
   revokeAgentOnChain.mockReset().mockResolvedValue({ status: 'SUCCESS', hash: 'HREVOKE' })
   getMandateStatus.mockReset().mockResolvedValue(null)
   readLifeboatState.mockReset().mockResolvedValue(null)

@@ -395,6 +395,22 @@ const buildActiveVaults = (positions, strategy) => {
     .filter((v) => v.protocol)
 }
 
+export function fullExitPerAgentOutcomes(addresses, swept) {
+  return addresses.map((address, index) => {
+    const amount = swept?.swept?.[index] ?? 0n
+    const ok = typeof amount === 'bigint' && amount > 0n
+    return {
+      agentAddress: address,
+      ok,
+      status: ok ? 'SUCCESS' : undefined,
+      hash: swept?.txHashes?.[index],
+      error:
+        swept?.errors?.[index] ??
+        (ok ? undefined : 'The agent had nothing to sweep, or refused the exit.'),
+    }
+  })
+}
+
 /* ---------- My Money Task 13: pure money-controller helpers ----------
  * Exported for direct unit testing (app.money.test.jsx) — same convention as
  * mergeFlowHelpers.js/app.strategy.merge.test.jsx: extract the logic that actually needs
@@ -3073,13 +3089,7 @@ const App = () => {
         getCurrentActiveAccount: () => activeAccountRef.current,
       })
       if (!isMoneyActionContextCurrent(actionContext)) return
-      const perAgent = addresses.map((address, i) => ({
-        agentAddress: address,
-        ok: swept.errors[i] == null,
-        status: swept.errors[i] == null ? 'SUCCESS' : undefined,
-        hash: swept.txHashes[i],
-        error: swept.errors[i],
-      }))
+      const perAgent = fullExitPerAgentOutcomes(addresses, swept)
       const beforeRevision = moneyRevisionRef.current
       const reconciled = await reconcileOwnerAction({
         action,
