@@ -1962,7 +1962,10 @@ export async function handlePnlRead({
   if (configuredNetworkId && networkId !== configuredNetworkId) {
     return {
       status: 400,
-      body: { error: 'Requested network does not match configured network', code: 'PNL_NETWORK_MISMATCH' },
+      body: {
+        error: 'Requested network does not match configured network',
+        code: 'PNL_NETWORK_MISMATCH',
+      },
     }
   }
   if (!isValidStellarAddress(owner)) {
@@ -2053,7 +2056,10 @@ export async function handlePnlSync({
   if (configuredNetworkId && networkId !== configuredNetworkId) {
     return {
       status: 400,
-      body: { error: 'Requested network does not match configured network', code: 'PNL_NETWORK_MISMATCH' },
+      body: {
+        error: 'Requested network does not match configured network',
+        code: 'PNL_NETWORK_MISMATCH',
+      },
     }
   }
   if (!isValidTxHash(rawTxHash)) {
@@ -2071,7 +2077,9 @@ export async function handlePnlSync({
       body: { error: 'PnL ledger store unavailable', code: 'PNL_STORE_UNAVAILABLE' },
     }
   }
-  const configuredVaults = [...new Set((vaultAddresses || []).filter((v) => typeof v === 'string' && v.length > 0))]
+  const configuredVaults = [
+    ...new Set((vaultAddresses || []).filter((v) => typeof v === 'string' && v.length > 0)),
+  ]
   if (typeof transactionReader !== 'function' || configuredVaults.length === 0) {
     return {
       status: 503,
@@ -2119,7 +2127,11 @@ export async function handlePnlSync({
   const uniqueAgents = [...new Set(extracted.events.map((e) => e.agentAddress))]
   const ownerByAgent = new Map()
   try {
-    for (let offset = 0; offset < uniqueAgents.length; offset += D1_NETWORK_SCOPED_ADDRESS_CHUNK_SIZE) {
+    for (
+      let offset = 0;
+      offset < uniqueAgents.length;
+      offset += D1_NETWORK_SCOPED_ADDRESS_CHUNK_SIZE
+    ) {
       const rows = await store.readMembershipsByAgentAddresses({
         networkId,
         agentAddresses: uniqueAgents.slice(offset, offset + D1_NETWORK_SCOPED_ADDRESS_CHUNK_SIZE),
@@ -2159,7 +2171,10 @@ export async function handlePnlSync({
         }
         return {
           status: 503,
-          body: { error: 'Soroban RPC owner verification unavailable', code: 'PNL_RPC_UNAVAILABLE' },
+          body: {
+            error: 'Soroban RPC owner verification unavailable',
+            code: 'PNL_RPC_UNAVAILABLE',
+          },
         }
       }
     }

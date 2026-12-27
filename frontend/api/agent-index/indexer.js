@@ -790,8 +790,4 @@ export function coverageProof({
   }
 }
 
-export {
-  decodeVaultPositionEvent,
-  ingestVaultPositionEventsPage,
-  vaultPnlCoverage,
-} from './pnl.js'
+export { decodeVaultPositionEvent, ingestVaultPositionEventsPage, vaultPnlCoverage } from './pnl.js'

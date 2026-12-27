@@ -89,7 +89,9 @@ export function decodeVaultPositionEvent(rec) {
   } catch (err) {
     return {
       matched: true,
-      error: new Error(`decodeVaultPositionEvent: failed to decode '${topic0}' body: ${err.message}`),
+      error: new Error(
+        `decodeVaultPositionEvent: failed to decode '${topic0}' body: ${err.message}`
+      ),
     }
   }
   if (!data || typeof data !== 'object') {
@@ -232,11 +234,7 @@ function collectContractEventsFromTxResponse(txResponse) {
  * in emission order — identical to `ingestVaultPositionEventsPage`'s per-tx ordinal so
  * `rpc-verified` and `chain-indexed` converge on the exact same UNIQUE key.
  */
-export function extractVaultEventsFromTransaction({
-  txResponse,
-  allowedVaultAddresses,
-  txHash,
-}) {
+export function extractVaultEventsFromTransaction({ txResponse, allowedVaultAddresses, txHash }) {
   if (!txResponse || txResponse.status !== 'SUCCESS') {
     return { ok: false, reason: 'TX_NOT_SUCCESSFUL', events: [] }
   }
@@ -412,7 +410,11 @@ export function aggregateOwnerPnl({ owner, network, events = [], coverage = null
       totalWithdrawn += assets
       state.totalWithdrawn += assets
       state.redeemCount += 1
-      if (state.principalUnavailable || state.sharesRemaining <= 0n || shares > state.sharesRemaining) {
+      if (
+        state.principalUnavailable ||
+        state.sharesRemaining <= 0n ||
+        shares > state.sharesRemaining
+      ) {
         // Redeem observed without sufficient prior tracked shares — missing earlier deposit.
         state.principalUnavailable = true
         hasMathGap = true
@@ -518,7 +520,9 @@ export function vaultPnlCoverage({
   gaps = [],
   now = Date.now(),
 }) {
-  const configured = [...new Set(vaultAddresses.filter((v) => typeof v === 'string' && v.length > 0))]
+  const configured = [
+    ...new Set(vaultAddresses.filter((v) => typeof v === 'string' && v.length > 0)),
+  ]
   const cursorByVault = new Map(cursors.map((c) => [c.vaultAddress, c]))
   const openGaps = gaps.filter((g) => g.status === 'open')
   const openGapsByVault = new Map()
@@ -556,8 +560,7 @@ export function vaultPnlCoverage({
 
   return {
     status: allCovered ? 'complete' : 'partial',
-    indexedThroughLedger:
-      indexedThroughList.length > 0 ? Math.min(...indexedThroughList) : null,
+    indexedThroughLedger: indexedThroughList.length > 0 ? Math.min(...indexedThroughList) : null,
     finalizedThroughLedger:
       finalizedThroughList.length > 0 ? Math.min(...finalizedThroughList) : null,
     contiguous: openGaps.length === 0,

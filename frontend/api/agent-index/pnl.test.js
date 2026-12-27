@@ -13,10 +13,7 @@ import {
   vaultPnlCoverage,
 } from './pnl.js'
 import { handlePnlRead, handlePnlSync } from './handler.js'
-import agentIndexRoute, {
-  buildVaultEventSource,
-  createPnlOwnerResolver,
-} from '../agent-index.js'
+import agentIndexRoute, { buildVaultEventSource, createPnlOwnerResolver } from '../agent-index.js'
 import { signJwt } from '../vf/_jwt.js'
 import { symbolScVal } from '../../src/stellar/scval.js'
 
@@ -222,7 +219,20 @@ describe('0012_pnl_ledger.sql real SQLite schema & constraints', () => {
            (network_id, owner_address, agent_address, vault_address, event_type, assets_units, shares_units, ledger_seq, tx_hash, event_index, source, created_at)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
         )
-        .run(NETWORK, OWNER_A, AGENT_1, VAULT, 'transfer', '100', '100', 100, TX_1, 0, 'chain-indexed', '2026-07-22T00:00:00Z')
+        .run(
+          NETWORK,
+          OWNER_A,
+          AGENT_1,
+          VAULT,
+          'transfer',
+          '100',
+          '100',
+          100,
+          TX_1,
+          0,
+          'chain-indexed',
+          '2026-07-22T00:00:00Z'
+        )
     ).toThrow(/CHECK/)
 
     // Reject invalid source
@@ -233,7 +243,20 @@ describe('0012_pnl_ledger.sql real SQLite schema & constraints', () => {
            (network_id, owner_address, agent_address, vault_address, event_type, assets_units, shares_units, ledger_seq, tx_hash, event_index, source, created_at)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
         )
-        .run(NETWORK, OWNER_A, AGENT_1, VAULT, 'deposit', '100', '100', 100, TX_1, 0, 'client-claimed', '2026-07-22T00:00:00Z')
+        .run(
+          NETWORK,
+          OWNER_A,
+          AGENT_1,
+          VAULT,
+          'deposit',
+          '100',
+          '100',
+          100,
+          TX_1,
+          0,
+          'client-claimed',
+          '2026-07-22T00:00:00Z'
+        )
     ).toThrow(/CHECK/)
 
     // Reject non-integer decimal assets_units
@@ -244,7 +267,20 @@ describe('0012_pnl_ledger.sql real SQLite schema & constraints', () => {
            (network_id, owner_address, agent_address, vault_address, event_type, assets_units, shares_units, ledger_seq, tx_hash, event_index, source, created_at)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
         )
-        .run(NETWORK, OWNER_A, AGENT_1, VAULT, 'deposit', '10.5', '100', 100, TX_1, 0, 'chain-indexed', '2026-07-22T00:00:00Z')
+        .run(
+          NETWORK,
+          OWNER_A,
+          AGENT_1,
+          VAULT,
+          'deposit',
+          '10.5',
+          '100',
+          100,
+          TX_1,
+          0,
+          'chain-indexed',
+          '2026-07-22T00:00:00Z'
+        )
     ).toThrow(/CHECK/)
 
     // Insert valid event
@@ -278,7 +314,20 @@ describe('0012_pnl_ledger.sql real SQLite schema & constraints', () => {
            (network_id, owner_address, agent_address, vault_address, event_type, assets_units, shares_units, ledger_seq, tx_hash, event_index, source, created_at)
            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
         )
-        .run(NETWORK, OWNER_A, AGENT_1, VAULT, 'deposit', '100000000', '100000000', 500, TX_1, 0, 'rpc-verified', '2026-07-22T12:00:02Z')
+        .run(
+          NETWORK,
+          OWNER_A,
+          AGENT_1,
+          VAULT,
+          'deposit',
+          '100000000',
+          '100000000',
+          500,
+          TX_1,
+          0,
+          'rpc-verified',
+          '2026-07-22T12:00:02Z'
+        )
     ).toThrow(/UNIQUE/)
 
     // Append-only triggers block UPDATE and DELETE
@@ -352,7 +401,11 @@ describe('vault event indexer & idempotency (real SQLite)', () => {
             makeContractEventXdr({
               contractId: VAULT,
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_1, amount: 100_0000000n, shares: 100_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_1,
+                amount: 100_0000000n,
+                shares: 100_0000000n,
+              }),
             }),
           ],
         ],
@@ -392,13 +445,21 @@ describe('vault event indexer & idempotency (real SQLite)', () => {
           events: [
             makeGetEventsRecord({
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_1, amount: 100_0000000n, shares: 100_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_1,
+                amount: 100_0000000n,
+                shares: 100_0000000n,
+              }),
               ledger: 1000,
               txHash: TX_1,
             }),
             makeGetEventsRecord({
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_2, amount: 50_0000000n, shares: 50_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_2,
+                amount: 50_0000000n,
+                shares: 50_0000000n,
+              }),
               ledger: 1005,
               txHash: TX_2,
             }),
@@ -553,7 +614,11 @@ describe('POST /api/agent-index/pnl-sync security & anti-spoofing', () => {
             makeContractEventXdr({
               contractId: VAULT,
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_B, amount: 50_0000000n, shares: 50_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_B,
+                amount: 50_0000000n,
+                shares: 50_0000000n,
+              }),
             }),
           ],
         ],
@@ -590,7 +655,11 @@ describe('POST /api/agent-index/pnl-sync security & anti-spoofing', () => {
             makeContractEventXdr({
               contractId: VAULT,
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_1, amount: 12_3456789n, shares: 11_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_1,
+                amount: 12_3456789n,
+                shares: 11_0000000n,
+              }),
             }),
           ],
         ],
@@ -651,7 +720,11 @@ describe('POST /api/agent-index/pnl-sync security & anti-spoofing', () => {
             makeContractEventXdr({
               contractId: OTHER_VAULT,
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_1, amount: 10_0000000n, shares: 10_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_1,
+                amount: 10_0000000n,
+                shares: 10_0000000n,
+              }),
             }),
           ],
         ],
@@ -946,7 +1019,11 @@ describe('review regression checks (buildVaultEventSource, ownerResolver, multi-
           events: [
             makeGetEventsRecord({
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_1, amount: 10_0000000n, shares: 10_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_1,
+                amount: 10_0000000n,
+                shares: 10_0000000n,
+              }),
               ledger: 1010,
               txHash: TX_1,
             }),
@@ -1031,17 +1108,29 @@ describe('review regression checks (buildVaultEventSource, ownerResolver, multi-
             makeContractEventXdr({
               contractId: VAULT,
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_1, amount: 10_0000000n, shares: 10_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_1,
+                amount: 10_0000000n,
+                shares: 10_0000000n,
+              }),
             }),
             makeContractEventXdr({
               contractId: OTHER_VAULT,
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_2, amount: 20_0000000n, shares: 20_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_2,
+                amount: 20_0000000n,
+                shares: 20_0000000n,
+              }),
             }),
             makeContractEventXdr({
               contractId: VAULT,
               topicName: 'vault_deposit',
-              valueScVal: depositScVal({ holder: AGENT_2, amount: 30_0000000n, shares: 30_0000000n }),
+              valueScVal: depositScVal({
+                holder: AGENT_2,
+                amount: 30_0000000n,
+                shares: 30_0000000n,
+              }),
             }),
           ],
         ],

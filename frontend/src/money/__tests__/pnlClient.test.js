@@ -80,7 +80,13 @@ describe('pnlClient.readOwnerPnl', () => {
     const err500 = await readOwnerPnl({
       owner: OWNER,
       network: NETWORK,
-      fetchImpl: async () => ({ ok: false, status: 503, async json() { return {} } }),
+      fetchImpl: async () => ({
+        ok: false,
+        status: 503,
+        async json() {
+          return {}
+        },
+      }),
     })
     expect(err500).toMatchObject({
       state: 'unavailable',

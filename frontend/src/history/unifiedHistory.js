@@ -377,6 +377,8 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
     rows: mergeActivityRows(lists),
     sources,
     partial: Object.values(sources).some((s) => s === 'unavailable' || s === 'partial'),
-    ...(pnlRequested ? { pnl: pnlRaw ?? { state: 'unavailable', principalUnavailable: true } } : {}),
+    ...(pnlRequested
+      ? { pnl: pnlRaw ?? { state: 'unavailable', principalUnavailable: true } }
+      : {}),
   }
 }
