@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, waitFor, act } from '@testing-library/react'
 import CodeBlock from '../CodeBlock.jsx'
 
 afterEach(cleanup)
@@ -26,5 +26,36 @@ describe('CodeBlock', () => {
 
     await Promise.resolve()
     expect(screen.queryByRole('button', { name: /copied/i })).toBeNull()
+  })
+
+  it('restarts the copied timer on repeat clicks and clears it on unmount', async () => {
+    vi.useFakeTimers()
+    try {
+      const writeText = vi.fn().mockResolvedValue(undefined)
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+
+      const { unmount } = render(<CodeBlock code="restart" />)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /copy code to clipboard/i }))
+      })
+      expect(screen.getByRole('button', { name: /copied to clipboard/i })).toBeTruthy()
+
+      await act(async () => {
+        vi.advanceTimersByTime(1000)
+      })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /copied to clipboard/i }))
+      })
+
+      await act(async () => {
+        vi.advanceTimersByTime(1000)
+      })
+      expect(screen.getByRole('button', { name: /copied to clipboard/i })).toBeTruthy()
+
+      unmount()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
