@@ -93,6 +93,22 @@ function publicCustody(remote) {
   return { location: 'unknown', confirmed: false, checkedAt: null }
 }
 
+function failedAllocationAmount(vault, totalAmount) {
+  if (vault.allocationAmount) return vault.allocationAmount
+  if (typeof vault.amountBaseUnits === 'bigint') {
+    return { token: 'USDC', units: vault.amountBaseUnits.toString(), decimals: 6 }
+  }
+  try {
+    return {
+      token: 'USDC',
+      units: String(deriveCctpTransferUnits(totalAmount * vault.allocation).baseTargetUnits6),
+      decimals: 6,
+    }
+  } catch {
+    return { token: 'USDC', units: '0', decimals: 6 }
+  }
+}
+
 function unknownSubmissionRecoveryPhase(stage) {
   if (stage === 'pull') return { phase: 'pull', action: 'reconcile-pull' }
   if (stage === 'burn' || stage === 'cctp_burn') {
@@ -508,11 +524,7 @@ export async function executeBaseLeg({
         : { location: 'owner', confirmed: true, checkedAt: null }
     const allocations = (baseVaults || []).map((vault, i) => ({
       allocationId: vault.allocationId || `${runId ?? 'run'}-${i}`,
-      amount: vault.allocationAmount || {
-        token: 'USDC',
-        units: String(deriveCctpTransferUnits(totalAmount * vault.allocation).baseTargetUnits6),
-        decimals: 6,
-      },
+      amount: failedAllocationAmount(vault, totalAmount),
       finalStatus: 'error',
       stage,
       custody: failureCustody,
