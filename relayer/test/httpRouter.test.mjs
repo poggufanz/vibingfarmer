@@ -19,6 +19,7 @@ import { createMandateStoresV3 } from '../src/mandateStore.mjs';
 import { MAX_CALL_CAP_UNITS, validateMandateBinding } from '../src/base/session.mjs';
 import { createSqliteStores } from '../src/sqliteStores.mjs';
 import { createSecretEnvelope, parseSecretKeyring } from '../src/secretEnvelope.mjs';
+import { normalizeBaseMandateStatus } from '../../frontend/src/base/mandateStatus.js';
 
 function mockRes() {
   return {
@@ -2188,7 +2189,7 @@ describe('v3 mandate route authorization and execution gates', () => {
   const UNKNOWN_JOB_ID = routeJobIdAt(99);
   const REVOKE_COOKIE = `__Host-vf-mandate-${MANDATE_ID}=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`;
   const ACTIVE_ROUTE_EVIDENCE = Object.freeze({
-    version: 2,
+    version: 3,
     status: 'active',
     reasonCodes: [],
     expected: { owner: OWNER, kernelAddress: KERNEL },
@@ -3232,8 +3233,15 @@ describe('v3 mandate route authorization and execution gates', () => {
 
     expect(active.res.statusCode).toBe(200);
     expect(active.json).toEqual(ACTIVE_ROUTE_EVIDENCE);
+    expect(active.json.version).toBe(3);
+    expect(normalizeBaseMandateStatus(active.json)).toMatchObject({
+      version: 3,
+      status: 'active',
+      reasonCodes: [],
+    });
     expect(revoked.res.statusCode).toBe(200);
     expect(revoked.json).toEqual(revokedEvidence);
+    expect(revoked.json.version).toBe(3);
     expect(harness.evaluator).toHaveBeenCalledTimes(2);
     for (const [args] of harness.evaluator.mock.calls) {
       expect(args).toMatchObject({ config: CONFIG });
@@ -3264,6 +3272,11 @@ describe('v3 mandate route authorization and execution gates', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['Cache-Control']).toBe('no-store');
     expect(json).toMatchObject({
+      version: 3,
+      status: 'unknown',
+      reasonCodes: ['STATUS_ERROR'],
+    });
+    expect(normalizeBaseMandateStatus(json)).toMatchObject({
       version: 3,
       status: 'unknown',
       reasonCodes: ['STATUS_ERROR'],

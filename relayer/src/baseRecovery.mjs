@@ -969,8 +969,8 @@ export function createBaseRecoveryExecutor({
             : workStore.get(workId);
         }
         if (!gate || gate.active !== true) {
+          let projection;
           if (typeof operations.projectBaseDepositOwnerAction === 'function') {
-            let projection;
             try {
               projection = await operations.projectBaseDepositOwnerAction({
                 bundle: authoritative.bundle,
@@ -992,7 +992,7 @@ export function createBaseRecoveryExecutor({
           }
           return workStore.finish({
             workId, holder: local.leaseOwner, leaseToken: local.leaseToken,
-            state: 'owner_action_required', reasonCode: 'mandate_inactive', now: now(),
+            state: 'owner_action_required', reasonCode: projection?.reasonCode ?? 'mandate_inactive', now: now(),
           });
         }
       }

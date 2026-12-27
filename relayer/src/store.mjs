@@ -276,9 +276,6 @@ export function relayEnqueueDecision({
   if (typeof execId !== 'string' || execId.length === 0) {
     throw validationError('execId must be a non-empty string');
   }
-  normalizeSourceDomain(sourceDomain);
-  const canonical = canonicalizeExpectation(expectation);
-  const digest = expectationDigest(canonical);
   if (existing) {
     let burn = null;
     try {
@@ -286,9 +283,16 @@ export function relayEnqueueDecision({
     } catch {
       burn = null; // a malformed burn can never equal the canonical stored one
     }
+    let digest = null;
+    try {
+      digest = expectationDigest(canonicalizeExpectation(expectation));
+    } catch {
+      digest = null; // a malformed expectation can never equal the canonical stored digest
+    }
     if (existing.sourceDomain !== sourceDomain
       || burn === null
       || existing.burnTxHash !== burn
+      || digest === null
       || existing.expectationDigest !== digest) {
       throw relayError(
         'RELAY_ENQUEUE_CONFLICT',
@@ -297,6 +301,9 @@ export function relayEnqueueDecision({
     }
     return { record: existing, changed: false }; // exact retry is idempotent
   }
+  normalizeSourceDomain(sourceDomain);
+  const canonical = canonicalizeExpectation(expectation);
+  const digest = expectationDigest(canonical);
   if (canonical.sourceDomain !== sourceDomain) {
     throw validationError('expectation sourceDomain must match the intent sourceDomain');
   }
@@ -825,10 +832,15 @@ function createRelayStore({ load, save, newToken = randomUUID }) {
 let tempCounter = 0;
 
 function readAll(path) {
-  if (!existsSync(path)) return {};
+  const rows = Object.create(null);
+  if (!existsSync(path)) return rows;
   const raw = readFileSync(path, 'utf8').trim();
-  if (!raw) return {};
-  return JSON.parse(raw);
+  if (!raw) return rows;
+  const parsed = JSON.parse(raw);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    for (const key of Object.keys(parsed)) rows[key] = parsed[key];
+  }
+  return rows;
 }
 
 function writeAllAtomic(path, data) {
@@ -905,6 +917,6 @@ export function createFileStore(path) {
 
 /** In-memory store for tests — same CAS contract as createFileStore, no disk I/O. */
 export function createMemoryStore() {
-  const data = {};
+  const data = Object.create(null);
   return createRelayStore({ load: () => data, save: () => {} });
 }

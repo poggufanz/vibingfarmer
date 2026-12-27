@@ -45,6 +45,30 @@ test('a banned extension string exits 1 with a useful diagnostic', () => {
   assert.match(result.stderr, /index\.js/)
 })
 
+test('every banned string is detected in nested files', () => {
+  const expected = [
+    'executeAgentDeposit',
+    'executeAgentApprove',
+    'runAutonomousExit',
+    'https://fonts',
+    'vf_base_owner_address',
+  ]
+  expected.forEach((banned, index) => {
+    const target = path.join(fixtureRoot, `nested-banned-${index}`)
+    mkdirSync(path.join(target, 'assets', 'deep'), { recursive: true })
+    writeFileSync(
+      path.join(target, 'assets', 'deep', 'bundle.js'),
+      `const marker = ${JSON.stringify(`prefix ${banned} suffix`)}\n`
+    )
+
+    const result = runScanner(target)
+
+    assert.equal(result.status, 1, `expected ${banned} to be detected`)
+    assert.ok(result.stderr.includes(banned), result.stderr)
+    assert.match(result.stderr, /assets[\\/]deep[\\/]bundle\.js/)
+  })
+})
+
 test('an unreadable scan target fails closed with exit 2', () => {
   const target = path.join(fixtureRoot, 'does-not-exist')
 

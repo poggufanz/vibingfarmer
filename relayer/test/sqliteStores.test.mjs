@@ -44,9 +44,6 @@ const POLICY_DIGEST = 'dd'.repeat(32);
 const CAPABILITY_HASH = 'aa'.repeat(32);
 const PERMISSION_ID = '0x1234abcd';
 const BINDING_HASH = createHash('sha256').update(`${OWNER}|${KERNEL}|${SESSION}|${VALID_UNTIL_SECONDS}`).digest('hex');
-const NORMALIZED_BINDING_HASH = createHash('sha256')
-  .update(`${OWNER}|${KERNEL.toLowerCase()}|${SESSION.toLowerCase()}|${VALID_UNTIL_SECONDS}`)
-  .digest('hex');
 const OFFLINE_ENV = Object.freeze({ RELAYER_OFFLINE_KEY_MIGRATION: '1' });
 const TASK4_CONFIG = Object.freeze({
   publicOrigin: 'https://relayer.example',
@@ -487,7 +484,22 @@ describe('Task 11 forward-farm intent canonicalization', () => {
     const stores = createSqliteStores(freshPath(), {
       now: () => 2_000_000_300,
     });
-    const { normalizedIntent, acknowledgement } = finishForwardIntent(stores);
+    const allocation = (allocationId, minShares) => ({
+      allocationId,
+      poolAddress: '0x389250872044368759d3db5c09b2706a6628d4e0',
+      amount: { token: 'USDC', units: '1000000', decimals: 6 },
+      minShares,
+    });
+    const normalizedIntent = forwardIntentFixture({
+      request: {
+        allocations: [
+          allocation('run-42:bridge:aave-v3', '900000'),
+          allocation('run-42:bridge:aave-v3-b', '800000'),
+        ],
+      },
+    });
+    const { acknowledgement } = finishForwardIntent(stores, normalizedIntent);
+    expect(acknowledgement.children).toHaveLength(2);
     const identity = {
       mandateId: normalizedIntent.intent.mandate.mandateId,
       jobId: normalizedIntent.intent.jobId,
@@ -518,22 +530,24 @@ describe('Task 11 forward-farm intent canonicalization', () => {
         now: 2_000_000_300,
       }),
     ).toMatchObject({ state: 'deposit_pending' });
-    expect(stores.baseEvidenceOutbox.recoveryState(acknowledgement.children[0].identity)).toEqual({
-      identity: acknowledgement.children[0].identity,
-      recoveryVersion: 11,
-      phase: 'cctp_mint',
-      state: 'confirmed',
-      evidence: {
-        burnTxHash: 'bb'.repeat(32),
-        expectationDigest: normalizedIntent.expectationDigest,
-        messageDigest: '0x' + 'cc'.repeat(32),
-        nonce: '0x' + '77'.repeat(32),
-        attestationDigest: '0x' + 'dd'.repeat(32),
-        evidenceVersion: '1',
-        mintTxHash: `0x${'ee'.repeat(32)}`,
-      },
-    });
-    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(4);
+    for (const child of acknowledgement.children) {
+      expect(stores.baseEvidenceOutbox.recoveryState(child.identity)).toEqual({
+        identity: child.identity,
+        recoveryVersion: 11,
+        phase: 'cctp_mint',
+        state: 'confirmed',
+        evidence: {
+          burnTxHash: 'bb'.repeat(32),
+          expectationDigest: normalizedIntent.expectationDigest,
+          messageDigest: '0x' + 'cc'.repeat(32),
+          nonce: '0x' + '77'.repeat(32),
+          attestationDigest: '0x' + 'dd'.repeat(32),
+          evidenceVersion: '1',
+          mintTxHash: `0x${'ee'.repeat(32)}`,
+        },
+      });
+    }
+    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(8);
     expect(
       stores.farmIntents.attachBurnAtomic({
         identity,
@@ -541,7 +555,7 @@ describe('Task 11 forward-farm intent canonicalization', () => {
         now: 2_000_000_999,
       }),
     ).toMatchObject({ duplicate: true, record: { state: 'deposit_pending' } });
-    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(4);
+    expect(stores.db.prepare('SELECT COUNT(*) AS n FROM base_evidence_outbox').get().n).toBe(8);
   });
 
   // Defect caught: startup used legacy farm_execution_work/jobs as runnable truth and replayed
@@ -5327,8 +5341,8 @@ describe('sqliteStores', () => {
       const db = new DatabaseSync(path, { readOnly: true });
       try {
         const migrated = db.prepare('SELECT * FROM mandates_v3').get();
-        const normalizedBindingHash = createHash('sha256')
-          .update(`${REAL_OWNER}|${REAL_KERNEL.toLowerCase()}|${REAL_SESSION.toLowerCase()}|${REAL_VALID_UNTIL}`)
+        const canonicalBindingHash = createHash('sha256')
+          .update(`${REAL_OWNER}|${REAL_KERNEL}|${REAL_SESSION}|${REAL_VALID_UNTIL}`)
           .digest('hex');
         expect(migrated).toMatchObject({
           stellar_owner: REAL_OWNER,
@@ -5336,7 +5350,7 @@ describe('sqliteStores', () => {
           session_key_address: REAL_SESSION.toLowerCase(),
           valid_until_seconds: REAL_VALID_UNTIL,
           binding_id: 'binding-real',
-          binding_hash: normalizedBindingHash,
+          binding_hash: canonicalBindingHash,
           status: 'activation_uncertain',
           quarantine_reason: null,
         });
@@ -5405,7 +5419,7 @@ describe('sqliteStores', () => {
           approval_digest: APPROVAL_DIGEST,
           policy_digest: POLICY_DIGEST,
           valid_until_seconds: VALID_UNTIL_SECONDS,
-          binding_hash: NORMALIZED_BINDING_HASH,
+          binding_hash: BINDING_HASH,
           status: 'activation_uncertain',
           capability_hash: null,
           session_key_digest: SESSION_KEY_DIGEST,
@@ -5427,9 +5441,9 @@ describe('sqliteStores', () => {
           canonicalLegacyParser({
             serializedApproval: migrated.serialized_approval,
             sessionPrivateKey: SESSION_PRIVATE_KEY,
-            sessionKeyAddress: migrated.session_key_address,
+            sessionKeyAddress: SESSION,
             stellarOwner: migrated.stellar_owner,
-            kernelAddress: migrated.kernel_address,
+            kernelAddress: KERNEL,
             validUntilSeconds: migrated.valid_until_seconds,
             expiresAt: migrated.valid_until_seconds,
             relayerOrigin: migrated.relayer_origin,

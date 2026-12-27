@@ -40,7 +40,6 @@ import '../src/design/pocket-crew.css'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { FoundationAtlasFixture } from './FoundationAtlasFixture.jsx'
 import {
-  CORE_FIXTURE_CLOCK,
   CORE_FIXTURE_CLASSES,
   CORE_FIXTURE_STATES,
   buildCoreBaseWithdrawFixture,
@@ -49,8 +48,8 @@ import {
   buildCoreMoneyFixture,
   buildCoreSettingsFixture,
   buildCoreStrategyFixture,
-  withCoreFixtureEnvironment,
 } from './coreFixtures.js'
+import { CoreFixtureLoader } from './CoreFixtureLoader.jsx'
 import { StrategyRoute } from '../src/components/strategy/StrategyRoute.jsx'
 // Pure selector, not a React component -- no CSS side effect (confirmed by reading the file in
 // full), so a plain static top-level import here is safe exactly like approvalView.js/
@@ -1036,51 +1035,6 @@ function coreActiveState(id, fallback) {
   return CORE_FIXTURE_STATES[id].includes(requested) ? requested : fallback
 }
 
-function CoreFixtureLoader({ fixtureId, build, children, allowFixtureStorage = false }) {
-  const [ready, setReady] = useState(false)
-  const fixturesRef = useRef(null)
-  if (!fixturesRef.current) fixturesRef.current = build()
-
-  useEffect(() => {
-    let cancelled = false
-    let release
-    const hold = new Promise((resolve) => {
-      release = resolve
-    })
-    let restoreFixtureStorage
-    void withCoreFixtureEnvironment(async () => {
-      // SettingsPage is a real route consumer of localStorage/sessionStorage.  Keep the
-      // fixture's network/storage guard in force for every other branch, but give this one route
-      // the already-defined in-memory adapter so its source code can render without touching a
-      // browser-persistent store.  This is still offline fixture state, never production storage.
-      if (allowFixtureStorage) restoreFixtureStorage = installCoreMemoryStorage()
-      if (!cancelled) setReady(true)
-      await hold
-    }).catch((error) => {
-      if (!cancelled) {
-        // eslint-disable-next-line no-console
-        console.error(`${fixtureId} fixture environment failed:`, error)
-        setReady(true)
-      }
-    })
-    return () => {
-      cancelled = true
-      release?.()
-      restoreFixtureStorage?.()
-    }
-  }, [allowFixtureStorage, fixtureId])
-
-  return (
-    <main
-      data-fixture={fixtureId}
-      data-fixture-pending={!ready ? 'true' : undefined}
-      data-fixture-clock={CORE_FIXTURE_CLOCK.nowIso}
-    >
-      {ready ? children(fixturesRef.current) : null}
-    </main>
-  )
-}
-
 function CoreMoneyRoute({ fixture, onRecoverAgent, onRecoverBase }) {
   const props = fixture.createProps()
   return (
@@ -1195,45 +1149,6 @@ function CoreCrewFixture() {
       }
     </CoreFixtureLoader>
   )
-}
-
-function installCoreMemoryStorage() {
-  if (typeof window === 'undefined') return () => {}
-  const makeStorage = () => {
-    const memory = new Map()
-    return {
-      get length() {
-        return memory.size
-      },
-      clear: () => memory.clear(),
-      getItem: (key) => (memory.has(String(key)) ? memory.get(String(key)) : null),
-      key: (index) => [...memory.keys()][index] ?? null,
-      removeItem: (key) => memory.delete(String(key)),
-      setItem: (key, value) => memory.set(String(key), String(value)),
-    }
-  }
-  const storages = [
-    ['localStorage', makeStorage()],
-    ['sessionStorage', makeStorage()],
-  ]
-  const descriptors = storages.map(([key]) => [key, Object.getOwnPropertyDescriptor(window, key)])
-  try {
-    for (const [key, storage] of storages) {
-      Object.defineProperty(window, key, { configurable: true, value: storage })
-    }
-  } catch {
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(window, key, descriptor)
-      else delete window[key]
-    }
-    return () => {}
-  }
-  return () => {
-    for (const [key, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(window, key, descriptor)
-      else delete window[key]
-    }
-  }
 }
 
 const coreSettingsNoop = () => {}

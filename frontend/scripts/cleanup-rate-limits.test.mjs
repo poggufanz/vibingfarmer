@@ -1,7 +1,13 @@
-import { readFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildCleanupSql, cleanupWranglerArgs, readCleanupConfig, runCleanup } from './cleanup-rate-limits.mjs'
+import {
+  buildCleanupSql, cleanupInvocation, cleanupWranglerArgs, isInvokedAsScript,
+  readCleanupConfig, runCleanup,
+} from './cleanup-rate-limits.mjs'
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
 
@@ -88,6 +94,34 @@ describe('bounded production rate-limit retention', () => {
     expect(calls[0].commandArgs).toEqual(
       expect.arrayContaining(['d1', 'execute', 'vf-gate', '--remote'])
     )
+  })
+
+  it('marks the win32 npx.cmd invocation for shell execution and keeps POSIX unshelled', () => {
+    expect(cleanupInvocation('win32')).toEqual({ executable: 'npx.cmd', shell: true })
+    expect(cleanupInvocation('linux')).toEqual({ executable: 'npx', shell: false })
+  })
+
+  it('recognizes windows-style backslash argv through the script basename', () => {
+    expect(isInvokedAsScript('C:\\work\\cleanup-rate-limits.mjs')).toBe(true)
+    expect(isInvokedAsScript('/tmp/other-script.mjs')).toBe(false)
+  })
+
+  it('runs the CLI when invoked from a path containing spaces', () => {
+    const root = mkdtempSync(join(tmpdir(), 'vf-cleanup-entry-'))
+    try {
+      const directory = join(root, 'dir with space')
+      mkdirSync(directory, { recursive: true })
+      const script = join(directory, 'cleanup-rate-limits.mjs')
+      cpSync(new URL('./cleanup-rate-limits.mjs', import.meta.url), script)
+      const result = spawnSync(process.execPath, [script], {
+        encoding: 'utf8',
+        env: { ...process.env, RATE_LIMIT_CLEANUP_ENV: 'preview' },
+      })
+      expect(result.status).toBe(1)
+      expect(result.stderr).toMatch(/production-only/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   it('ships a scheduled package command with production-only secrets', () => {

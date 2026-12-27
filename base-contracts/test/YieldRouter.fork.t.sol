@@ -18,8 +18,8 @@ import {MockERC4626} from "./mocks/MockERC4626.sol";
 /// MetaMorpho vault address and this test uses it automatically instead —
 /// no code change required.
 ///
-/// Requires network access to Base Sepolia. If the RPC is unreachable,
-/// forge reports a setup failure (fork creation error), not a test failure.
+/// Fork tests run only when an explicit RPC URL is supplied via BASE_SEPOLIA_RPC_URL;
+/// otherwise they skip so deterministic offline suites stay hermetic.
 contract YieldRouterForkTest is Test {
     // Circle-confirmed Base Sepolia USDC, 6dp — spikes/cctp-corridor/addresses.md.
     // EIP-55 checksummed literal (solc 0.8.23 rejects any address-shaped hex
@@ -30,12 +30,15 @@ contract YieldRouterForkTest is Test {
     IERC20 usdc;
     address pool;
     bool usingRealPool;
+    bool forkEnabled;
 
     address owner = address(this);
     address user = address(0xB0B);
 
     function setUp() public {
-        string memory rpc = vm.envOr("BASE_SEPOLIA_RPC_URL", string("https://sepolia.base.org"));
+        string memory rpc = vm.envOr("BASE_SEPOLIA_RPC_URL", string(""));
+        if (bytes(rpc).length == 0) return;
+        forkEnabled = true;
         vm.createSelectFork(rpc);
 
         usdc = IERC20(BASE_SEPOLIA_USDC);
@@ -55,6 +58,10 @@ contract YieldRouterForkTest is Test {
     }
 
     function test_fork_deposit_intoRealBaseSepoliaUSDC() public {
+        if (!forkEnabled) {
+            vm.skip(true);
+            return;
+        }
         uint256 amount = 1_000_000; // 1 USDC at 6dp
 
         if (!usingRealPool) {
@@ -72,6 +79,10 @@ contract YieldRouterForkTest is Test {
     }
 
     function test_fork_withdraw_unwindsToRealBaseSepoliaUSDC() public {
+        if (!forkEnabled) {
+            vm.skip(true);
+            return;
+        }
         uint256 amount = 1_000_000; // 1 USDC at 6dp
 
         vm.startPrank(user);

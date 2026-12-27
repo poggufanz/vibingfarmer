@@ -53,6 +53,7 @@ contract YieldRouterInvariantTest is Test {
     function invariant_adminAndActorsRemainIsolated() public view {
         assertFalse(handler.unauthorizedAdminMutation(), "attacker changed registry");
         assertFalse(handler.crossActorMutation(), "one actor changed another actor's balances");
+        assertFalse(handler.actingActorDeltaViolation(), "acting actor did not receive expected deltas");
         assertFalse(handler.unexpectedActionFailure(), "valid exact-boundary action unexpectedly failed");
     }
 

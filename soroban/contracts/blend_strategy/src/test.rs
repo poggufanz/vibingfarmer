@@ -579,6 +579,17 @@ fn harvest_marks_down_principal_on_shortfall() {
     );
     // Marked down to what was actually recovered (90), not still overstating 100.
     assert_eq!(ctx.strategy.balance(), 90 * U7);
+
+    // Subsequent yield is measured against the marked-down 90 basis, so the full 5 gain is
+    // forwarded to the vault (a stale 100 principal would re-supply 95 and forward nothing).
+    let vault_before = TokenClient::new(&e, &ctx.token).balance(&ctx.vault);
+    pool.credit_yield(&(5 * U7));
+    assert_eq!(ctx.strategy.harvest(&0), 5 * U7);
+    assert_eq!(
+        TokenClient::new(&e, &ctx.token).balance(&ctx.vault),
+        vault_before + 5 * U7
+    );
+    assert_eq!(ctx.strategy.balance(), 90 * U7);
 }
 
 #[test]

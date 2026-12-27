@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { dirname, resolve } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const FRONTEND_DIR = resolve(SCRIPT_DIR, '..')
@@ -76,10 +76,15 @@ export function cleanupWranglerArgs({ retentionMs, batchSize, nowMs = Date.now()
   ]
 }
 
+export function cleanupInvocation(platform = process.platform) {
+  const windows = platform === 'win32'
+  return { executable: windows ? 'npx.cmd' : 'npx', shell: windows }
+}
+
 export function runCleanup(env = process.env, nowMs = Date.now(), execute = execFileSync) {
   const config = readCleanupConfig(env)
   const args = cleanupWranglerArgs({ ...config, nowMs })
-  const executable = process.platform === 'win32' ? 'npx.cmd' : 'npx'
+  const { executable, shell } = cleanupInvocation()
   return execute(executable, args, {
     cwd: FRONTEND_DIR,
     env: {
@@ -87,11 +92,19 @@ export function runCleanup(env = process.env, nowMs = Date.now(), execute = exec
       CLOUDFLARE_API_TOKEN: config.apiToken,
       CLOUDFLARE_ACCOUNT_ID: config.accountId,
     },
+    shell,
     stdio: 'inherit',
   })
 }
 
-if (process.argv[1]?.endsWith('/cleanup-rate-limits.mjs')) {
+export function isInvokedAsScript(
+  argv1 = process.argv[1],
+  scriptName = 'cleanup-rate-limits.mjs'
+) {
+  return basename(String(argv1 ?? '').replaceAll('\\', '/')) === scriptName
+}
+
+if (isInvokedAsScript()) {
   try {
     runCleanup()
   } catch (error) {

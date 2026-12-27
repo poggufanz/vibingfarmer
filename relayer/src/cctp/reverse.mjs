@@ -38,7 +38,7 @@ export function buildForwarderHookData(strkey) {
  * 32-byte forwarder address as hookData instead of a length-prefixed strkey).
  */
 export function assertHookData(hex) {
-  if (typeof hex !== 'string' || !/^0x[0-9a-fA-F]*$/.test(hex)) {
+  if (typeof hex !== 'string' || !/^0x(?:[0-9a-fA-F]{2})*$/.test(hex)) {
     throw new Error('assertHookData: not a hex string');
   }
   const buf = Buffer.from(hex.slice(2), 'hex');

@@ -142,7 +142,14 @@ for (const entry of manifest) {
 // subdirectories like networks/) must have a manifest entry. This is what
 // catches a future build-script clobber before it ships silently: an asset
 // can exist on disk with nobody recording its provenance/hash.
-const manifestPaths = new Set(manifest.map((entry) => entry.path))
+const manifestPaths = new Set(
+  manifest
+    .filter(
+      (entry) =>
+        entry && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.path === 'string'
+    )
+    .map((entry) => entry.path)
+)
 const brandFiles = readdirSync(brandDir, { recursive: true, withFileTypes: true }).filter((d) =>
   d.isFile()
 )
