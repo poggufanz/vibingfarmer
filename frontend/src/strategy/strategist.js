@@ -276,12 +276,11 @@ export async function generateStrategy({
   // EvoAgentX-style DAG: skill + market + pools + gas + positions fetch concurrently.
   // Cap wall time so a hung RPC/network node cannot freeze the thinking spinner.
   const DAG_TIMEOUT_MS = 15_000
-  const fallbackSkill = () =>
-    loadVaultSkill().catch(() => ({
-      content:
-        'You are a DeFi yield advisor. Recommend vaults from the provided catalog based on user risk level. Respond in JSON only.',
-      source: 'fallback',
-    }))
+  const fallbackSkill = async () => ({
+    content:
+      'You are a DeFi yield advisor. Recommend vaults from this catalog based on user risk level.\n\n[VAULT_CATALOG_JSON]\n\nRespond in JSON only.',
+    source: 'fallback',
+  })
 
   if (signal?.aborted) {
     return {
