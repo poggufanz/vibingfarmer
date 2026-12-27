@@ -137,16 +137,20 @@ describe('resolveProvider (BYOK routing)', () => {
   const isProxy = (p) =>
     p.name === 'deepseek-proxy' && p.url === AI_PROXY_URL && Object.keys(p.headers).length === 0
 
-  it('wallet x402 auth wins over every key and preference', () => {
-    const p = resolveProvider({
+  it('ignores dead veniceAuth / x402 arguments and routes strictly via BYOK or host proxy', () => {
+    const withKeys = resolveProvider({
       veniceAuth: 'siwe-header',
       veniceApiKey: 'vk',
       deepseekApiKey: 'dk',
       modelPreference: 'deepseek',
     })
-    expect(p.name).toBe('venice-x402')
-    expect(p.headers['X-Sign-In-With-X']).toBe('siwe-header')
-    expect(p.isVenice).toBe(true)
+    expect(withKeys.name).toBe('deepseek-ai')
+    expect(withKeys.headers['X-Sign-In-With-X']).toBeUndefined()
+    expect(withKeys.headers.Authorization).toBe('Bearer dk')
+
+    const withoutKeys = resolveProvider({ veniceAuth: 'siwe-header' })
+    expect(isProxy(withoutKeys)).toBe(true)
+    expect(withoutKeys.headers['X-Sign-In-With-X']).toBeUndefined()
   })
 
   it('auto: prefers the Venice key, then DeepSeek key, then host proxy', () => {

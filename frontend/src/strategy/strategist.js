@@ -1,5 +1,5 @@
 // strategist.js — multi-provider AI strategist (role module, not a vendor brand).
-// Providers are pluggable: Venice (optional BYOK/x402) → DeepSeek (BYOK/host proxy) →
+// Providers are pluggable: Venice (optional BYOK) → DeepSeek (BYOK/host proxy) →
 // deterministic equal-split fallback. Naming the file after one vendor implied sponsorship;
 // the product role is "strategist". Venice-specific URLs/constants remain under VENICE_* in config.
 
@@ -61,8 +61,7 @@ export function normalizeDisplayProse(value) {
 
 const withDisplayProseRule = (prompt) => `${prompt}\n\n${DISPLAY_PROSE_RULE}`
 
-// AI provider priority (BYOK-first): Venice x402 → Venice key → DeepSeek key → host proxy → hardcoded
-// Venice x402:    wallet SIWE auth, pays USDC on Base — no API key needed
+// AI provider priority (BYOK-first): Venice key → DeepSeek key → host proxy → hardcoded
 // Venice key:     Settings-supplied Bearer token → real Venice endpoint (BYOK)
 // DeepSeek key:   Settings-supplied OpenAI-compat key → direct DeepSeek call (BYOK)
 // Host proxy:     operator's key in the deploy env, never bundled. Unset on a
@@ -144,7 +143,7 @@ function createAiRequestSignal(externalSignal) {
  * Call an OpenAI-compatible chat completions endpoint.
  * @param {string} baseUrl
  * @param {string} model
- * @param {object} headers - Authorization or X-Sign-In-With-X
+ * @param {object} headers - Authorization Bearer header (BYOK) or empty (host proxy)
  * @param {Array} messages
  * @param {boolean} isVenice - include venice_parameters when true
  * @param {AbortSignal} signal
@@ -184,7 +183,6 @@ const veniceProvider = (headers, name) => ({
   isVenice: true,
   name,
 })
-const veniceX402 = (veniceAuth) => veniceProvider({ 'X-Sign-In-With-X': veniceAuth }, 'venice-x402')
 const veniceKey = (key) => veniceProvider({ Authorization: `Bearer ${key}` }, 'venice-key')
 const deepseekKey = (key) => ({
   url: `${DEEPSEEK_BASE_URL}/chat/completions`,
@@ -206,20 +204,16 @@ const hostProxy = () => ({
 })
 
 /**
- * Pick the AI provider from the caller's auth + user-supplied keys + preference.
+ * Pick the AI provider from user-supplied BYOK keys + preference.
  * Never returns null: the host proxy is always the final rung (and 503s cleanly on
  * a lockdown deploy → fallback). Honors modelPreference so the Settings radio is real.
- * @param {{veniceAuth?:string|null, veniceApiKey?:string|null, deepseekApiKey?:string|null, modelPreference?:'auto'|'venice'|'deepseek'}} args
+ * @param {{veniceApiKey?:string|null, deepseekApiKey?:string|null, modelPreference?:'auto'|'venice'|'deepseek'}} args
  */
 export function resolveProvider({
-  veniceAuth = null,
   veniceApiKey = null,
   deepseekApiKey = null,
   modelPreference = 'auto',
 } = {}) {
-  // Wallet x402 always wins — it is the user paying in USDC, not anyone's API key.
-  if (veniceAuth) return veniceX402(veniceAuth)
-
   // Forced Venice: prefer the user's Venice key; skip DeepSeek; degrade to host proxy.
   if (modelPreference === 'venice') return veniceApiKey ? veniceKey(veniceApiKey) : hostProxy()
 
@@ -235,15 +229,14 @@ export function resolveProvider({
 
 /**
  * Resolve a provider from persisted Settings (BYOK keys + model preference),
- * letting an optional wallet auth or dev-panel key take precedence. Single source
- * of truth so every AI entry point — foreground strategy and background agents —
- * honors the user's keys instead of silently hitting the host proxy.
- * @param {{veniceAuth?:string|null, devApiKey?:string|null}} [over]
+ * letting an optional dev-panel key take precedence. Single source of truth so
+ * every AI entry point — foreground strategy and background agents — honors the
+ * user's keys instead of silently hitting the host proxy.
+ * @param {{devApiKey?:string|null}} [over]
  */
-function resolveProviderFromSettings({ veniceAuth = null, devApiKey = null } = {}) {
+function resolveProviderFromSettings({ devApiKey = null } = {}) {
   const s = loadSettings()
   return resolveProvider({
-    veniceAuth,
     veniceApiKey: s.veniceApiKey || null,
     deepseekApiKey: devApiKey || s.deepseekApiKey || null,
     modelPreference: s.modelPreference || 'auto',
@@ -256,14 +249,12 @@ function resolveProviderFromSettings({ veniceAuth = null, devApiKey = null } = {
  * @param {number} params.amount
  * @param {'low'|'medium'|'high'} params.riskLevel
  * @param {number} params.numVaults
- * @param {string|null} params.veniceAuth - base64 SIWE header from signSiweForVenice()
  * @param {string|null} params.devApiKey - DeepSeek API key for dev mode
  */
 export async function generateStrategy({
   amount,
   riskLevel,
   numVaults,
-  veniceAuth,
   devApiKey,
   signal,
   address = null,
@@ -381,8 +372,8 @@ export async function generateStrategy({
 
   const safeNumVaults = Math.min(numVaults, vaultData.length) // fixes high-risk fallback bug
 
-  // BYOK-first: wallet x402 / Settings Venice key / Settings DeepSeek key / host proxy.
-  const provider = resolveProviderFromSettings({ veniceAuth, devApiKey })
+  // BYOK-first: Settings Venice key / Settings DeepSeek key / host proxy.
+  const provider = resolveProviderFromSettings({ devApiKey })
   if (!provider) {
     console.warn('[ai] No provider - using fallback strategy')
     return {
@@ -585,10 +576,9 @@ Select optimal vault(s) from the catalog above. Trust only each entry's \`yield\
  * @param {string} params.agentId
  * @param {string} params.vault
  * @param {number} params.amount
- * @param {string|null} params.veniceAuth
  * @param {string|null} params.devApiKey
  */
-export async function generateAgentSkills({ agentId, vault, amount, veniceAuth, devApiKey }) {
+export async function generateAgentSkills({ agentId, vault, amount, devApiKey }) {
   const expiresAt = Math.floor(Date.now() / 1000) + 3600
 
   const fallback = {
@@ -604,7 +594,7 @@ export async function generateAgentSkills({ agentId, vault, amount, veniceAuth, 
     approvedByUser: false,
   }
 
-  const provider = resolveProviderFromSettings({ veniceAuth, devApiKey })
+  const provider = resolveProviderFromSettings({ devApiKey })
   if (!provider) return fallback
 
   const controller = new AbortController()
