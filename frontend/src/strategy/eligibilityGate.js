@@ -37,6 +37,7 @@ export const REQUIRED_FACTS = [
   'oracleType',
   'collateralLiquidityDepthUsd',
   'poolClass',
+  'supplierConcentrationPct',
 ]
 export function maxAgeFor(fieldName) {
   return CURATED_FACTS.has(fieldName) ? CURATED_FACT_AGE_MS : MAX_FACT_AGE_MS

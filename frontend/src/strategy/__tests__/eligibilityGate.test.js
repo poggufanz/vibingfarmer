@@ -317,6 +317,13 @@ describe('F8 lifeboat screening facts', () => {
     expect(v.eligible).toBe(false)
     expect(v.reasons).toContain('Required data is missing or outdated.')
   })
+  it('a missing supplierConcentrationPct fails closed with an explanatory reason', () => {
+    const facts = healthyFacts()
+    delete facts.supplierConcentrationPct
+    const v = evaluate({ protocol: 'x', facts }, F8_NOW)
+    expect(v.eligible).toBe(false)
+    expect(v.reasons).toContain('Required data is missing or outdated.')
+  })
 })
 
 // ===== Strategy Task 1 regression: the truthful catalog's real execution slugs still clear the
