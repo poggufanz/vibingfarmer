@@ -1761,17 +1761,25 @@ export async function handleRead({
 
   let memberships
   let hasMore
+  let authoritativeChildren
+  let legacyAssociations
   try {
-    const page = await store.readOwnerMembershipsPage({
-      networkId,
-      owner,
-      limit: effectiveLimit,
-      afterLedger,
-      afterAddress,
-      snapshotThroughLedger,
-    })
+    const [page, children, legacy] = await Promise.all([
+      store.readOwnerMembershipsPage({
+        networkId,
+        owner,
+        limit: effectiveLimit,
+        afterLedger,
+        afterAddress,
+        snapshotThroughLedger,
+      }),
+      store.readOwnerBaseChildIntents({ networkId, owner }),
+      store.readOwnerRunAllocations({ networkId, owner }),
+    ])
     memberships = page.rows
     hasMore = page.hasMore
+    authoritativeChildren = children
+    legacyAssociations = legacy
   } catch {
     return { status: 200, body: unavailableBody({ networkId, owner, manifest, now }) }
   }
@@ -1793,35 +1801,6 @@ export async function handleRead({
       provenance: m.provenance,
     }))
   const pageAddresses = new Set(agents.map((agent) => agent.address))
-  let authoritativeChildren
-  let legacyAssociations
-  try {
-    const pageAgents = [...pageAddresses]
-    const integrityRead =
-      typeof store.readOwnerAssociationIntegrity === 'function'
-        ? store.readOwnerAssociationIntegrity({ networkId, owner })
-        : Promise.resolve({ ok: true })
-    const [children, legacy, integrity] = await Promise.all([
-      store.readOwnerBaseChildIntents({
-        networkId,
-        owner,
-        agentAddresses: pageAgents,
-      }),
-      store.readOwnerRunAllocations({
-        networkId,
-        owner,
-        agentAddresses: pageAgents,
-      }),
-      integrityRead,
-    ])
-    if (!integrity?.ok) {
-      throw new AgentIndexValidationError('Base association owner integrity failed')
-    }
-    authoritativeChildren = children
-    legacyAssociations = legacy
-  } catch {
-    return { status: 200, body: unavailableBody({ networkId, owner, manifest, now }) }
-  }
   let associations
   try {
     associations = mergeOwnerBaseAssociations({
