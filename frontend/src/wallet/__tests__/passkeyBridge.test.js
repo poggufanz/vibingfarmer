@@ -88,7 +88,10 @@ describe('ensureBaseOwner', () => {
   })
 
   it('stale record: login fails (credential gone) -> falls back to a fresh register', async () => {
-    localStorage.setItem('vf_base_owner', JSON.stringify({ mode: 'ceremony', passkeyName: 'x' }))
+    localStorage.setItem(
+      'vf_base_owner',
+      JSON.stringify({ mode: 'ceremony', passkeyName: 'x', stellarOwner: 'GFREIGHTER' })
+    )
     const createBase = vi
       .fn()
       .mockRejectedValueOnce(new Error('NotAllowedError'))

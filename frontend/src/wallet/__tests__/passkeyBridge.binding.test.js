@@ -80,6 +80,37 @@ describe('ensureBaseOwner — owner-scoped v2 dual-write (VF Wallet Task 6)', ()
     expect(readBaseOwner('GOWNERB').kernelAddress).toBe('0xBBB')
   })
 
+  it('owner B does not inherit owner A passkey hint or login mode', async () => {
+    const createA = vi.fn().mockResolvedValue({ ...fakeAccount, address: '0xAAA' })
+    const createB = vi.fn().mockResolvedValue({ ...fakeAccount, address: '0xBBB' })
+    await ensureBaseOwner({
+      connectedAddress: 'GOWNERA',
+      deps: { createBaseSmartAccount: createA },
+    })
+    await ensureBaseOwner({
+      connectedAddress: 'GOWNERB',
+      deps: { createBaseSmartAccount: createB },
+    })
+    expect(createA).toHaveBeenCalledWith(expect.objectContaining({ mode: 'register' }))
+    expect(createB).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mode: 'register',
+        passkeyName: 'vibing-farmer-base-GOWNERB',
+      })
+    )
+
+    await ensureBaseOwner({
+      connectedAddress: 'GOWNERA',
+      deps: { createBaseSmartAccount: createA },
+    })
+    expect(createA).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        mode: 'login',
+        passkeyName: 'vibing-farmer-base-GOWNERA',
+      })
+    )
+  })
+
   it('a corrupt existing v2 record does not crash resolution — createdAt just defaults fresh', async () => {
     localStorage.setItem(baseOwnerStorageKey('GFREIGHTER'), '{not valid json')
     const createBase = vi.fn().mockResolvedValue(fakeAccount)
