@@ -42,6 +42,7 @@ import {
 } from '../src/stellar/agentDeposit.js'
 import { getRelayerAddress, submitViaRelay } from '../src/stellar/relay.js'
 import { addAgentSigner } from '../src/wallet/account.js'
+import { isExpectedOnChainRejection } from './smoke-failure.mjs'
 
 const SUBMIT = process.argv.includes('--submit')
 const DEPOSIT_AMOUNT = 1n        // 1 base unit — minimal, just to exercise the path
@@ -172,19 +173,27 @@ async function main() {
   } catch (err) {
     console.error('Autonomous deposit FAILED:', err.message)
     process.exitCode = 1
+    return
   }
 
   const sharesAfter = await readVaultShares(smartAccountId, { server })
   console.log(`Vault shares (after):  ${sharesAfter?.toString() ?? 'null'}`)
 
-  if (sharesBefore !== null && sharesAfter !== null && sharesAfter > sharesBefore) {
-    console.log('\n✓ SHARES MINTED — autonomous agent deposit SUCCESS')
-  } else {
-    console.log('\n[INFO] Shares not yet confirmed (may need funding/approve — see m3 notes).')
+  if (!(sharesBefore !== null && sharesAfter !== null && sharesAfter > sharesBefore)
+      || depositResult?.status !== 'SUCCESS') {
+    console.error('\nFAIL: autonomous agent deposit did not mint shares — gate not passed.')
+    process.exitCode = 1
+    return
   }
+  console.log('\n✓ SHARES MINTED — autonomous agent deposit SUCCESS')
 
   // ---- 5. NEGATIVE: over-cap deposit should be rejected --------------------
   console.log(`\nNEGATIVE test: dispatching over-cap deposit of ${OVER_CAP_AMOUNT} base units…`)
+  if (!capPolicyAddress) {
+    console.error('[FAIL] VF_CAP_POLICY_ADDRESS is not set — over-cap rejection cannot be proven.')
+    process.exitCode = 1
+    return
+  }
   try {
     const negResult = await runAutonomousDeposit({
       smartAccountId,
@@ -192,15 +201,14 @@ async function main() {
       sessionKey,
       relayer,
     })
-    // If we reach here the policy did NOT reject — expected only when cap policy is undeployed
-    if (!capPolicyAddress) {
-      console.log('[EXPECTED] Over-cap NOT rejected — cap policy contract undeployed (VF_CAP_POLICY_ADDRESS missing).')
-      console.log('           Deploy the policy contract and set VF_CAP_POLICY_ADDRESS to enable rejection.')
-    } else {
-      console.log('[WARN] Over-cap deposit was NOT rejected — policy may not be enforcing correctly.')
-      console.log('       Result:', JSON.stringify(negResult))
-    }
+    console.error('[FAIL] Over-cap deposit was NOT rejected — policy is not enforcing.', JSON.stringify(negResult))
+    process.exitCode = 1
   } catch (err) {
+    if (!isExpectedOnChainRejection(err)) {
+      console.error('[FAIL] Over-cap negative test failed for a non-chain reason:', err?.message || err)
+      process.exitCode = 1
+      return
+    }
     console.log(`✓ Over-cap deposit REJECTED on-chain as expected: ${err.message}`)
   }
 }
