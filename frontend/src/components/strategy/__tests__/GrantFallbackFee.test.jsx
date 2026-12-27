@@ -25,6 +25,51 @@ describe('GrantFallbackFee', () => {
     )
   })
 
+  it('serializes BigInt budgets safely instead of crashing the protect stage', async () => {
+    const estimate = vi.fn(async () => ({ feeStroops: 12345n, feeXlm: '~0.0012345 XLM' }))
+    render(
+      <GrantFallbackFee
+        {...props}
+        budgets={[{ token: 'CTOKEN', units: 1000000000n }]}
+        estimate={estimate}
+      />
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/you pay the network fee yourself/i)).toBeTruthy()
+    )
+    expect(estimate).toHaveBeenCalledWith(
+      expect.objectContaining({ budgets: [{ token: 'CTOKEN', units: '1000000000' }] })
+    )
+  })
+
+  it('renders unavailable instead of throwing for circular budgets', async () => {
+    const circular = { token: 'CTOKEN', units: '1000000000' }
+    circular.self = circular
+    const estimate = vi.fn(async () => ({ feeStroops: 1n, feeXlm: '~0.0000001 XLM' }))
+    expect(() =>
+      render(<GrantFallbackFee {...props} budgets={[circular]} estimate={estimate} />)
+    ).not.toThrow()
+    await waitFor(() =>
+      expect(screen.getByText(/fallback network fee estimate unavailable/i)).toBeTruthy()
+    )
+    expect(estimate).not.toHaveBeenCalled()
+  })
+
+  it('routes an injected estimator rejection to unavailable instead of staying loading', async () => {
+    render(
+      <GrantFallbackFee
+        {...props}
+        estimate={async () => {
+          throw new Error('simulation rpc down')
+        }}
+      />
+    )
+    await waitFor(() =>
+      expect(screen.getByText(/fallback network fee estimate unavailable/i)).toBeTruthy()
+    )
+    expect(screen.queryByText(/estimating fallback network fee/i)).toBeNull()
+  })
+
   it('a failed simulation renders unavailable, never a fabricated number', async () => {
     render(<GrantFallbackFee {...props} estimate={async () => null} />)
     await waitFor(() =>
