@@ -250,11 +250,8 @@ export async function discoverAgentsFromVault(
     limit = 200,
     maxPages = MAX_EVENT_PAGES,
     includeScopes = false,
-    returnDetails = false,
-    withScopes = false,
   } = {}
 ) {
-  const details = includeScopes || returnDetails || withScopes
   if (!ownerAddr) return []
   throwIfAborted(signal)
   const s = server || (await awaitWithAbort(rpcServer(), signal))
@@ -338,7 +335,7 @@ export async function discoverAgentsFromVault(
   const found = []
   for (const result of results) {
     if (result.status === 'fulfilled' && result.value) {
-      found.push(details ? result.value : result.value.address)
+      found.push(includeScopes ? result.value : result.value.address)
     }
   }
   console.log('[discover] verified agents for this owner:', found)

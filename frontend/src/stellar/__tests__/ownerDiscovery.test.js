@@ -554,6 +554,24 @@ describe('discoverOwnerScopes — bounded, abortable scope hydration', () => {
     })
   })
 
+  it('ignores vault discovery shapes other than a string or { address, scope } array', async () => {
+    const s = seams({ clientResult: client({ status: 'complete', agents: [] }) })
+    s.discoverVaultAgents = async () => ({
+      agents: [{ address: 'CIGNORED', scope: scope() }],
+    })
+    const d = await discoverOwnerScopes({ owner: OWNER, ...s })
+    expect(d.agents).toEqual([])
+    expect(d.status).toBe('complete')
+    expect(d.hints.vaultVerifiedCount).toBe(0)
+
+    const s2 = seams({ clientResult: client({ status: 'complete', agents: [] }) })
+    s2.discoverVaultAgents = async () => [{ agent: 'CALIAS', scope: scope() }]
+    const d2 = await discoverOwnerScopes({ owner: OWNER, ...s2 })
+    expect(d2.agents).toEqual([])
+    expect(d2.status).toBe('complete')
+    expect(d2.hints.vaultVerifiedCount).toBe(0)
+  })
+
   it('runs the router and registry reads in parallel without exceeding eight RPCs', async () => {
     let active = 0
     let peak = 0

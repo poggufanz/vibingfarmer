@@ -51,23 +51,18 @@ function emptyEnvelope(networkId, owner) {
 }
 
 function normalizeVaultDiscovery(result) {
-  const entries = Array.isArray(result)
-    ? result
-    : Array.isArray(result?.agents)
-      ? result.agents
-      : []
   const addresses = []
   const verifiedScopes = new Map()
-  for (const entry of entries) {
+  if (!Array.isArray(result)) return { addresses, verifiedScopes }
+  for (const entry of result) {
     if (typeof entry === 'string') {
       addresses.push(entry)
       continue
     }
-    if (!entry || typeof entry !== 'object') continue
-    const address = entry.address ?? entry.agent ?? entry.agentAddress
-    if (!address) continue
-    addresses.push(address)
-    if (entry.scope != null) verifiedScopes.set(address, entry.scope)
+    if (!entry || typeof entry !== 'object' || typeof entry.address !== 'string') continue
+    if (!entry.address) continue
+    addresses.push(entry.address)
+    if (entry.scope != null) verifiedScopes.set(entry.address, entry.scope)
   }
   return { addresses, verifiedScopes }
 }

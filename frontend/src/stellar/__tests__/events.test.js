@@ -443,6 +443,26 @@ describe('discoverAgentsFromVault — bounded, abortable holder verification', (
     expect(result).toEqual([{ address: addresses[0], scope: scopes[addresses[0]] }])
   })
 
+  it('only includeScopes returns verified scope details; legacy option aliases are ignored', async () => {
+    const records = vaultDepositRecords(1)
+    const [address] = records.map((record) => decodeEvent(record).data.holder)
+    const scopeOf = { owner: 'GOWNER', target: 'CVAULT', expiry: 777 }
+    const server = {
+      getLatestLedger: vi.fn(async () => ({ sequence: 1_000 })),
+      getEvents: vi.fn(async () => ({ events: records })),
+    }
+    const readScope = vi.fn(async () => scopeOf)
+    await expect(
+      discoverAgentsFromVault('GOWNER', { server, readScope, returnDetails: true })
+    ).resolves.toEqual([address])
+    await expect(
+      discoverAgentsFromVault('GOWNER', { server, readScope, withScopes: true })
+    ).resolves.toEqual([address])
+    await expect(
+      discoverAgentsFromVault('GOWNER', { server, readScope, includeScopes: true })
+    ).resolves.toEqual([{ address, scope: scopeOf }])
+  })
+
   it('paginates vault_deposit events through cursor pages with the request limit', async () => {
     const records = vaultDepositRecords(3)
     const addresses = records.map((record) => decodeEvent(record).data.holder)
