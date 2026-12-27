@@ -1258,7 +1258,9 @@ export function createConcreteBaseRecoveryOperations({
       return recoveryOperationResult('held', 'base-deposit-owner-action-custody-unproven');
     }
     const status = userOpHash && transactionHash ? 'failed' : 'blocked';
-    const reasonCode = status === 'failed' ? 'base-deposit-failed-kernel-custody' : 'mandate_inactive';
+    const reasonCode = status === 'failed'
+      ? 'base-deposit-failed-kernel-custody'
+      : (context.reasonCode ?? 'mandate_inactive');
     try {
       baseEvidenceOutbox.enqueue({
         identity: context.identity,
@@ -1281,7 +1283,7 @@ export function createConcreteBaseRecoveryOperations({
         },
         observedAt: now(),
       });
-      return recoveryOperationResult('owner_action_required', 'base-deposit-failed-kernel-custody', transactionHash);
+      return recoveryOperationResult('owner_action_required', reasonCode, transactionHash);
     } catch {
       return recoveryOperationResult('held', 'base-deposit-owner-action-projection-retryable');
     }
@@ -1303,13 +1305,10 @@ export function createConcreteBaseRecoveryOperations({
       typeof authority.sessionPrivateKey !== 'string' ||
       typeof authority.serializedApproval !== 'string'
     ) {
-      const projected = await projectBaseDepositOwnerAction({
+      return projectBaseDepositOwnerAction({
         ...context,
         reasonCode: 'mandate_inactive',
       });
-      return projected?.state === 'held'
-        ? projected
-        : recoveryOperationResult('owner_action_required', 'mandate_inactive');
     }
     const orchestrator = buildMandateActivator(authority.sessionPrivateKey);
     if (typeof orchestrator?.dispatchDeposits !== 'function') {

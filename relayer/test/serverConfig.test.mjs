@@ -2406,7 +2406,7 @@ describe('Task 14 bounded Base recovery startup composition', () => {
     const result = await operations.projectBaseDepositOwnerAction(recoveryCctpContext({ bundle }));
     expect(result).toMatchObject({
       state: 'owner_action_required',
-      reasonCode: 'base-deposit-failed-kernel-custody',
+      reasonCode: 'mandate_inactive',
     });
     expect(enqueue).toHaveBeenCalledWith(
       expect.objectContaining({
