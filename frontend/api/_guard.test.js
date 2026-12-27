@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { applyCors, clientIp, rateLimit } from './_guard.js'
+import { applyCors, clientIp, rateLimit, _test } from './_guard.js'
 
 const mockRes = () => {
   const res = { statusCode: 200, headers: {}, body: null }
@@ -127,5 +127,32 @@ describe('applyCors origin resolution', () => {
       })
     ).toBe(false)
     expect(res.statusCode).toBe(503)
+  })
+
+  it('bounds active rate-limit buckets to MAX_BUCKETS even when none have expired', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    try {
+      _test.buckets.clear()
+      const reqFor = (i) => ({
+        headers: { 'x-real-ip': `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` },
+      })
+      for (let i = 0; i < _test.MAX_BUCKETS; i += 1) {
+        expect(rateLimit(reqFor(i), mockRes(), { bucket: 'bounded', max: 1 })).toBe(true)
+      }
+      expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
+      const overflowRes = mockRes()
+      expect(rateLimit(reqFor(_test.MAX_BUCKETS), overflowRes, { bucket: 'bounded', max: 1 })).toBe(
+        false
+      )
+      expect(overflowRes.statusCode).toBe(503)
+      expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
+      const existingRes = mockRes()
+      expect(rateLimit(reqFor(0), existingRes, { bucket: 'bounded', max: 1 })).toBe(false)
+      expect(existingRes.statusCode).toBe(429)
+    } finally {
+      _test.buckets.clear()
+      vi.useRealTimers()
+    }
   })
 })

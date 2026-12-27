@@ -169,10 +169,17 @@ export function rateLimit(req, res, { max = 30, windowMs = 60_000, bucket = 'def
     return false
   }
   const now = Date.now()
-  if (_buckets.size > MAX_BUCKETS) prune(now)
   const key = `${bucket}:${ip}`
   const entry = _buckets.get(key)
   if (!entry || now >= entry.resetAt) {
+    if (entry) _buckets.delete(key)
+    if (_buckets.size >= MAX_BUCKETS) {
+      prune(now)
+      if (_buckets.size >= MAX_BUCKETS) {
+        sendServiceUnavailable(res)
+        return false
+      }
+    }
     _buckets.set(key, { count: 1, resetAt: now + windowMs })
     return true
   }
@@ -188,4 +195,11 @@ export function rateLimit(req, res, { max = 30, windowMs = 60_000, bucket = 'def
   return true
 }
 
-export const _test = { hasPagesEnv, runtimeEnv, runtimeValue, isValidIp }
+export const _test = {
+  hasPagesEnv,
+  runtimeEnv,
+  runtimeValue,
+  isValidIp,
+  buckets: _buckets,
+  MAX_BUCKETS,
+}
