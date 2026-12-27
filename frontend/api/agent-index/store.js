@@ -47,7 +47,27 @@ import {
 export const D1_TOTAL_BIND_PARAMETER_LIMIT = 100
 // Network-scoped address queries reserve one D1 bind for networkId.
 export const D1_NETWORK_SCOPED_ADDRESS_CHUNK_SIZE = D1_TOTAL_BIND_PARAMETER_LIMIT - 1
+// Owner-scoped page queries reserve two binds: networkId and owner.
+const D1_OWNER_SCOPED_PAGE_CHUNK_SIZE = D1_TOTAL_BIND_PARAMETER_LIMIT - 2
 export const MAX_BASE_CHILD_BATCH_SIZE = 16
+
+function uniquePageKeys(values, field) {
+  if (values === undefined) return []
+  if (!Array.isArray(values)) throw new Error(`${field} must be an array`)
+  return [...new Set(values.filter((value) => typeof value === 'string' && value.length > 0))]
+}
+
+function pageKeyChunks(values) {
+  const chunks = []
+  for (let offset = 0; offset < values.length; offset += D1_OWNER_SCOPED_PAGE_CHUNK_SIZE) {
+    chunks.push(values.slice(offset, offset + D1_OWNER_SCOPED_PAGE_CHUNK_SIZE))
+  }
+  return chunks
+}
+
+function compareString(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
 
 function baseRecoveryLeaseTokenDigest(token) {
   return createHash('sha256').update(token).digest('hex')
@@ -1097,18 +1117,64 @@ export function createAgentIndexStore(db, { enableLegacyBaseChildWrites = false 
     return parseBaseChildRow(row)
   }
 
-  async function readOwnerBaseChildIntents({ networkId, owner }) {
+  async function readOwnerBaseChildIntents({ networkId, owner, agentAddresses, allocationIds }) {
     if (!networkId || !owner)
       throw new Error('readOwnerBaseChildIntents requires networkId and owner')
-    const { results } = await db
-      .prepare(
-        `SELECT * FROM base_child_intents
-         WHERE network_id = ? AND owner_address = ?
-         ORDER BY created_at ASC, binding_id ASC, allocation_id ASC, child_id ASC`
+    if (agentAddresses === undefined && allocationIds === undefined) {
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM base_child_intents
+           WHERE network_id = ? AND owner_address = ?
+           ORDER BY created_at ASC, binding_id ASC, allocation_id ASC, child_id ASC`
+        )
+        .bind(networkId, owner)
+        .all()
+      return (results ?? []).map(parseBaseChildRow)
+    }
+    const agents = uniquePageKeys(agentAddresses, 'agentAddresses')
+    const allocations = uniquePageKeys(allocationIds, 'allocationIds')
+    const rowsByKey = new Map()
+    const collect = (results) => {
+      for (const row of results ?? []) {
+        rowsByKey.set(
+          `${row.network_id}\u0000${row.binding_id}\u0000${row.allocation_id}\u0000${row.child_id}`,
+          row
+        )
+      }
+    }
+    for (const chunk of pageKeyChunks(agents)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM base_child_intents
+           WHERE network_id = ? AND owner_address = ? AND agent_address IN (${placeholders})
+           ORDER BY created_at ASC, binding_id ASC, allocation_id ASC, child_id ASC`
+        )
+        .bind(networkId, owner, ...chunk)
+        .all()
+      collect(results)
+    }
+    for (const chunk of pageKeyChunks(allocations)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM base_child_intents
+           WHERE network_id = ? AND owner_address = ? AND allocation_id IN (${placeholders})
+           ORDER BY created_at ASC, binding_id ASC, allocation_id ASC, child_id ASC`
+        )
+        .bind(networkId, owner, ...chunk)
+        .all()
+      collect(results)
+    }
+    return [...rowsByKey.values()]
+      .sort(
+        (a, b) =>
+          Number(a.created_at) - Number(b.created_at) ||
+          compareString(a.binding_id, b.binding_id) ||
+          compareString(a.allocation_id, b.allocation_id) ||
+          compareString(a.child_id, b.child_id)
       )
-      .bind(networkId, owner)
-      .all()
-    return (results ?? []).map(parseBaseChildRow)
+      .map(parseBaseChildRow)
   }
 
   async function readBaseChildIntentBatch(idempotencyKey) {
@@ -1902,18 +1968,155 @@ export function createAgentIndexStore(db, { enableLegacyBaseChildWrites = false 
     return parseAssociationRow(row)
   }
 
-  async function readOwnerRunAllocations({ networkId, owner }) {
+  async function readOwnerRunAllocations({ networkId, owner, agentAddresses, allocationIds }) {
     if (!networkId || !owner)
       throw new Error('readOwnerRunAllocations requires networkId and owner')
-    const { results } = await db
+    if (agentAddresses === undefined && allocationIds === undefined) {
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM agent_run_allocations
+           WHERE network_id = ? AND owner_address = ?
+           ORDER BY created_at ASC, id ASC`
+        )
+        .bind(networkId, owner)
+        .all()
+      return (results ?? []).map(parseAssociationRow)
+    }
+    const agents = uniquePageKeys(agentAddresses, 'agentAddresses')
+    const allocations = uniquePageKeys(allocationIds, 'allocationIds')
+    const rowsById = new Map()
+    const collect = (results) => {
+      for (const row of results ?? []) rowsById.set(row.id, row)
+    }
+    for (const chunk of pageKeyChunks(agents)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM agent_run_allocations
+           WHERE network_id = ? AND owner_address = ? AND bridge_agent_address IN (${placeholders})
+           ORDER BY created_at ASC, id ASC`
+        )
+        .bind(networkId, owner, ...chunk)
+        .all()
+      collect(results)
+    }
+    for (const chunk of pageKeyChunks(allocations)) {
+      const placeholders = chunk.map(() => '?').join(',')
+      const { results } = await db
+        .prepare(
+          `SELECT * FROM agent_run_allocations
+           WHERE network_id = ? AND owner_address = ? AND id IN (${placeholders})
+           ORDER BY created_at ASC, id ASC`
+        )
+        .bind(networkId, owner, ...chunk)
+        .all()
+      collect(results)
+    }
+    return [...rowsById.values()]
+      .sort((a, b) => Number(a.created_at) - Number(b.created_at) || compareString(a.id, b.id))
+      .map(parseAssociationRow)
+  }
+
+  async function readOwnerAssociationIntegrity({ networkId, owner }) {
+    if (!networkId || !owner)
+      throw new Error('readOwnerAssociationIntegrity requires networkId and owner')
+    const invalidRow = await db
       .prepare(
-        `SELECT * FROM agent_run_allocations
+        `SELECT 1 AS violation FROM base_child_intents
          WHERE network_id = ? AND owner_address = ?
-         ORDER BY created_at ASC, id ASC`
+           AND (json_valid(intent_json) = 0 OR json_valid(lifecycle_evidence_json) = 0)
+         LIMIT 1`
       )
       .bind(networkId, owner)
-      .all()
-    return (results ?? []).map(parseAssociationRow)
+      .first()
+    if (invalidRow) {
+      return {
+        ok: false,
+        invalidAuthoritativeJson: true,
+        orphanAuthoritative: false,
+        orphanLegacy: false,
+        duplicateAuthoritativeAllocation: false,
+        conflictingAuthoritativeLegacy: false,
+      }
+    }
+    const [orphanAuthoritative, orphanLegacy, duplicateAuthoritativeAllocation, conflict] =
+      await Promise.all([
+        db
+          .prepare(
+            `SELECT 1 AS violation FROM base_child_intents i
+             WHERE i.network_id = ? AND i.owner_address = ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM agent_memberships m
+                 WHERE m.network_id = i.network_id
+                   AND m.agent_address = i.agent_address
+                   AND m.owner_address = i.owner_address
+               )
+             LIMIT 1`
+          )
+          .bind(networkId, owner)
+          .first(),
+        db
+          .prepare(
+            `SELECT 1 AS violation FROM agent_run_allocations a
+             WHERE a.network_id = ? AND a.owner_address = ?
+               AND a.association_source = 'relayer-attested'
+               AND NOT EXISTS (
+                 SELECT 1 FROM agent_memberships m
+                 WHERE m.network_id = a.network_id
+                   AND m.agent_address = a.bridge_agent_address
+                   AND m.owner_address = a.owner_address
+               )
+             LIMIT 1`
+          )
+          .bind(networkId, owner)
+          .first(),
+        db
+          .prepare(
+            `SELECT 1 AS violation FROM base_child_intents
+             WHERE network_id = ? AND owner_address = ?
+             GROUP BY allocation_id
+             HAVING COUNT(*) > 1
+             LIMIT 1`
+          )
+          .bind(networkId, owner)
+          .first(),
+        db
+          .prepare(
+            `SELECT 1 AS violation
+             FROM base_child_intents i
+             JOIN agent_run_allocations a
+               ON a.id = i.allocation_id
+              AND a.network_id = i.network_id
+              AND a.owner_address = i.owner_address
+             WHERE i.network_id = ? AND i.owner_address = ?
+               AND a.association_source = 'relayer-attested'
+               AND (
+                 a.run_id IS NOT json_extract(i.intent_json, '$.runId')
+                 OR a.bridge_agent_address IS NOT i.agent_address
+                 OR lower(a.base_child_address) IS NOT lower(json_extract(i.intent_json, '$.poolAddress'))
+                 OR a.token IS NOT json_extract(i.intent_json, '$.token')
+                 OR a.units IS NOT json_extract(i.intent_json, '$.units')
+                 OR a.decimals IS NOT json_extract(i.intent_json, '$.decimals')
+                 OR a.proxy_target IS NOT json_extract(i.intent_json, '$.proxyTarget')
+                 OR a.job_id IS NOT json_extract(i.intent_json, '$.baseJobId')
+                 OR a.grant_tx_hash IS NOT json_extract(i.intent_json, '$.grantTxHash')
+                 OR lower(a.kernel_address) IS NOT lower(json_extract(i.intent_json, '$.kernelAddress'))
+                 OR a.mandate_binding_id IS NOT i.binding_id
+                 OR a.mandate_binding_hash IS NOT json_extract(i.intent_json, '$.bindingHash')
+               )
+             LIMIT 1`
+          )
+          .bind(networkId, owner)
+          .first(),
+      ])
+    return {
+      ok: !(orphanAuthoritative || orphanLegacy || duplicateAuthoritativeAllocation || conflict),
+      invalidAuthoritativeJson: false,
+      orphanAuthoritative: Boolean(orphanAuthoritative),
+      orphanLegacy: Boolean(orphanLegacy),
+      duplicateAuthoritativeAllocation: Boolean(duplicateAuthoritativeAllocation),
+      conflictingAuthoritativeLegacy: Boolean(conflict),
+    }
   }
 
   async function hasAssociationEvent({ idempotencyKey }) {
@@ -2504,6 +2707,7 @@ export function createAgentIndexStore(db, { enableLegacyBaseChildWrites = false 
     upsertRunAllocation,
     readRunAllocation,
     readOwnerRunAllocations,
+    readOwnerAssociationIntegrity,
     hasAssociationEvent,
     commitAssociation,
     readOwnerMemberships,

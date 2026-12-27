@@ -145,6 +145,7 @@ describe('createAgentIndexStore', () => {
         'upsertRunAllocation',
         'readRunAllocation',
         'readOwnerRunAllocations',
+        'readOwnerAssociationIntegrity',
         'hasAssociationEvent',
         'commitAssociation',
         'readOwnerMemberships',
@@ -2917,5 +2918,260 @@ describe('Task 9 authoritative Base child recovery store', () => {
       UPDATE base_child_phase_projection SET evidence_json = '{"burnUnits7":"1"}';
     `)
     await expect(store.readBaseChildRecoveryBundle(identity)).rejects.toThrow(/digest|evidence/i)
+  })
+})
+
+describe('page-bounded owner association readers', () => {
+  function insertLegacyChild({ agent, suffix, createdAt }) {
+    db._raw
+      .prepare(
+        `INSERT INTO base_child_intents
+           (network_id, binding_id, allocation_id, child_id, owner_address, agent_address,
+            intent_digest, intent_json, token, units, decimals, lifecycle_sequence,
+            lifecycle_status, lifecycle_evidence_json, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        NETWORK,
+        `binding-${suffix}`,
+        `alloc-${suffix}`,
+        `child-${suffix}`,
+        'GOWNER1',
+        agent,
+        `digest-${suffix}`,
+        JSON.stringify({ runId: `run-${suffix}` }),
+        'USDC',
+        '1000000',
+        6,
+        0,
+        'planned',
+        '{}',
+        createdAt,
+        createdAt
+      )
+  }
+
+  function allocation({ allocationId, agent, suffix }) {
+    return {
+      allocationId,
+      networkId: NETWORK,
+      runId: `run-${suffix}`,
+      ownerAddress: 'GOWNER1',
+      bridgeAgentAddress: agent,
+      poolAddress: '0x1111111111111111111111111111111111111111',
+      amount: { token: 'USDC', units: '1000000', decimals: 6 },
+      proxyTarget: 'aave-v3',
+      baseJobId: `job-${suffix}`,
+      txHash: null,
+      executionStatus: 'accepted',
+      custodyLocation: 'in-transit',
+      grantTxHash: `grant-${suffix}`,
+      kernelAddress: '0x2222222222222222222222222222222222222222',
+      mandateBindingId: `binding-${suffix}`,
+      mandateBindingHash: `hash-${suffix}`,
+      associationSource: 'relayer-attested',
+      reportedAt: 1000,
+      scopeCheckedAt: 999,
+    }
+  }
+
+  it('returns only page-selected intents and allocations, preserving owner order', async () => {
+    insertLegacyChild({ agent: 'CAGENT1', suffix: '1', createdAt: 2 })
+    insertLegacyChild({ agent: 'CAGENT2', suffix: '2', createdAt: 1 })
+    insertLegacyChild({ agent: 'CAGENT3', suffix: '3', createdAt: 3 })
+    await store.commitAssociation({
+      association: allocation({ allocationId: 'alloc-a', agent: 'CAGENT1', suffix: 'a' }),
+      idempotencyKey: 'page-a',
+    })
+    await store.commitAssociation({
+      association: allocation({ allocationId: 'alloc-b', agent: 'CAGENT2', suffix: 'b' }),
+      idempotencyKey: 'page-b',
+    })
+    await store.commitAssociation({
+      association: allocation({ allocationId: 'alloc-c', agent: 'CAGENT3', suffix: 'c' }),
+      idempotencyKey: 'page-c',
+    })
+
+    await expect(
+      store.readOwnerBaseChildIntents({
+        networkId: NETWORK,
+        owner: 'GOWNER1',
+        agentAddresses: ['CAGENT2'],
+      })
+    ).resolves.toMatchObject([{ bindingId: 'binding-2', allocationId: 'alloc-2' }])
+    await expect(
+      store.readOwnerBaseChildIntents({
+        networkId: NETWORK,
+        owner: 'GOWNER1',
+        agentAddresses: ['CAGENT3', 'CAGENT1'],
+      })
+    ).resolves.toMatchObject([
+      { bindingId: 'binding-1', allocationId: 'alloc-1' },
+      { bindingId: 'binding-3', allocationId: 'alloc-3' },
+    ])
+    await expect(
+      store.readOwnerBaseChildIntents({
+        networkId: NETWORK,
+        owner: 'GOWNER1',
+        agentAddresses: [],
+        allocationIds: [],
+      })
+    ).resolves.toEqual([])
+    await expect(
+      store.readOwnerRunAllocations({
+        networkId: NETWORK,
+        owner: 'GOWNER1',
+        agentAddresses: ['CAGENT2', 'CAGENT3'],
+      })
+    ).resolves.toMatchObject([{ allocationId: 'alloc-b' }, { allocationId: 'alloc-c' }])
+    await expect(
+      store.readOwnerRunAllocations({
+        networkId: NETWORK,
+        owner: 'GOWNER1',
+        agentAddresses: [],
+      })
+    ).resolves.toEqual([])
+  })
+
+  it('chunks page address queries under the D1 bind limit', async () => {
+    const bindCounts = []
+    const realPrepare = db.prepare
+    const observedDb = {
+      ...db,
+      prepare(sql) {
+        return {
+          bind: (...args) => {
+            bindCounts.push(args.length)
+            return realPrepare(sql).bind(...args)
+          },
+        }
+      },
+      batch: db.batch,
+      _raw: db._raw,
+    }
+    const observedStore = createAgentIndexStore(observedDb, { enableLegacyBaseChildWrites: true })
+    const agents = Array.from({ length: 205 }, (_, index) => `CAGENT${index}`)
+    await expect(
+      observedStore.readOwnerBaseChildIntents({
+        networkId: NETWORK,
+        owner: 'GOWNER1',
+        agentAddresses: agents,
+      })
+    ).resolves.toEqual([])
+    expect(bindCounts.length).toBeGreaterThan(1)
+    expect(Math.max(...bindCounts)).toBeLessThanOrEqual(100)
+  })
+
+  it('detects owner-wide orphan, duplicate, and dual-write conflict invariants', async () => {
+    await expect(
+      store.readOwnerAssociationIntegrity({ networkId: NETWORK, owner: 'GOWNER1' })
+    ).resolves.toMatchObject({ ok: true })
+
+    insertLegacyChild({ agent: 'CORPHAN', suffix: 'orphan', createdAt: 1 })
+    await expect(
+      store.readOwnerAssociationIntegrity({ networkId: NETWORK, owner: 'GOWNER1' })
+    ).resolves.toMatchObject({ ok: false, orphanAuthoritative: true })
+    db._raw.exec(`DELETE FROM base_child_intents`)
+
+    await store.commitAssociation({
+      association: allocation({ allocationId: 'alloc-orphan', agent: 'CORPHAN', suffix: 'o' }),
+      idempotencyKey: 'orphan-legacy',
+    })
+    await expect(
+      store.readOwnerAssociationIntegrity({ networkId: NETWORK, owner: 'GOWNER1' })
+    ).resolves.toMatchObject({ ok: false, orphanLegacy: true })
+    db._raw.exec(`DELETE FROM agent_run_allocations; DELETE FROM agent_association_events;`)
+
+    insertLegacyChild({ agent: 'CAGENT1', suffix: 'dup-a', createdAt: 1 })
+    db._raw
+      .prepare(
+        `INSERT INTO base_child_intents
+           (network_id, binding_id, allocation_id, child_id, owner_address, agent_address,
+            intent_digest, intent_json, token, units, decimals, lifecycle_sequence,
+            lifecycle_status, lifecycle_evidence_json, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        NETWORK,
+        'other-binding',
+        'alloc-dup-a',
+        'child-dup-b',
+        'GOWNER1',
+        'CAGENT1',
+        'digest-dup-b',
+        '{"runId":"run-dup-a"}',
+        'USDC',
+        '1000000',
+        6,
+        0,
+        'planned',
+        '{}',
+        2,
+        2
+      )
+    await expect(
+      store.readOwnerAssociationIntegrity({ networkId: NETWORK, owner: 'GOWNER1' })
+    ).resolves.toMatchObject({ ok: false, duplicateAuthoritativeAllocation: true })
+    db._raw.exec(`DELETE FROM base_child_intents`)
+
+    await store.upsertMembership(membership({ agentAddress: 'CAGENT1', ownerAddress: 'GOWNER1' }))
+    await store.upsertMembership(membership({ agentAddress: 'CAGENT2', ownerAddress: 'GOWNER1' }))
+    db._raw
+      .prepare(
+        `INSERT INTO base_child_intents
+           (network_id, binding_id, allocation_id, child_id, owner_address, agent_address,
+            intent_digest, intent_json, token, units, decimals, lifecycle_sequence,
+            lifecycle_status, lifecycle_evidence_json, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+      )
+      .run(
+        NETWORK,
+        'binding-conflict',
+        'alloc-conflict',
+        'child-conflict',
+        'GOWNER1',
+        'CAGENT1',
+        'digest-conflict',
+        JSON.stringify({
+          token: 'USDC',
+          units: '1000000',
+          decimals: 6,
+          poolAddress: '0x1111111111111111111111111111111111111111',
+          proxyTarget: 'aave-v3',
+          minShares: '0',
+          runId: 'run-conflict',
+          grantTxHash: 'grant-conflict',
+          kernelAddress: '0x2222222222222222222222222222222222222222',
+          bindingHash: 'hash-conflict',
+          baseJobId: 'job-conflict',
+        }),
+        'USDC',
+        '1000000',
+        6,
+        0,
+        'planned',
+        '{}',
+        1,
+        1
+      )
+    await store.commitAssociation({
+      association: {
+        ...allocation({
+          allocationId: 'alloc-conflict',
+          agent: 'CAGENT2',
+          suffix: 'conflict',
+        }),
+        poolAddress: '0x1111111111111111111111111111111111111111',
+        baseJobId: 'job-conflict',
+        grantTxHash: 'grant-conflict',
+        mandateBindingId: 'binding-conflict',
+        mandateBindingHash: 'hash-conflict',
+        kernelAddress: '0x2222222222222222222222222222222222222222',
+      },
+      idempotencyKey: 'conflict-legacy',
+    })
+    await expect(
+      store.readOwnerAssociationIntegrity({ networkId: NETWORK, owner: 'GOWNER1' })
+    ).resolves.toMatchObject({ ok: false, conflictingAuthoritativeLegacy: true })
   })
 })
