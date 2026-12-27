@@ -490,3 +490,21 @@ describe('/api/faucet body validation', () => {
     log.mockRestore()
   })
 })
+
+describe('/api/faucet amount validation', () => {
+  const TO = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
+
+  it.each(['abc', 1.5, '1.5', ' 5', {}, -1])(
+    'returns 400 for invalid amount %j instead of a 502',
+    async (amount) => {
+      process.env.VF_FAUCET_SECRET = 'SSECRET'
+      process.env.SOROBAN_TOKEN_ADDRESS = 'CTOKEN'
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const res = mockRes()
+      await handler(mockReq({ action: 'dispense', to: TO, amount }), res)
+      expect(res.statusCode).toBe(400)
+      expect(JSON.parse(res.body)).toEqual({ error: 'Invalid amount' })
+      log.mockRestore()
+    }
+  )
+})

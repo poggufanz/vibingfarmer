@@ -182,13 +182,28 @@ export async function reserveSpendDurable(to, amount, { db, now = Date.now() } =
   return { ok: true }
 }
 
+function parseAmount(amount) {
+  try {
+    if (typeof amount === 'number') {
+      if (!Number.isSafeInteger(amount) || amount < 0) return null
+      return BigInt(amount)
+    }
+    if (typeof amount === 'string') return /^\d+$/.test(amount) ? BigInt(amount) : null
+    if (typeof amount === 'bigint') return amount >= 0n ? amount : null
+    return null
+  } catch {
+    return null
+  }
+}
+
+function clampAmount(value) {
+  if (value <= 0n) return DEFAULT_BASE_UNITS
+  return value > CAP_BASE_UNITS ? CAP_BASE_UNITS : value
+}
+
 /** Effective dispensed amount: clamp to [_, CAP_BASE_UNITS], default when unset/non-positive. */
 export function effectiveAmount(amount) {
-  return amount && BigInt(amount) > 0n
-    ? BigInt(amount) > CAP_BASE_UNITS
-      ? CAP_BASE_UNITS
-      : BigInt(amount)
-    : DEFAULT_BASE_UNITS
+  return clampAmount(parseAmount(amount) ?? 0n)
 }
 
 /**
@@ -383,7 +398,11 @@ export default async function handler(req, res) {
     const isC = mod.StrKey.isValidContract(body.to)
     const isG = mod.StrKey.isValidEd25519PublicKey(body.to)
     if (!isC && !isG) return bad(res, 'Invalid recipient')
-    if (!(await reserveSpend(req, res, body.to, effectiveAmount(body.amount)))) return
+    const hasAmount = body.amount !== undefined && body.amount !== null
+    const parsedAmount = hasAmount ? parseAmount(body.amount) : 0n
+    if (hasAmount && parsedAmount === null) return bad(res, 'Invalid amount')
+    const amount = clampAmount(parsedAmount ?? 0n)
+    if (!(await reserveSpend(req, res, body.to, amount))) return
     const sdk = {
       Keypair: mod.Keypair,
       TransactionBuilder: mod.TransactionBuilder,
@@ -398,7 +417,7 @@ export default async function handler(req, res) {
       secret,
       token,
       to: body.to,
-      amount: body.amount,
+      amount,
       passphrase: PASSPHRASE(req),
       sdk,
       rpcServer,
