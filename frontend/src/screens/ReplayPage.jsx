@@ -35,6 +35,21 @@ const fmtUsdc = (raw) => `${toDisplay(raw).toLocaleString()} USDC`
 const fmtSeed = (seed) => `${seed} (0x${Number(seed).toString(16).toUpperCase()})`
 const fmtSigned = (value, digits) => `${value < 0 ? MINUS : '+'}${Math.abs(value).toFixed(digits)}`
 
+function provenanceFields(ground, mc) {
+  const source = mc?.provenance && typeof mc.provenance === 'object' ? mc.provenance : {}
+  return {
+    signalBlock: source.signalBlock ?? ground?.signalBlock ?? null,
+    chainId: source.chainId ?? ground?.chainId ?? null,
+    depegDate: ground?.depegDate ?? source.depegDate ?? null,
+  }
+}
+
+function formatSignalBlock(value) {
+  if (value == null) return null
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? numeric.toLocaleString() : null
+}
+
 // Same lamp vocabulary as Explorer. Stale reads "Out of date" here so the pill never repeats the
 // notice's own "Stale" label inside the open drawer.
 const READ_TONE = {
@@ -401,6 +416,8 @@ function OutcomePlate({ ground, mc }) {
   const iterations = Number(mc.assumptions?.iterations)
   const runs = Number.isFinite(iterations) ? iterations.toLocaleString() : null
   const amount = fmtUsdc(ground.amountInUsdc)
+  const provenance = provenanceFields(ground, mc)
+  const signalBlock = formatSignalBlock(provenance.signalBlock) ?? 'Unavailable'
 
   return (
     <section className="rp-plate" aria-labelledby="rp-outcome">
@@ -410,8 +427,8 @@ function OutcomePlate({ ground, mc }) {
         </h2>
         {runs && <span className="rp-count">{runs} simulated reactions</span>}
         <p className="rp-plate__lede">
-          Swapping {amount} for WETH at block {Number(mc.provenance.signalBlock).toLocaleString()}.
-          Each leg shows what the same swap would have returned at a different reaction delay.
+          Swapping {amount} for WETH at block {signalBlock}. Each leg shows what the same swap would
+          have returned at a different reaction delay.
         </p>
       </div>
       <Verdict agent={agent} median={band[1]} />
@@ -450,7 +467,9 @@ function FactGroup({ title, rows }) {
 }
 
 function AssumptionsPlate({ ground, mc }) {
-  const { assumptions, provenance } = mc
+  const { assumptions } = mc
+  const provenance = provenanceFields(ground, mc)
+  const signalBlock = formatSignalBlock(provenance.signalBlock)
   return (
     <section className="rp-plate" aria-labelledby="rp-assumptions">
       <div className="rp-plate__head">
@@ -466,9 +485,9 @@ function AssumptionsPlate({ ground, mc }) {
           title="Swap"
           rows={[
             ['Amount in', fmtUsdc(ground.amountInUsdc)],
-            ['Signal block', `#${Number(provenance.signalBlock).toLocaleString()}`],
-            ['Chain ID', provenance.chainId],
-            ['Depeg date', provenance.depegDate],
+            ['Signal block', signalBlock ? `#${signalBlock}` : 'Unavailable'],
+            ['Chain ID', provenance.chainId ?? 'Unavailable'],
+            ['Depeg date', provenance.depegDate ?? 'Unavailable'],
           ]}
         />
         <FactGroup
@@ -522,8 +541,9 @@ export default function ReplayPage({ replayRead } = {}) {
   const loading = state === 'loading'
   const hasBothPayloads = Boolean(ground && mc)
   const canRenderPayload = ['current', 'confirmed', 'stale', 'partial'].includes(state)
-  const signalBlock = mc?.provenance?.signalBlock ?? ground?.signalBlock
-  const depegDate = ground?.depegDate ?? mc?.provenance?.depegDate
+  const provenance = provenanceFields(ground, mc)
+  const signalBlock = provenance.signalBlock
+  const depegDate = provenance.depegDate
 
   return (
     <div className="rp-page">

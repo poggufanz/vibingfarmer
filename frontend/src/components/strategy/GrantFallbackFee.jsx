@@ -6,6 +6,17 @@
 import { useEffect, useState } from 'react'
 import { estimateGrantFallbackFee } from '../../stellar/grantFeeEstimate.js'
 
+function serializeBudgets(budgets) {
+  try {
+    const json = JSON.stringify(budgets ?? null, (_key, value) =>
+      typeof value === 'bigint' ? value.toString() : value
+    )
+    return typeof json === 'string' ? json : null
+  } catch {
+    return null
+  }
+}
+
 export default function GrantFallbackFee({
   owner,
   agentCount,
@@ -14,23 +25,34 @@ export default function GrantFallbackFee({
   estimate = estimateGrantFallbackFee,
 }) {
   const [state, setState] = useState({ status: 'loading', feeXlm: null })
-  const budgetsKey = JSON.stringify(budgets ?? null)
+  const budgetsKey = serializeBudgets(budgets)
 
   useEffect(() => {
     let dead = false
     setState({ status: 'loading', feeXlm: null })
+    if (budgetsKey === null) {
+      setState({ status: 'unavailable', feeXlm: null })
+      return () => {
+        dead = true
+      }
+    }
     let parsed = null
     try {
       parsed = JSON.parse(budgetsKey)
     } catch {
       parsed = null
     }
-    estimate({ owner, agentCount, budgets: parsed, durationSeconds }).then((out) => {
-      if (dead) return
-      setState(
-        out ? { status: 'ready', feeXlm: out.feeXlm } : { status: 'unavailable', feeXlm: null }
-      )
-    })
+    Promise.resolve()
+      .then(() => estimate({ owner, agentCount, budgets: parsed, durationSeconds }))
+      .then((out) => {
+        if (dead) return
+        setState(
+          out ? { status: 'ready', feeXlm: out.feeXlm } : { status: 'unavailable', feeXlm: null }
+        )
+      })
+      .catch(() => {
+        if (!dead) setState({ status: 'unavailable', feeXlm: null })
+      })
     return () => {
       dead = true
     }

@@ -63,10 +63,16 @@ function safeGet(key) {
 function parseJsonObject(raw) {
   try {
     const value = JSON.parse(raw)
-    return value !== null && typeof value === 'object' ? value : null
+    return value !== null && typeof value === 'object' && !Array.isArray(value) ? value : null
   } catch {
     return null
   }
+}
+
+function parseTimestampToken(raw) {
+  if (typeof raw !== 'string') return NaN
+  const token = raw.trim()
+  return token === '' ? NaN : Number(token)
 }
 
 /** agent suffix (lowercased, matching how the legacy cache key was written) of a v2 manual key,
@@ -99,7 +105,7 @@ function describeExitRules(key, now) {
 function describeLastTrip(key) {
   const owner = key.slice(PREFIX_LAST_TRIP.length)
   const raw = safeGet(key)
-  const ts = raw == null ? NaN : Number(raw)
+  const ts = raw == null ? NaN : parseTimestampToken(raw)
   if (!Number.isFinite(ts)) return { key, kind: 'lastExitTrip', owner, readable: false }
   return { key, kind: 'lastExitTrip', owner, readable: true, lastTrippedAt: ts }
 }
@@ -132,7 +138,7 @@ function describeExitInflight(key, now) {
   const raw = safeGet(key)
   // Value shape is `<epoch-ms>:<nonce>` (or a legacy bare timestamp) — see
   // agents/exitExecutor.js's own acquireExitLock, now deleted.
-  const ts = raw == null ? NaN : Number(String(raw).split(':')[0])
+  const ts = raw == null ? NaN : parseTimestampToken(String(raw).split(':')[0])
   if (!Number.isFinite(ts)) return { key, kind: 'exitInflight', agent, readable: false }
   const ageMs = now - ts
   return {

@@ -168,6 +168,32 @@ describe('classifyLifeboatAutomation', () => {
     expect(out.state).not.toBe('disarmed')
   })
 
+  it.each([NaN, Infinity, -Infinity, 'abc', '2000', {}])(
+    'is unavailable when mandateExpiry is present but non-finite (%s)',
+    (mandateExpiry) => {
+      const out = classifyLifeboatAutomation({
+        derisked: false,
+        mandateExpiry,
+        authority: 'GAUTH',
+        now: 1000 * 1000,
+      })
+      expect(out.state).toBe('unavailable')
+    }
+  )
+
+  it.each([NaN, Infinity, -Infinity, 'abc'])(
+    'is unavailable when now yields a non-finite clock (%s)',
+    (now) => {
+      const out = classifyLifeboatAutomation({
+        derisked: false,
+        mandateExpiry: 2000,
+        authority: 'GAUTH',
+        now,
+      })
+      expect(out.state).toBe('unavailable')
+    }
+  )
+
   it('is still engaged when derisked is confirmed true even without a readable mandateExpiry', () => {
     const out = classifyLifeboatAutomation({
       derisked: true,

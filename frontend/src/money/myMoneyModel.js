@@ -276,7 +276,20 @@ export function buildMyMoneyModel({
   // KNOWN zero total, and no doubt hiding in the unattributed (Base kernel idle) bucket — an
   // unavailable entry there means we can't be sure, and a known-positive entry there means it's
   // not actually empty.
-  const totalUnits = safeBigInt(md.confirmedTotal.amount.units)
+  const totalUnits = safeBigInt(md.confirmedTotal.amount?.units)
+  if (totalUnits === null) {
+    return finishModel({
+      state: 'unavailable',
+      owner,
+      money: md,
+      protection,
+      automation,
+      cache,
+      now,
+      problemAgents,
+      freshness: 'unavailable',
+    })
+  }
   const authoritativelyEmpty =
     freshness === 'current' &&
     discovery?.status === 'complete' &&

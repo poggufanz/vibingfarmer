@@ -93,6 +93,12 @@ describe('scanLegacyAutoExit', () => {
     expect(rows[0]).toMatchObject({ kind: 'exitRules', owner: 'GBAD', readable: false })
   })
 
+  it('marks a JSON array exit-rules value unreadable instead of a readable object', () => {
+    localStorage.setItem('yv_exit_rules_GARRAY', '[]')
+    const { rows } = scanLegacyAutoExit()
+    expect(rows[0]).toMatchObject({ kind: 'exitRules', owner: 'GARRAY', readable: false })
+  })
+
   it('detects yv_last_exit_trip_<owner> as a numeric timestamp', () => {
     localStorage.setItem('yv_last_exit_trip_GOWNER1', String(1234))
     const { rows } = scanLegacyAutoExit()
@@ -107,6 +113,12 @@ describe('scanLegacyAutoExit', () => {
   it('marks a non-numeric last-trip value as unreadable', () => {
     localStorage.setItem('yv_last_exit_trip_GOWNER1', 'garbage')
     const { rows } = scanLegacyAutoExit()
+    expect(rows[0]).toMatchObject({ kind: 'lastExitTrip', readable: false })
+  })
+
+  it.each(['', '   '])('marks a blank last-trip value (%j) unreadable', (raw) => {
+    localStorage.setItem('yv_last_exit_trip_GOWNER1', raw)
+    const { rows } = scanLegacyAutoExit({ now: 1000 })
     expect(rows[0]).toMatchObject({ kind: 'lastExitTrip', readable: false })
   })
 
@@ -165,6 +177,12 @@ describe('scanLegacyAutoExit', () => {
   it('marks a corrupt in-flight lock value as unreadable', () => {
     localStorage.setItem('vf_exit_inflight_CAGENT1', 'garbage:abc')
     const { rows } = scanLegacyAutoExit()
+    expect(rows[0]).toMatchObject({ kind: 'exitInflight', readable: false })
+  })
+
+  it.each([':abc', ' ', '   :abc'])('marks a blank in-flight timestamp (%j) unreadable', (raw) => {
+    localStorage.setItem('vf_exit_inflight_CAGENT1', raw)
+    const { rows } = scanLegacyAutoExit({ now: 1000 })
     expect(rows[0]).toMatchObject({ kind: 'exitInflight', readable: false })
   })
 

@@ -171,6 +171,14 @@ describe('toActiveGrantView — pure edge cases', () => {
   it('an unparseable amount is unavailable, never a throw', () => {
     expect(toActiveGrantView({ amount: 'not-units' }).state).toBe('unavailable')
   })
+
+  it.each([undefined, null, '', '   '])(
+    'a missing/null/blank amount is unavailable, never a confirmed zero (none)',
+    (amount) => {
+      expect(toActiveGrantView({ amount }).state).toBe('unavailable')
+      expect(toActiveGrantView({ amount }).state).not.toBe('none')
+    }
+  )
 })
 
 describe('grantCountdown / describeCountdown / estimateExpiryMs', () => {

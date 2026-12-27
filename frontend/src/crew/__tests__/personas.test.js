@@ -66,6 +66,12 @@ describe('assignCrewPersona', () => {
     })
   })
 
+  it('rejects whitespace-only network or address values', () => {
+    expect(legacyPersonaSlot('   ', ADDRESS_A)).toBeNull()
+    expect(legacyPersonaSlot('stellar-testnet', '   ')).toBeNull()
+    expect(presentationPersonaForAddress(null, '   ')).toBeNull()
+  })
+
   it('uses the hand-checked UTF-8 FNV-1a legacy slots for D1-proven addresses', () => {
     expect(legacyPersonaSlot('stellar-testnet', ADDRESS_A)).toBe(2)
     expect(legacyPersonaSlot('stellar-testnet', ADDRESS_B)).toBe(0)
@@ -186,4 +192,27 @@ describe('assignCrewPersona', () => {
       ).toEqual({ state: 'pending', reason: 'invalid-run-ordinal' })
     }
   )
+
+  it('keeps whitespace-only networkId/address discovery rows pending', () => {
+    expect(
+      assignCrewPersona({
+        networkId: 'stellar-testnet',
+        discoveryRow: {
+          address: '   ',
+          discoverySources: ['agent-index-api'],
+          runOrdinal: null,
+        },
+      })
+    ).toEqual({ state: 'pending', reason: 'missing-legacy-identity' })
+    expect(
+      assignCrewPersona({
+        networkId: '   ',
+        discoveryRow: {
+          address: ADDRESS_A,
+          discoverySources: ['agent-index-api'],
+          runOrdinal: null,
+        },
+      })
+    ).toEqual({ state: 'pending', reason: 'missing-legacy-identity' })
+  })
 })

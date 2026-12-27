@@ -69,6 +69,25 @@ function groupKeyFor(child) {
 
 const byString = (a, b) => (a < b ? -1 : a > b ? 1 : 0)
 
+function reportedAtMs(child) {
+  const value = Number(child.reportedAt ?? 0)
+  return Number.isFinite(value) ? value : -Infinity
+}
+
+function tieBreakKey(child) {
+  return `${canonicalJson(child)}:${String(child.reportedAt)}`
+}
+
+function shouldReplaceRepresentative(candidate, current) {
+  const candidateTime = reportedAtMs(candidate)
+  const currentTime = reportedAtMs(current)
+  if (candidateTime !== currentTime) return candidateTime > currentTime
+  const candidateTerminal = TERMINAL_BASE_STATUSES.has(candidate.executionStatus) ? 1 : 0
+  const currentTerminal = TERMINAL_BASE_STATUSES.has(current.executionStatus) ? 1 : 0
+  if (candidateTerminal !== currentTerminal) return candidateTerminal > currentTerminal
+  return tieBreakKey(candidate) > tieBreakKey(current)
+}
+
 /**
  * Consumes the FULL concatenation of every page of one agent's row.baseChildren evidence (paging,
  * wherever it eventually exists, is the caller's problem -- R1). Never picks a "latest"
@@ -112,9 +131,10 @@ export function normalizeBaseChildren(children) {
     existing.all.push(child)
     if (fingerprint !== existing.fingerprint) {
       existing.conflicting = true
-    } else if (Number(child.reportedAt ?? 0) > Number(existing.entry.reportedAt ?? 0)) {
+    } else if (shouldReplaceRepresentative(child, existing.entry)) {
       // Same immutable identity, later report -- a legitimate status progression
-      // (queued -> deposited), not a conflict. Keep the most information-bearing entry.
+      // (queued -> deposited), not a conflict. Equal/NaN timestamps use a deterministic
+      // tie-break so page order can never pick the representative.
       existing.entry = child
     }
   }

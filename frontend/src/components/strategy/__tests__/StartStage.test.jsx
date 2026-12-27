@@ -14,7 +14,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import * as axeMatchers from 'vitest-axe/matchers'
-import { StartStage, depositLanePhase, bridgeLanePhase } from '../StartStage.jsx'
+import {
+  StartStage,
+  depositLanePhase,
+  bridgeLanePhase,
+  foldRecoveryReceipt,
+} from '../StartStage.jsx'
 import { SOROBAN_TOKEN_ADDRESS } from '../../../stellar/config.js'
 import { STELLAR_USDC_SAC } from '../../../stellar/cctpBurn.js'
 
@@ -1061,6 +1066,53 @@ describe('StartStage -- successful siblings remain confirmed when one fails', ()
     )
     expect(screen.getByText('Held')).toBeTruthy()
     expect(screen.queryByText('Unmoved')).toBeNull()
+  })
+})
+
+describe('StartStage -- foldRecoveryReceipt branch metadata', () => {
+  it('preserves a declared empty Stellar branch status during a recovery replacement', () => {
+    const allocationId = 'run-1:bridge:child'
+    const receipt = {
+      runId: 'run-1',
+      branches: {
+        stellar: { status: 'not-planned', results: [] },
+        base: { status: 'not-planned', results: [] },
+      },
+      allocations: [
+        {
+          allocationId,
+          amount: amount(TOKEN_ADDR, '1000000000'),
+          executionStatus: 'failed',
+          custody: { location: 'agent', confirmed: true, checkedAt: NOW },
+          networkContext: {},
+          txHash: null,
+          error: 'failed',
+        },
+      ],
+    }
+    const out = foldRecoveryReceipt(
+      receipt,
+      {
+        [allocationId]: {
+          action: 'complete',
+          version: 1,
+          receipt: { phases: { stellar_deposit: 'confirmed' } },
+          custody: { location: 'stellar-vault', confirmed: true },
+          attempts: [
+            {
+              phase: 'stellar_deposit',
+              status: 'confirmed',
+              evidence: { txHash: REAL_TX_HASH },
+            },
+          ],
+        },
+      },
+      {}
+    )
+
+    expect(out.allocations[0].executionStatus).toBe('succeeded')
+    expect(out.branches.stellar.status).toBe('not-planned')
+    expect(out.branches.base.status).toBe('not-planned')
   })
 })
 

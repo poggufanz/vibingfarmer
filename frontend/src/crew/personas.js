@@ -25,7 +25,7 @@ function isNonNegativeSafeInteger(value) {
 }
 
 function isNonEmptyString(value) {
-  return typeof value === 'string' && value.length > 0
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 function isD1Proven(discoveryRow) {

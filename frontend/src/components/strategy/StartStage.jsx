@@ -470,7 +470,7 @@ function confirmedBaseRecoveryProjection(projection, identityKey) {
   )
 }
 
-function foldRecoveryReceipt(receipt, recoveryByAllocation, baseRecoveryByIdentity) {
+export function foldRecoveryReceipt(receipt, recoveryByAllocation, baseRecoveryByIdentity) {
   if (!receipt) return receipt
   const replacements = new Map()
   for (const outcome of receipt.allocations || []) {
@@ -547,11 +547,13 @@ function foldRecoveryReceipt(receipt, recoveryByAllocation, baseRecoveryByIdenti
   const stellarResults = (receipt.branches?.stellar?.results || []).map(replace)
   const baseResults = (receipt.branches?.base?.results || []).map(replace)
   const stellarStatus =
-    stellarResults.length > 0 && stellarResults.every((row) => row.executionStatus === 'succeeded')
-      ? 'succeeded'
-      : stellarResults.length > 0 && stellarResults.every((row) => row.executionStatus === 'failed')
-        ? 'failed'
-        : 'partial'
+    stellarResults.length === 0
+      ? (receipt.branches?.stellar?.status ?? 'not-planned')
+      : stellarResults.every((row) => row.executionStatus === 'succeeded')
+        ? 'succeeded'
+        : stellarResults.every((row) => row.executionStatus === 'failed')
+          ? 'failed'
+          : 'partial'
   const baseStatus =
     baseResults.length > 0 && baseResults.every((row) => row.executionStatus === 'succeeded')
       ? 'succeeded'

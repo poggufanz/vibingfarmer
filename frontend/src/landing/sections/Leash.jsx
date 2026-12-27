@@ -62,10 +62,10 @@ function leashMotion(root) {
 export default function Leash() {
   const root = useRef(null)
   const allowanceRef = useRef(null)
-  const mounted = useRef(false)
   const counting = useRef(null)
   const [revoked, setRevoked] = useState(false)
   const allowance = revoked ? 0 : BUDGET
+  const previousAllowance = useRef(allowance)
 
   useGSAP(
     () => {
@@ -77,16 +77,15 @@ export default function Leash() {
 
   useGSAP(
     () => {
-      if (!mounted.current) {
-        mounted.current = true
-        return
-      }
+      if (previousAllowance.current === allowance) return
+      const from = previousAllowance.current
+      previousAllowance.current = allowance
       // A second click mid-count must stop the first count, or both write the same text node.
       counting.current?.kill()
       counting.current = null
       if (!window.matchMedia(MOTION).matches) return
       counting.current = countUp(allowanceRef.current, allowance, (v) => `${Math.round(v)} USDC`, {
-        from: BUDGET - allowance,
+        from,
         duration: 0.6,
       })
     },

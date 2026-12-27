@@ -82,7 +82,7 @@ export function classifyLifeboatAutomation({ derisked, mandateExpiry, authority,
       scope: 'vault-wide',
     }
   }
-  if (mandateExpiry == null) {
+  if (!Number.isFinite(mandateExpiry)) {
     return {
       state: 'unavailable',
       authority: authority ?? null,
@@ -90,7 +90,16 @@ export function classifyLifeboatAutomation({ derisked, mandateExpiry, authority,
       scope: 'vault-wide',
     }
   }
-  const nowS = Math.floor((now ?? Date.now()) / 1000)
+  const nowMs = now ?? Date.now()
+  const nowS = typeof nowMs === 'number' && Number.isFinite(nowMs) ? Math.floor(nowMs / 1000) : NaN
+  if (!Number.isFinite(nowS)) {
+    return {
+      state: 'unavailable',
+      authority: authority ?? null,
+      mandateExpiry: null,
+      scope: 'vault-wide',
+    }
+  }
   const state = mandateExpiry > nowS ? 'armed' : 'disarmed'
   return { state, authority: authority ?? null, mandateExpiry, scope: 'vault-wide' }
 }

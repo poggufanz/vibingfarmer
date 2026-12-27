@@ -38,4 +38,14 @@ describe('monteCarlo', () => {
     const b = run(ground, 200, 7);
     expect(a.manual).toEqual(b.manual);
   });
+
+  it('carries ground-truth provenance into the regenerated output', () => {
+    const withMeta = { ...ground, signalBlock: 16_800_000, chainId: 1, depegDate: '2023-03-11' };
+    const r = run(withMeta, 10, 7);
+    expect(r.provenance).toEqual({
+      signalBlock: 16_800_000,
+      chainId: 1,
+      depegDate: '2023-03-11',
+    });
+  });
 });

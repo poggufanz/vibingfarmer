@@ -112,7 +112,10 @@ function formatTime(ts) {
   if (numericTs === null) return 'Unavailable'
   const { timestampFormat } = loadSettings()
   if (timestampFormat === 'absolute') {
-    return new Date(numericTs).toLocaleTimeString('en-US', {
+    return new Date(numericTs).toLocaleString('en-US', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
@@ -829,9 +832,10 @@ function HistoryPanel({ connectedAddress, historyRead }) {
   const activeFactView = factViews[tab] || presentation
   const activeFact = factForPrimitive(activeFactView)
   const totalPages = Math.max(1, Math.ceil((counts[tab] || 0) / ITEMS_PER_PAGE))
+  const currentPage = Math.min(page, totalPages)
   const currentRows = tabRowsFor(tab, lists).slice(
-    (page - 1) * ITEMS_PER_PAGE,
-    page * ITEMS_PER_PAGE
+    (currentPage - 1) * ITEMS_PER_PAGE,
+    currentPage * ITEMS_PER_PAGE
   )
   const activeRows = tabRowsFor(tab, lists)
   const networkClaim = sourceNetworkFor(tab, activeRows, source)
@@ -854,6 +858,10 @@ function HistoryPanel({ connectedAddress, historyRead }) {
   const stellarVenue =
     firstStellarRow?.vaultName ||
     (presentation.venue?.state === 'live' ? 'Autofarm Vault' : undefined)
+
+  useEffect(() => {
+    if (page > totalPages) setPage(totalPages)
+  }, [page, totalPages])
 
   const handleTabChange = (nextTab) => {
     if (!TAB_IDS.includes(nextTab)) return
@@ -1098,18 +1106,18 @@ function HistoryPanel({ connectedAddress, historyRead }) {
           <div className="history-pagination">
             <button
               className="history-page-btn"
-              disabled={page === 1}
-              onClick={() => setPage((value) => Math.max(1, value - 1))}
+              disabled={currentPage === 1}
+              onClick={() => setPage((value) => Math.max(1, Math.min(value, totalPages) - 1))}
               type="button"
             >
               Previous
             </button>
             <span className="history-page-label">
-              Page {page} of {totalPages}
+              Page {currentPage} of {totalPages}
             </span>
             <button
               className="history-page-btn"
-              disabled={page >= totalPages}
+              disabled={currentPage >= totalPages}
               onClick={() => setPage((value) => Math.min(totalPages, value + 1))}
               type="button"
             >

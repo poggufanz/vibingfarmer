@@ -65,6 +65,10 @@ export function run(ground: Ground, n = 1000, seed = 0xc0ffee) {
   // Agentic: first available block after the signal. delayBlocks≈1 clamps to the
   // earliest ground-truth point — one honest number, not a fake distribution.
   const agenticValue = interpolateExit(ground, 1);
+  const provenance: Record<string, number | string> = {};
+  if (ground.signalBlock !== undefined) provenance.signalBlock = ground.signalBlock;
+  if (ground.chainId !== undefined) provenance.chainId = ground.chainId;
+  if (ground.depegDate !== undefined) provenance.depegDate = ground.depegDate;
   return {
     label: 'Historical replay — not a prediction',
     seed,
@@ -77,5 +81,6 @@ export function run(ground: Ground, n = 1000, seed = 0xc0ffee) {
     },
     manual: summarize(manual),
     agentic: { deterministic: agenticValue, basis: 'first block after signal (~12-24s)' },
+    provenance,
   };
 }
