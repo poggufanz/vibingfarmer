@@ -245,7 +245,7 @@ export function WithdrawDialog({
     : baseDataUnavailable
       ? 'Base position data could not be verified. Withdrawal is disabled until every position is read again.'
       : null
-  const effectiveMode = mode === 'base' && baseUnavailable ? 'full' : mode
+  const effectiveMode = mode === 'base' && (baseUnavailable || !hasBaseHistory) ? 'full' : mode
 
   const fullPlan = useMemo(
     () =>

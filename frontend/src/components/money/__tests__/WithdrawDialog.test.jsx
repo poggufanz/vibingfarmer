@@ -672,6 +672,39 @@ describe('WithdrawDialog — Base full unwind: honest known set + knownPool exit
     expect(screen.getByText(/Destination: Stellar testnet/i)).toBeTruthy()
   })
 
+  it('falls back from a stale Base mode when Base positions disappear', () => {
+    const props = {
+      open: true,
+      agents,
+      discovery,
+      account: gAccount,
+      onClose: () => {},
+    }
+    const { rerender } = render(
+      <WithdrawDialog
+        {...props}
+        basePlan={{
+          available: true,
+          positions: [{ pool: '0xPOOL1', poolName: 'Aave USDC', assets: 5_000000n }],
+        }}
+      />
+    )
+    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    expect(screen.getByRole('tab', { name: /base full unwind/i }).getAttribute('aria-selected')).toBe(
+      'true'
+    )
+
+    rerender(<WithdrawDialog {...props} basePlan={{ available: true, positions: [] }} />)
+
+    expect(screen.queryByRole('tab', { name: /base full unwind/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /withdraw everything from base/i })).toBeNull()
+    expect(document.getElementById('withdraw-panel-base')).toBeNull()
+    expect(screen.queryByText(/partial Base withdrawal is not available/i)).toBeNull()
+    expect(screen.getByRole('tab', { name: /full exit/i }).getAttribute('aria-selected')).toBe(
+      'true'
+    )
+  })
+
   it('confirming Base calls onConfirmBase with no arguments claiming a guaranteed amount', () => {
     const onConfirmBase = vi.fn()
     const basePlan = { available: true, positions: [{ pool: '0xPOOL1', assets: 1_000000n }] }
