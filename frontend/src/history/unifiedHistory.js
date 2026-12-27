@@ -292,6 +292,9 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
     baseAccount ? settle(() => fetchBase({ account: baseAccount, limit: 40 })) : [],
   ])
 
+  const agentsPartial = Boolean(
+    agentsRaw && !Array.isArray(agentsRaw) && agentsRaw.status === 'partial'
+  )
   const agents =
     agentsRaw != null
       ? Array.isArray(agentsRaw)
@@ -320,9 +323,10 @@ export async function fetchUnifiedActivity({ owner, baseAccount = null, deps = {
   const sources = Object.fromEntries(
     Object.entries(raws).map(([source, raw]) => [source, statusOf(raw)])
   )
+  if (agentsPartial) sources.grant = 'partial'
   return {
     rows: mergeActivityRows(lists),
     sources,
-    partial: Object.values(sources).some((s) => s === 'unavailable'),
+    partial: Object.values(sources).some((s) => s === 'unavailable' || s === 'partial'),
   }
 }

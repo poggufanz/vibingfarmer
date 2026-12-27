@@ -293,3 +293,36 @@ describe('amount formatting truthfulness', () => {
     expect(one.detail).toBe('1 USDC')
   })
 })
+
+describe('partial agent index status', () => {
+  it('keeps partial grant rows but reports the source as partial and marks the feed partial', async () => {
+    const out = await fetchUnifiedActivity({
+      owner: 'GOWNER',
+      deps: {
+        fetchHistory: async () => [],
+        getTransactions: () => [],
+        loadDepositLedger: () => [],
+        fetchAgents: async () => ({ status: 'partial', agents: [{ address: 'CAGENT9' }] }),
+        fetchKeeper: async () => [],
+      },
+    })
+    expect(out.rows.map((r) => r.id)).toContain('grant:CAGENT9')
+    expect(out.sources.grant).toBe('partial')
+    expect(out.partial).toBe(true)
+  })
+
+  it('reports partial even when the partial agent index returned no rows yet', async () => {
+    const out = await fetchUnifiedActivity({
+      owner: 'GOWNER',
+      deps: {
+        fetchHistory: async () => [],
+        getTransactions: () => [],
+        loadDepositLedger: () => [],
+        fetchAgents: async () => ({ status: 'partial', agents: [] }),
+        fetchKeeper: async () => [],
+      },
+    })
+    expect(out.sources.grant).toBe('partial')
+    expect(out.partial).toBe(true)
+  })
+})
