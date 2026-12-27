@@ -569,8 +569,8 @@ export async function readOwnerMoney({
   const indexedBaseAccounts = [
     ...new Set(
       rows.flatMap((row) =>
-        (row.baseChildren ?? [])
-          .filter((c) => TERMINAL_BASE_STATUSES.has(c.executionStatus))
+        (Array.isArray(row?.baseChildren) ? row.baseChildren : [])
+          .filter((c) => c && typeof c === 'object' && TERMINAL_BASE_STATUSES.has(c.executionStatus))
           .map((c) => c.kernelAddress)
       )
     ),
@@ -669,7 +669,9 @@ export async function readOwnerMoney({
   // OWNER-WIDE normalized group set (not summed per-agent) so a kernel+vault shared by more than
   // one agent is valued exactly once, never double-counted, the same way baseIdle already avoids
   // double-counting shared kernel idle balances above. ---
-  const allBaseChildren = rows.flatMap((row) => row.baseChildren ?? [])
+  const allBaseChildren = rows.flatMap((row) =>
+    Array.isArray(row?.baseChildren) ? row.baseChildren : []
+  )
   const ownerNormalized = normalizeBaseChildren(allBaseChildren)
   // Review round 1, finding 2 (Critical, fixed): no producer in this tree ever emits
   // `baseChildren` as null/missing — `joinBaseAssociations` (associations.js) and
