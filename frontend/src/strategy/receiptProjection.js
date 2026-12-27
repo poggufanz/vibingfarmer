@@ -157,13 +157,18 @@ const BASE_PUBLIC_EVIDENCE = new Set([
   'assets',
   'minShares',
   'shares',
-  'entryPoint',
-  'sender',
-  'startBlock',
+  'reconcileHandle',
+  'token',
+  'units',
+  'decimals',
+  'destinationDomain',
+  'mintRecipient',
+  'logIndex',
   'reasonCode',
   'custodyLocation',
   'kernelCustodyConfirmed',
 ])
+const BASE_PUBLIC_RECONCILE_HANDLE = new Set(['entryPoint', 'sender', 'nonce', 'startBlock'])
 const BASE_PUBLIC_EVENT = new Set([
   'address',
   'topic0',
@@ -186,10 +191,25 @@ function projectExactBaseObject(value, fields) {
   return output
 }
 
+function projectBaseReconcileHandle(value) {
+  const handle = projectExactBaseObject(value, BASE_PUBLIC_RECONCILE_HANDLE)
+  if (
+    !handle ||
+    !['entryPoint', 'sender', 'nonce', 'startBlock'].every((field) =>
+      Object.prototype.hasOwnProperty.call(handle, field)
+    )
+  ) {
+    return null
+  }
+  return handle
+}
+
 function projectBaseEvidence(value) {
   const output = projectExactBaseObject(value, BASE_PUBLIC_EVIDENCE) || {}
   const event = projectExactBaseObject(value?.event, BASE_PUBLIC_EVENT)
   if (event) output.event = event
+  const reconcileHandle = projectBaseReconcileHandle(value?.reconcileHandle)
+  if (reconcileHandle) output.reconcileHandle = reconcileHandle
   if (
     value?.custody &&
     typeof value.custody === 'object' &&
