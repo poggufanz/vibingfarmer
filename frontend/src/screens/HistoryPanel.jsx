@@ -770,7 +770,11 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
     const account = readBaseOwner(connectedAddress)?.kernelAddress || null
     let dead = false
     setUnified((prev) => ({ ...prev, loading: true }))
-    fetchUnifiedActivity({ owner: connectedAddress, baseAccount: account }).then((out) => {
+    fetchUnifiedActivity({
+      owner: connectedAddress,
+      baseAccount: account,
+      deps: pnlLedger ? { readOwnerPnl: () => pnlLedger } : {},
+    }).then((out) => {
       if (!dead) {
         setUnified({
           rows: out.rows,
@@ -783,7 +787,7 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
     return () => {
       dead = true
     }
-  }, [historyRead, tab, nonce, connectedAddress])
+  }, [historyRead, tab, nonce, connectedAddress, pnlLedger])
 
   const fallbackRead = fallbackHistoryRead({
     data,

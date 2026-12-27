@@ -222,11 +222,13 @@ export function WithdrawDialog({
   const [mode, setMode] = useState('full')
   const [chosenAddress, setChosenAddress] = useState(null)
   const [amountInput, setAmountInput] = useState('')
+  const [presetChoice, setPresetChoice] = useState(null)
   useEffect(() => {
     if (!open) return
     setMode('full')
     setChosenAddress(null)
     setAmountInput('')
+    setPresetChoice(null)
   }, [open])
   const basePositions = Array.isArray(basePlan?.positions) ? basePlan.positions : []
   const hasBaseHistory = basePositions.length > 0
@@ -507,16 +509,59 @@ export function WithdrawDialog({
                       disabled={
                         pending || unavailable || typeof presetWithdraw.onSelect !== 'function'
                       }
-                      onClick={() => presetWithdraw.onSelect?.(key)}
+                      onClick={() => setPresetChoice(key)}
                     >
                       {label}
                     </button>
                   )
                 })}
               </div>
+              {presetChoice && (
+                <div
+                  className="pc-withdraw-preset-confirm"
+                  role="alertdialog"
+                  aria-label="Confirm preset withdraw"
+                >
+                  <p>
+                    Withdraw {presetChoice === 'max' ? 'everything' : `${presetChoice}%`} from the
+                    verified active agents? Max also includes revoked and expired agents through
+                    full exit.
+                  </p>
+                  <div className="pc-withdraw-preset-confirm-actions">
+                    <button
+                      type="button"
+                      className="pc-button pc-button--secondary"
+                      disabled={pending}
+                      onClick={() => setPresetChoice(null)}
+                    >
+                      Keep reviewing
+                    </button>
+                    <button
+                      type="button"
+                      className="pc-button pc-button--danger"
+                      disabled={pending || typeof presetWithdraw.onSelect !== 'function'}
+                      onClick={() => {
+                        const choice = presetChoice
+                        setPresetChoice(null)
+                        presetWithdraw.onSelect?.(choice)
+                      }}
+                    >
+                      Confirm withdraw
+                    </button>
+                  </div>
+                </div>
+              )}
               {presetWithdraw.state === 'unavailable' && (
                 <p role="status">
-                  Preset amounts are unavailable until agent balances are read again.
+                  {presetWithdraw.relayUnavailable
+                    ? 'Partial presets are paused because fee sponsorship is unavailable. Try again when the relay returns.'
+                    : 'Preset amounts are unavailable until agent balances are read again.'}
+                </p>
+              )}
+              {presetWithdraw.relayUnavailable && presetWithdraw.state !== 'unavailable' && (
+                <p role="status">
+                  Partial presets are paused because fee sponsorship is unavailable. Try again when
+                  the relay returns.
                 </p>
               )}
               {Array.isArray(presetWithdraw.excludedAgents) &&

@@ -1,31 +1,4 @@
-// frontend/src/components/money/MyMoneyRoute.jsx
-// My Money Task 11 (Pocket Crew redesign, Wave 5). The money-first `/agent` route's composition
-// root -- same convention as StrategyRoute.jsx (Strategy Task 10): a pure component tree, no data
-// fetching, no wallet/relayer reads. The caller (My Money Task 13 -- NOT this task; nothing here
-// is wired into app.jsx yet) owns all real state and passes it in as props.
-//
-//   1. Your money            -- MoneyHero (the one Rice dominant surface + state-aware action)
-//   2. Active grant          -- ActiveGrantCard (P1 G5: persistent router-allowance remainder +
-//                                ledger countdown + one-signature Revoke; renders nothing when no
-//                                grant is active, so the hierarchy below simply closes ranks)
-//   3. Live yield            -- LiveYieldCard (G2 follow-up: P0's live supply-APR + PPS
-//                                trailing sparkline, lifted off the retired console; always
-//                                rendered, honestly unavailable when reads/history are missing)
-//   4. Your position         -- PositionList (rows/dividers, never equal cards)
-//   5. Your agent team       -- AgentTeam
-//   6. Vault protection      -- VaultProtection
-//   7. How your money is working -- HowMoneyWorks
-//   8. Technical details     -- TechnicalMoneyDetails (expert capability + the optional,
-// This is the ONLY place these sections mount together; each section owns its own literal copy and
-// assertions (see each component's own header comment) so this file stays a thin, honest wire-up.
-//
-// Fix loop 1, I2 (My Money Task 13 review): a 7th, always-rendered "Recover a Base account"
-// action is sited LAST (least-prominent, troubleshooting-shaped, like Technical details one
-// section up) rather than gated behind RecoveryPanel.jsx. RecoveryPanel can't be the trigger: it
-// only opens via app.jsx's openMoneyRecoveryFromOutcomes, i.e. strictly AFTER an owner action has
-// already run -- unreachable on a brand-new device with zero local Base state, which is exactly
-// the case this action exists to unblock. It never claims custody exists; clicking it only
-// triggers a real read (ensureBaseOwner + loadIndexedBasePositions in app.jsx), never a guess.
+// Portfolio and funding controls. Per-agent limits and protection live on Crew.
 import { useRef } from 'react'
 import './my-money.css'
 import { ActiveGrantCard } from './ActiveGrantCard.jsx'
@@ -33,9 +6,7 @@ import { LiveYieldCard } from './LiveYieldCard.jsx'
 import { usePocketTransition } from '../../design/usePocketTransition.js'
 import { MoneyHero, toMoneyFactView } from './MoneyHero.jsx'
 import { PositionList } from './PositionList.jsx'
-import { AgentTeam } from './AgentTeam.jsx'
-import { VaultProtection } from './VaultProtection.jsx'
-import { HowMoneyWorks } from './HowMoneyWorks.jsx'
+import { WorkspaceIntro } from '../WorkspaceIntro.jsx'
 import { TechnicalMoneyDetails } from './TechnicalMoneyDetails.jsx'
 import { formatAssetUnits } from '../../money/assetUnits.js'
 
@@ -58,14 +29,7 @@ export function MyMoneyRoute({
   model,
   agents = [],
   personaByAddress = null,
-  discovery = null,
-  account = null,
-  keeper,
-  strategyConfig,
-  riskWatch,
-  venue,
   onAction,
-  onRecoverAgent,
   onRecoverBase,
   // P1 G5: the persistent grant widget's view-model (money/activeGrant.js) + its one-signature
   // revoke wiring. `grant` defaults to null = no active grant = the card renders nothing.
@@ -77,7 +41,7 @@ export function MyMoneyRoute({
   // controller. Null-safe: the card renders honest unavailable states on its own.
   liveYield = null,
   actionPending = false,
-  baseActionsAvailable = true,
+  baseActionsAvailable = false,
   baseBindingDetected = false,
   baseUnavailableReason = null,
   baseActionError = null,
@@ -92,6 +56,16 @@ export function MyMoneyRoute({
   // a re-render. Sections opt in via their own root `data-pocket-enter` attributes.
   const stackRef = useRef(null)
   usePocketTransition(stackRef, model?.state ?? 'unknown')
+  if (model?.state === 'disconnected') {
+    return (
+      <WorkspaceIntro
+        page="overview"
+        onConnect={() => onAction?.('connect-wallet')}
+        onPlan={() => onAction?.('deposit')}
+        pending={actionPending}
+      />
+    )
+  }
   const factView = toMoneyFactView(model)
   const showBaseRecovery =
     baseActionsAvailable === true ||
@@ -101,7 +75,10 @@ export function MyMoneyRoute({
   return (
     <div className="pc-route pc-my-money-route">
       <div className="pc-route-stack" ref={stackRef}>
-        <h1>My money</h1>
+        <header className="pc-route-header">
+          <h1 className="pc-route-title">Overview</h1>
+          <span className="vf-network">Stellar testnet</span>
+        </header>
 
         <MoneyHero
           model={model}
@@ -115,12 +92,6 @@ export function MyMoneyRoute({
           revokePending={revokePending}
           revokeError={revokeError}
         />
-        <LiveYieldCard
-          liveApr={liveYield?.liveApr ?? null}
-          series={liveYield?.series ?? []}
-          nowMs={nowMs}
-          collectionState={model?.state}
-        />
         <PositionList
           agents={agents}
           unattributed={model?.unattributed}
@@ -128,25 +99,12 @@ export function MyMoneyRoute({
           factView={factView}
           personaByAddress={personaByAddress}
         />
-        <AgentTeam
-          agents={agents}
-          problemAgents={model?.problemAgents ?? []}
-          discovery={discovery}
-          account={account}
-          onRecoverAgent={onRecoverAgent}
+        <LiveYieldCard
+          liveApr={liveYield?.liveApr ?? null}
+          series={liveYield?.series ?? []}
+          nowMs={nowMs}
           collectionState={model?.state}
-          presentationNow={nowMs}
-          personaByAddress={personaByAddress}
         />
-        <VaultProtection protection={model?.protection} />
-        <HowMoneyWorks
-          keeper={keeper}
-          strategyConfig={strategyConfig}
-          riskWatch={riskWatch}
-          yieldInfo={model?.yield}
-          venue={venue}
-        />
-        <TechnicalMoneyDetails model={model} factView={factView} agents={agents} />
 
         {pnlLedger && (
           <section
@@ -226,6 +184,7 @@ export function MyMoneyRoute({
           </section>
         )}
 
+        <TechnicalMoneyDetails model={model} factView={factView} agents={agents} />
         {showBaseRecovery && (
           <section
             className="pc-money-section"

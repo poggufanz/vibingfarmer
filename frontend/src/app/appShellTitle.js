@@ -14,6 +14,7 @@ const STANDALONE_PUBLIC_PATHS = new Set(['/explorer', '/ecosystem', '/replay'])
 
 export function resolveDocumentTitle({ pathname, skipLanding, realAddress, onboarded }) {
   if (STANDALONE_PUBLIC_PATHS.has(pathname)) return routeTitle(pathname)
+  if (pathname === '/onboarding') return routeTitle(pathname)
   if (!skipLanding && !realAddress) return 'Welcome · Vibing Farmer'
   if (!onboarded) return 'Get started · Vibing Farmer'
   return routeTitle(pathname)

@@ -4,6 +4,8 @@
 import React from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { getSidebarPath } from './app/router.js'
+import { Dialog } from './components/pocket/Primitives.jsx'
+import { routeLabel } from './components/pocket/RouteFocus.jsx'
 import { t } from './store/settingsStore.js'
 import { BrandLockup } from './components/pocket/BrandLockup.jsx'
 import { DOCS_URL } from './components/NavBar.jsx'
@@ -12,6 +14,19 @@ import { getNetworkMeta, NETWORK_IDS } from './design/networks.js'
 /* ---------- Icons (Lucide-style, stroke 1.5) ---------- */
 const Icon = ({ name, size = 16, className = '' }) => {
   const paths = {
+    search: (
+      <>
+        <circle cx="10.5" cy="10.5" r="6.8" />
+        <path d="m16 16 5 5" />
+      </>
+    ),
+    more: (
+      <>
+        <circle cx="5" cy="12" r="1" />
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+      </>
+    ),
     home: (
       <>
         <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1V9.5z" />
@@ -169,21 +184,43 @@ const Icon = ({ name, size = 16, className = '' }) => {
 }
 
 /* ---------- Sidebar (self-contained with React Router) ---------- */
-// Task 10 (IA remap): final IA -- /home is My money, /strategy is Put it to work, /agent is
-// The crew (Task 9's live console). `agentCount` badges the crew item with the count of
-// non-revoked agents (app.jsx's own filter); zero renders no badge at all, never a bare "0".
+const WORKSPACE_ROUTES = [
+  { key: 'money', icon: 'home', path: '/home' },
+  { key: 'strategy', icon: 'grid', path: '/strategy' },
+  { key: 'crew', icon: 'network', path: '/agent' },
+  { key: 'history', icon: 'layers', path: '/history' },
+].map((entry) => ({ ...entry, label: routeLabel(entry.path) }))
+
 const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
   const navigate = useNavigate()
   const location = useLocation()
   const [moreOpen, setMoreOpen] = React.useState(false)
   const activePath = getSidebarPath(location.pathname)
 
-  const items = [
-    { key: 'money', icon: 'home', path: '/home', label: 'Overview' },
-    { key: 'strategy', icon: 'grid', path: '/strategy', label: 'Put it to work' },
-    { key: 'crew', icon: 'network', path: '/agent', label: 'Crew' },
-    { key: 'history', icon: 'layers', path: '/history', label: 'History' },
-  ]
+  const moreButton = React.useRef(null)
+  const morePanel = React.useRef(null)
+  React.useEffect(() => {
+    if (!moreOpen) return
+    morePanel.current?.querySelector('button')?.focus()
+    const dismiss = (event) => {
+      if (!morePanel.current?.contains(event.target) && !moreButton.current?.contains(event.target))
+        setMoreOpen(false)
+    }
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return
+      setMoreOpen(false)
+      moreButton.current?.focus()
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [moreOpen])
+  React.useEffect(() => setMoreOpen(false), [location.pathname])
 
   const go = (path) => {
     setMoreOpen(false)
@@ -201,7 +238,7 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
         <BrandLockup variant="compact" className="sb-logo-mark" />
         <span className="sb-logo-text">Vibing Farmer</span>
       </div>
-      {items.map((it) => {
+      {WORKSPACE_ROUTES.map((it) => {
         // Fix round 1, F6: the button's own `aria-label` already wins the accessible-name
         // computation over any descendant content, so a plain `aria-label` on the child <span>
         // below was never announced -- and `aria-label` on a role-less <span> isn't
@@ -269,16 +306,18 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
         <button
           type="button"
           className={`sb-item sb-more${moreOpen ? ' active' : ''}`}
+          ref={moreButton}
+          aria-label="More"
           aria-expanded={moreOpen}
           aria-haspopup="dialog"
           onClick={() => setMoreOpen((open) => !open)}
         >
-          <Icon name="settings" />
+          <Icon name="more" />
           <span className="sb-label">More</span>
         </button>
       </div>
       {moreOpen && (
-        <div className="sb-more-sheet" role="dialog" aria-label="More navigation">
+        <div ref={morePanel} className="sb-more-sheet" role="dialog" aria-label="More navigation">
           <button type="button" onClick={() => go('/settings')}>
             <Icon name="settings" /> Settings
           </button>
@@ -326,8 +365,140 @@ const MAINNET_LABEL = MAINNET_META.id ? MAINNET_META.label : 'Stellar mainnet'
 const TESTNET_META = getNetworkMeta(NETWORK_IDS.STELLAR_TESTNET)
 const TESTNET_LABEL = TESTNET_META.label
 
+function QuickActions({ onReset, resetDisabled, onConnect, connected, onOpenSettings }) {
+  const navigate = useNavigate()
+  const [open, setOpen] = React.useState(false)
+  const [query, setQuery] = React.useState('')
+  const [index, setIndex] = React.useState(0)
+  const searchRef = React.useRef(null)
+  const listId = React.useId()
+  const show = () => {
+    if (document.querySelector('[aria-modal="true"]')) return
+    setIndex(0)
+    setQuery('')
+    setOpen(true)
+  }
+  React.useEffect(() => {
+    function handleShortcut(event) {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== 'k' ||
+        event.altKey ||
+        event.isComposing
+      )
+        return
+      event.preventDefault()
+      show()
+    }
+    document.addEventListener('keydown', handleShortcut)
+    return () => document.removeEventListener('keydown', handleShortcut)
+  }, [])
+  const commands = [
+    ...WORKSPACE_ROUTES.map(({ label, icon, path }) => ({
+      label,
+      icon,
+      run: () => navigate(path),
+    })),
+    ...(!resetDisabled && onReset ? [{ label: 'New plan', icon: 'plus', run: onReset }] : []),
+    ...(!connected ? [{ label: 'Connect wallet', icon: 'wallet', run: onConnect }] : []),
+    { label: 'Settings', icon: 'settings', run: onOpenSettings || (() => navigate('/settings')) },
+    { label: 'Risks', icon: 'shield', run: () => navigate('/risks') },
+    {
+      label: 'Docs',
+      icon: 'external',
+      run: () => window.open(DOCS_URL, '_blank', 'noopener,noreferrer'),
+    },
+  ].filter(({ label }) => label.toLowerCase().includes(query.trim().toLowerCase()))
+  const active = Math.min(index, commands.length - 1)
+  function select(command) {
+    if (!command) return
+    setOpen(false)
+    command.run()
+  }
+  function onKey(event) {
+    if (event.isComposing || event.nativeEvent.isComposing || !commands.length) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      select(commands[active])
+    } else if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault()
+      const next = (active + (event.key === 'ArrowUp' ? -1 : 1) + commands.length) % commands.length
+      setIndex(next)
+      document.getElementById(`${listId}-${next}`)?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="vf-quick-trigger"
+        onClick={show}
+        aria-label="Quick actions"
+        aria-keyshortcuts="Control+K Meta+K"
+      >
+        <Icon name="search" />
+        <span>Quick actions</span>
+        <kbd>
+          {typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+            ? '⌘ K'
+            : 'Ctrl K'}
+        </kbd>
+      </button>
+      <Dialog
+        open={open}
+        label="Quick actions"
+        className="vf-commands"
+        initialFocusRef={searchRef}
+        onClose={() => setOpen(false)}
+      >
+        <div className="vf-command-input">
+          <Icon name="search" size={18} />
+          <input
+            ref={searchRef}
+            role="combobox"
+            autoComplete="off"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
+            aria-label="Search actions"
+            placeholder="Search pages and actions"
+            value={query}
+            onKeyDown={onKey}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setIndex(0)
+            }}
+          />
+          <button type="button" onClick={() => setOpen(false)} aria-label="Close quick actions">
+            <Icon name="x" />
+          </button>
+        </div>
+        <div role="listbox" id={listId} aria-label="Actions">
+          {commands.map((command, i) => (
+            <div
+              role="option"
+              id={`${listId}-${i}`}
+              key={command.label}
+              aria-selected={i === active}
+              onMouseMove={() => setIndex(i)}
+              onClick={() => select(command)}
+            >
+              <Icon name={command.icon} />
+              {command.label}
+              {i === active && <kbd aria-hidden="true">↵</kbd>}
+            </div>
+          ))}
+        </div>
+        {!commands.length && <p role="status">No matching actions. Try another search.</p>}
+      </Dialog>
+    </>
+  )
+}
+
 const TopBar = ({
   onReset,
+  resetDisabled = false,
   walletPhase = 'none',
   walletAddress = '',
   walletLabel = '',
@@ -337,6 +508,7 @@ const TopBar = ({
   onOpenSettings,
 }) => {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const [copied, setCopied] = React.useState(false)
   const accountRef = React.useRef(null)
   const walletConnected = walletPhase !== 'none' && Boolean(walletAddress)
@@ -428,18 +600,36 @@ const TopBar = ({
 
   return (
     <header className="topbar" data-pocket-topbar>
-      {/* The brand stands alone on the left: the network identity used to sit beside the wordmark,
-          where it read as part of the product name. It belongs to the account control on the right
-          now (see `.header-wallet`), so nothing network-shaped sits beside the wordmark. */}
       <div className="topbar-left">
-        <BrandLockup variant="full" />
+        <span className="vf-breadcrumb">
+          <span>Workspace</span>
+          <Icon name="chev" size={14} />
+          <strong>{routeLabel(pathname) || 'Vibing Farmer'}</strong>
+        </span>
+        <span className="vf-mobile-logo">
+          <BrandLockup variant="compact" />
+        </span>
       </div>
       <div className="topbar-right">
+        <QuickActions
+          onReset={onReset}
+          resetDisabled={resetDisabled}
+          onConnect={onConnect}
+          connected={walletConnected}
+          onOpenSettings={onOpenSettings}
+        />
         {notifications}
         {/* 2026-08-02 polish (audit item #8): there used to be TWO icon buttons here that both
             called onReset ("Restart flow", refresh icon, and "Start over", plus icon) -- two
             identical anonymous actions side by side. One reset affordance remains. */}
-        <button className="vf-new-plan" title="New plan" aria-label="New plan" onClick={onReset}>
+        <button
+          type="button"
+          className="vf-new-plan"
+          disabled={resetDisabled}
+          title={resetDisabled ? 'Wait for the current action to finish' : 'New plan'}
+          aria-label="New plan"
+          onClick={onReset}
+        >
           <Icon name="plus" />
           <span>New plan</span>
         </button>

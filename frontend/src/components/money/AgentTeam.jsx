@@ -207,6 +207,8 @@ export function AgentTeam({
   discovery = null,
   account = null,
   onRecoverAgent,
+  onStopAccess,
+  pending = false,
   collectionState = null,
   presentationNow = 0,
   personaByAddress = null,
@@ -249,8 +251,11 @@ export function AgentTeam({
       data-pocket-enter
     >
       <header>
-        <h2 id="your-agent-team-heading">Your agent team</h2>
-        <p className="pc-money-section-lede">Agents acting for you, each with a cap and expiry.</p>
+        <h2 id="your-agent-team-heading">Agent limits</h2>
+        <p className="pc-money-section-lede">
+          The contract enforces a spending limit and expiry for each agent. Stopping one leaves the
+          others active.
+        </p>
       </header>
       <div className="pc-money-panel">
         {teamAgents.length === 0 && (
@@ -331,6 +336,20 @@ export function AgentTeam({
                 </div>
                 <span>{identityAvailable ? label : null}</span>
 
+                {identityAvailable &&
+                  !recoveryNeeded &&
+                  onStopAccess &&
+                  agent.scope?.value?.revoked !== true && (
+                    <button
+                      type="button"
+                      className="pc-button pc-button--secondary"
+                      disabled={pending}
+                      onClick={() => onStopAccess(agent.address)}
+                      aria-label={`Stop access for ${agent.address}`}
+                    >
+                      Stop access
+                    </button>
+                  )}
                 {identityAvailable && recoveryNeeded && (
                   <ul className="pc-crew-row-recovery">
                     <li>

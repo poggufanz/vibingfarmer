@@ -227,7 +227,7 @@ export default function SettingsPage({
   setAgentSettings,
   skillSource = 'default',
   language = 'en',
-  onLanguageChange,
+  _onLanguageChange,
   onChangeSkill,
   onResetSkill,
   onResetAgentSettings,

@@ -1,243 +1,192 @@
-/* Onboarding-only composition. Shared colour, type, surface, and status geometry stay in
-   Pocket Crew Foundation; this file owns the route's two-screen arrangement. */
-
 .onb-screen {
-  min-height: 100vh;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  height: 100dvh;
   overflow-y: auto;
+  background: var(--pc-canvas);
+  color: var(--pc-ink);
+  padding: 0 clamp(20px, 5vw, 72px);
+  font: 14px/1.55 var(--pc-font-sans, system-ui, sans-serif);
+}
+.onb-bar,
+.onb-brand,
+.onb-bar a,
+.onb-skip,
+.onb-steps,
+.onb-steps li,
+.onb-balance,
+.onb-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.onb-bar,
+.onb-balance {
+  justify-content: space-between;
+}
+.onb-bar {
+  min-height: 80px;
+}
+.onb-brand {
+  font-size: 15px;
+  letter-spacing: -0.025em;
+  font-weight: 600;
+}
+.onb-bar a,
+.onb-skip {
+  color: var(--pc-muted);
+  font-size: 13px;
+  text-decoration: none;
+  min-height: 44px;
+}
+.onb-bar a:hover,
+.onb-skip:hover {
+  color: var(--pc-ink);
+  text-decoration: underline;
+}
+.onb-split {
+  display: grid;
+  align-items: center;
+  align-self: center;
+  justify-self: center;
+  grid-template-columns: minmax(0, 1fr) minmax(350px, 410px);
+  width: min(100%, 940px);
+  gap: clamp(36px, 7vw, 96px);
+  padding: 36px 0;
+}
+.onb-intro h1 {
+  font-size: clamp(30px, 3.4vw, 42px);
+  font-weight: 560;
+  letter-spacing: -0.045em;
+  line-height: 1.14;
+  margin: 18px 0 12px;
+}
+.onb-intro p {
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--pc-muted);
+  max-width: 42ch;
+}
+.onb-steps {
+  margin: 32px 0 0;
+  padding: 0;
+  gap: 12px;
+  list-style: none;
+  font-size: 13px;
+  color: var(--pc-muted);
+}
+.onb-steps li[aria-current] {
+  color: var(--pc-ink);
+}
+.onb-steps li:first-child::after {
+  content: '';
+  width: clamp(16px, 3vw, 42px);
+  height: 1px;
+  background: var(--pc-line);
+  margin-left: 4px;
+}
+.onb-steps span {
   display: grid;
   place-items: center;
-  padding: var(--pc-space-10) var(--pc-space-8);
+  border: 1px solid var(--pc-line-strong);
+  border-radius: 50%;
+  width: 24px;
+  height: 24px;
+  font: 12px var(--pc-font-mono);
 }
-
-.onb-split {
-  width: 100%;
-  max-width: 60rem;
-  display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(22rem, 0.95fr);
-  gap: var(--pc-space-10);
-  align-items: center;
-}
-
-.onb-left {
-  text-align: left;
-}
-
-.onb-h1 {
-  font-size: clamp(30px, 2.6vw, 46px);
-  line-height: 1.04;
-  letter-spacing: -0.025em;
-  margin-top: var(--pc-space-5);
-}
-
-.onb-sub {
-  font-size: 15px;
-  margin-top: var(--pc-space-3);
-  max-width: 34ch;
-}
-
-.onb-route {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--pc-space-3);
-  margin-top: var(--pc-space-5);
-  color: var(--pc-muted);
-  font-size: var(--pc-type-label);
-}
-
-.onb-route-copy {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--pc-space-2);
-  color: var(--pc-ink);
-}
-
-.onb-route-copy strong {
-  font-weight: 600;
-}
-
-.onb-cta {
-  margin-top: var(--pc-space-6);
-}
-
-.onb-foot {
-  margin-top: var(--pc-space-4);
-  line-height: 1.7;
-}
-
-.onb-link {
-  color: var(--text);
-  text-decoration: none;
-  border-bottom: 1px solid var(--border-strong);
-  padding-bottom: 1px;
-}
-
-.onb-link:hover {
+.onb-steps [aria-current] span {
   border-color: var(--accent);
-  color: var(--accent-text);
+  color: var(--accent);
 }
-
-.onb-sig {
-  margin-bottom: var(--pc-space-4);
-  border-bottom: 1px solid var(--pc-line);
-  padding-bottom: var(--pc-space-4);
-}
-
-.onb-evidence {
-  display: grid;
-  gap: var(--pc-space-3);
-  min-width: 0;
-  padding: var(--pc-space-4);
-  border: 1px solid var(--pc-line);
-  border-radius: var(--pc-radius-support);
-  background: var(--bg-card);
-}
-
-.onb-evidence-heading,
-.onb-evidence-venue {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: var(--pc-space-3);
-}
-
-.onb-evidence-heading {
-  font-size: var(--pc-type-body-small);
-  font-weight: 600;
-}
-
-.onb-evidence-network,
-.onb-evidence-venue span,
-.onb-vault-row-state {
-  color: var(--pc-muted);
-  font-size: var(--pc-type-technical);
-  font-weight: 400;
-}
-
-.onb-evidence-venue {
-  padding-bottom: var(--pc-space-3);
-  border-bottom: 1px solid var(--pc-line);
-  color: var(--pc-muted);
-  font-size: var(--pc-type-technical);
-}
-
-.onb-evidence-venue strong {
-  color: var(--pc-ink);
-  font-size: var(--pc-type-body-small);
-  font-weight: 500;
-}
-
-.onb-read-state {
-  margin: 0;
-  color: var(--pc-muted);
-  font-size: var(--pc-type-body-small);
-  line-height: 1.45;
-}
-
-.onb-notice-copy {
-  display: grid;
-  gap: var(--pc-space-2);
-  padding: var(--pc-space-3);
-  border: 1px solid var(--pc-line);
-  border-radius: var(--pc-radius-control);
-  color: var(--pc-muted);
-  font-size: var(--pc-type-technical);
-}
-
-.onb-notice-copy p {
-  margin: 0;
-}
-
-.onb-vaults {
-  display: grid;
-  gap: 0;
-  margin-top: var(--pc-space-3);
-  border: 1px solid var(--pc-line);
-  border-radius: var(--pc-radius-support);
-  overflow: hidden;
-}
-
-.onb-vault-row,
-.onb-vault-empty {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--pc-space-3);
-  min-height: 44px;
-  padding: var(--pc-space-3) var(--pc-space-4);
-  color: var(--pc-ink);
-  font-size: var(--pc-type-body-small);
-}
-
-.onb-vault-row + .onb-vault-row,
-.onb-vault-empty {
-  border-top: 1px solid var(--pc-line);
-}
-
-.onb-vault-empty {
-  color: var(--pc-muted);
-}
-
-.onb-how-content {
-  width: 100%;
-  max-width: 34rem;
-  text-align: left;
-}
-
-.onb-how-title {
-  font-size: var(--pc-type-section);
-}
-
-.onb-how-steps {
+.onb-panel {
   display: flex;
   flex-direction: column;
-  gap: var(--pc-space-5);
-  margin: var(--pc-space-8) 0;
+  gap: 12px;
+  min-width: 0;
+  padding: 28px;
+  background: var(--pc-workspace);
+  border: 1px solid var(--pc-line);
+  border-radius: var(--pc-radius-dominant);
 }
-
-.onb-how-step {
-  display: flex;
-  align-items: baseline;
-  gap: var(--pc-space-4);
+.onb-panel h2 {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+  font-weight: 570;
+  margin: 0;
 }
-
-.onb-how-step-number {
-  flex: none;
-  min-width: 22px;
-  font-size: var(--pc-type-label);
-  font-weight: 600;
+.onb-panel p {
+  font-size: 13px;
+  color: var(--pc-muted);
+  margin: 0 0 6px;
 }
-
-.onb-how-step-title {
-  font-size: var(--pc-type-body-small);
-  font-weight: 500;
-  letter-spacing: -0.01em;
+.onb-panel .pc-button {
+  width: 100%;
+  min-height: 44px;
+  justify-content: center;
 }
-
-.onb-how-step-sub {
-  margin-top: var(--pc-space-2);
-  font-size: var(--pc-type-technical);
+.onb-panel .onb-note {
+  border-top: 1px solid var(--pc-line);
+  padding-top: 18px;
+  margin: 8px 0 0;
 }
-
-.onb-how-actions {
-  gap: var(--pc-space-3);
+.onb-panel p[role='alert'] {
+  color: var(--pc-danger);
 }
-
-@media (max-width: 820px) {
-  .onb-screen {
-    padding-inline: var(--pc-space-4);
+.onb-panel strong {
+  font-weight: 550;
+  color: var(--pc-ink);
+}
+.onb-address {
+  overflow-wrap: anywhere;
+  font-family: var(--pc-font-mono);
+}
+.onb-balance {
+  flex-wrap: wrap;
+  border-block: 1px solid var(--pc-line);
+  padding: 16px 0;
+  margin-bottom: 6px;
+  color: var(--pc-muted);
+}
+.onb-balance strong {
+  font: 500 16px var(--pc-font-mono);
+  overflow-wrap: anywhere;
+}
+.onb-panel .onb-continue {
+  margin-top: 6px;
+}
+.onb-footer {
+  justify-content: center;
+  min-height: 76px;
+  color: var(--pc-muted);
+  font-size: 12px;
+}
+.onb-footer svg {
+  flex-shrink: 0;
+}
+@media (max-width: 767px) {
+  .onb-bar {
+    min-height: 60px;
   }
-
   .onb-split {
-    grid-template-columns: 1fr;
-    gap: var(--pc-space-6);
-    max-width: 29rem;
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 460px;
+    gap: 28px;
+    padding: 26px 0;
   }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .onb-screen,
-  .onb-screen * {
-    scroll-behavior: auto;
+  .onb-intro p {
+    font-size: 14px;
+  }
+  .onb-steps {
+    margin-top: 20px;
+    font-size: 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .onb-panel {
+    padding: 20px;
+  }
+  .onb-footer {
+    padding-bottom: env(safe-area-inset-bottom);
+    min-height: 64px;
   }
 }

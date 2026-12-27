@@ -443,3 +443,366 @@
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Obsidian surface reset. Legacy route styles keep their structural rules, while this layer owns
+   the material treatment for the authenticated shell. */
+[data-pocket-shell] .pc-dominant,
+[data-pocket-shell] .pc-dominant--owned,
+[data-pocket-shell] .pc-strategy-decision,
+[data-pocket-shell] .pc-plan-so-far,
+[data-pocket-shell] .pc-vault-advisor,
+[data-pocket-shell] .pc-support,
+[data-pocket-shell] .pc-crew-bench,
+[data-pocket-shell] .pc-crew-deck,
+[data-pocket-shell] .pc-crew-bay,
+[data-pocket-shell] .pc-crew-guard,
+[data-pocket-shell] .pc-crew-activity,
+[data-pocket-shell] .pc-money-panel,
+[data-pocket-shell] .pc-money-section > div,
+[data-pocket-shell] .history-panel,
+[data-pocket-shell] .history-source-summary,
+[data-pocket-shell] .pc-settings-section,
+[data-pocket-shell] .pc-settings-tab-panel {
+  background-color: var(--pc-workspace) !important;
+  background-image: none !important;
+  border: 1px solid var(--pc-line);
+  box-shadow: none;
+  color: var(--pc-ink);
+}
+[data-pocket-shell] .pc-dominant--owned::before {
+  display: none;
+}
+[data-pocket-shell] .pc-dominant--owned {
+  color: var(--pc-ink);
+}
+[data-pocket-shell] .pc-dominant--owned .pc-money-hero-meta {
+  border-color: var(--pc-line);
+}
+[data-pocket-shell] .pc-dominant--owned .pc-money--unknown,
+[data-pocket-shell] .pc-dominant--owned .pc-money-freshness,
+[data-pocket-shell] .pc-dominant--owned .pc-money-stale-flag {
+  color: var(--pc-muted);
+}
+[data-pocket-shell] .pc-route-header {
+  padding-block: 2px 4px;
+}
+[data-pocket-shell] .pc-route-title {
+  font-weight: 560;
+}
+[data-pocket-shell] .pc-strategy-decision {
+  min-height: 0;
+}
+[data-pocket-shell] .pc-amount-well {
+  background: var(--pc-field);
+  box-shadow: none;
+}
+[data-pocket-shell] .pc-strategy-stage-nav {
+  background: var(--pc-field);
+  box-shadow: none;
+}
+[data-pocket-shell] .pc-plan-so-far,
+[data-pocket-shell] .pc-vault-advisor {
+  padding: 18px;
+  border-radius: var(--pc-radius-support);
+}
+[data-pocket-shell] .pc-vault-advisor {
+  min-height: 0;
+}
+[data-pocket-shell] .pc-crew-bay,
+[data-pocket-shell] .pc-crew-guard,
+[data-pocket-shell] .pc-crew-activity {
+  border-radius: var(--pc-radius-support);
+}
+[data-pocket-shell] .vf-intro {
+  max-width: 900px;
+}
+[data-pocket-shell] .vf-connect-panel {
+  background: var(--pc-workspace);
+  border: 1px solid var(--pc-line);
+  box-shadow: none;
+}
+[data-pocket-shell] .vf-connect-panel,
+[data-pocket-shell] .vf-deposit-preview,
+[data-pocket-shell] .vf-plan-funding {
+  background-image: none;
+}
+[data-pocket-shell] .vf-connect-panel {
+  border-radius: var(--pc-radius-dominant);
+}
+[data-pocket-shell] .vf-connect-copy {
+  max-width: 640px;
+}
+[data-pocket-shell] .vf-explanations {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  list-style: none;
+  margin: 24px 0 0;
+  padding: 0;
+}
+[data-pocket-shell] .vf-explanations li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--pc-line);
+}
+[data-pocket-shell] .vf-explanations li > svg {
+  flex: 0 0 auto;
+  color: var(--pc-harvest);
+}
+[data-pocket-shell] .vf-explanations h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+[data-pocket-shell] .vf-explanations p {
+  margin: 0;
+  color: var(--pc-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+[data-pocket-shell] .pc-route-stack {
+  gap: 24px;
+}
+[data-pocket-shell] .pc-money-section {
+  gap: 20px;
+}
+[data-pocket-shell] .pc-money-section > header {
+  position: static;
+}
+[data-pocket-shell] .pc-money-hero {
+  min-height: 0;
+}
+[data-pocket-shell] .pc-technical-details {
+  background: var(--pc-field);
+  border-color: var(--pc-line);
+}
+[data-pocket-shell] .vf-balance-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+[data-pocket-shell] .vf-balance-line > span {
+  color: var(--pc-muted);
+  font-size: 12px;
+}
+[data-pocket-shell] .vf-balance-line strong {
+  color: var(--pc-ink);
+  font-family: var(--pc-font-mono);
+  font-weight: 500;
+}
+[data-pocket-shell] .vf-balance-line button {
+  border: 0;
+  background: transparent;
+  color: var(--pc-accent-text);
+  text-decoration: underline;
+  cursor: pointer;
+}
+[data-pocket-shell] .vf-deposit-preview {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid var(--pc-line);
+  border-radius: var(--pc-radius-support);
+}
+[data-pocket-shell] .vf-deposit-preview h3 {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+[data-pocket-shell] .vf-values {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+[data-pocket-shell] .vf-values > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--pc-line);
+  padding-block: 7px;
+}
+[data-pocket-shell] .vf-values dt {
+  color: var(--pc-muted);
+}
+[data-pocket-shell] .vf-values dd {
+  margin: 0;
+  color: var(--pc-ink);
+  font-family: var(--pc-font-mono);
+}
+[data-pocket-shell] .vf-hint {
+  color: var(--pc-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+[data-pocket-shell] .vf-funding-status[data-tone='error'] {
+  color: var(--pc-danger);
+}
+[data-pocket-shell] .vf-funding-status[data-tone='success'] {
+  color: var(--pc-ok);
+}
+[data-pocket-shell] .topbar-left .pc-brand-lockup--full {
+  display: none;
+}
+[data-pocket-shell] .vf-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--pc-muted);
+  font-size: 12px;
+}
+[data-pocket-shell] .vf-breadcrumb strong {
+  color: var(--pc-ink);
+  font-weight: 500;
+}
+[data-pocket-shell] .vf-mobile-logo {
+  display: none;
+}
+[data-pocket-shell] .vf-quick-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--pc-line);
+  border-radius: 8px;
+  background: var(--pc-field);
+  color: var(--pc-muted);
+  font: 12px var(--pc-font-body);
+  cursor: pointer;
+}
+[data-pocket-shell] .vf-quick-trigger:hover {
+  color: var(--pc-ink);
+  border-color: var(--pc-line-strong);
+}
+[data-pocket-shell] .vf-quick-trigger kbd {
+  border: 1px solid var(--pc-line);
+  border-radius: 4px;
+  padding: 2px 5px;
+  color: var(--pc-faint);
+  font: 11px var(--pc-font-mono);
+}
+.vf-commands .pc-dialog-panel {
+  width: min(100%, 560px);
+  padding: 0;
+  overflow: hidden;
+}
+.vf-commands .pc-dialog-body {
+  padding: 0;
+}
+.vf-command-input {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--pc-line);
+}
+.vf-command-input input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--pc-ink);
+  font: 14px var(--pc-font-body);
+}
+.vf-command-input button {
+  border: 0;
+  background: transparent;
+  color: var(--pc-muted);
+  cursor: pointer;
+}
+.vf-commands [role='listbox'] {
+  padding: 8px;
+  max-height: 390px;
+  overflow: auto;
+}
+.vf-commands [role='option'] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: var(--pc-muted);
+  cursor: pointer;
+}
+.vf-commands [role='option'][aria-selected='true'],
+.vf-commands [role='option']:hover {
+  background: var(--bg-elev);
+  color: var(--pc-ink);
+}
+.vf-commands [role='option'] kbd {
+  margin-left: auto;
+  color: var(--pc-faint);
+}
+[data-pocket-shell] .vf-connect-error {
+  position: fixed;
+  right: 18px;
+  top: 64px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--pc-danger) 45%, var(--pc-line));
+  border-radius: 8px;
+  background: var(--pc-workspace);
+  color: var(--pc-danger);
+  font-size: 13px;
+}
+@media (max-width: 767px) {
+  [data-pocket-shell] .topbar-left {
+    flex: 1 1 auto;
+  }
+  [data-pocket-shell] .vf-breadcrumb span:first-child,
+  [data-pocket-shell] .vf-breadcrumb svg {
+    display: none;
+  }
+  [data-pocket-shell] .vf-breadcrumb {
+    font-size: 13px;
+  }
+  [data-pocket-shell] .vf-quick-trigger span,
+  [data-pocket-shell] .vf-quick-trigger kbd {
+    display: none;
+  }
+  [data-pocket-shell] .vf-quick-trigger {
+    width: 36px;
+    justify-content: center;
+    padding: 0;
+  }
+  [data-pocket-shell] .pc-route {
+    padding-inline: 16px;
+  }
+  [data-pocket-shell] .pc-route-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  [data-pocket-shell] .pc-route-title {
+    max-width: none;
+  }
+  [data-pocket-shell] .pc-strategy-stage-nav {
+    gap: 0;
+  }
+  [data-pocket-shell] .pc-strategy-stage-nav > button {
+    min-height: 52px;
+    padding-inline: 8px;
+  }
+  [data-pocket-shell] .pc-strategy-stage-nav > button .pc-stage-text {
+    display: none;
+  }
+  [data-pocket-shell] .pc-money-hero-meta {
+    border-left: 0;
+    border-top: 1px solid var(--pc-line);
+    padding: 12px 0 0;
+  }
+  [data-pocket-shell] .vf-connect-panel {
+    padding: 20px;
+  }
+  [data-pocket-shell] .vf-explanations {
+    grid-template-columns: 1fr;
+  }
+}

@@ -368,8 +368,7 @@ export default function EcosystemPage({ ecosystemRead } = {}) {
 
   const launchApp = () => {
     localStorage.setItem('yv_skip_landing', 'true')
-    localStorage.setItem('yv_onboarded', 'true')
-    navigate('/strategy')
+    navigate(localStorage.getItem('yv_onboarded') === 'true' ? '/strategy' : '/onboarding')
   }
 
   return (

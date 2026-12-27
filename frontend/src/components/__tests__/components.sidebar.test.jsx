@@ -51,7 +51,7 @@ afterAll(async () => {
   await browser?.close()
 })
 
-function contrastFromRgb(rgbA, rgbB) {
+function _contrastFromRgb(rgbA, rgbB) {
   const toLum = (rgbStr) => {
     const [r, g, b] = rgbStr.match(/[\d.]+/g).map(Number)
     const lin = (c) => {
