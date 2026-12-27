@@ -51,11 +51,14 @@ preview or production deploy.
 
 ## Freeze policy
 
-The freeze was activated on `2026-08-11`. Conventional `feat` subjects, including scoped
-breaking subjects such as `feat(ui)!: ...`, are rejected in the event commit range. Fixes,
-tests, documentation, CI, and release chores remain permitted. The validator reads the range
-with `git log --format=%s BASE..HEAD`; a malformed or unreadable range fails closed with exit 2,
-while a policy violation exits 1.
+The freeze was activated on `2026-08-11` and officially lifted on `2026-12-27` after `d13cfa17`
+by owner decision to open planned feature work (`#36`–`#40`). When `freeze.active` is `true`,
+conventional `feat` subjects, including scoped breaking subjects such as `feat(ui)!: ...`, are
+rejected in the event commit range while fixes, tests, documentation, CI, and release chores
+remain permitted. When `freeze.active` is `false`, `freeze.liftedOn` and `freeze.liftedReason`
+are required so lifting the freeze remains explicit and auditable. The validator still reads the
+range with `git log --format=%s BASE..HEAD ^BASELINE`; a malformed or unreadable range fails
+closed with exit 2, while a policy violation exits 1.
 
 ## Verification exit codes
 

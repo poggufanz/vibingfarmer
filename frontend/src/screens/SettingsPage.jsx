@@ -10,7 +10,14 @@ import {
   SOROBAN_ACTIVE_VAULT_ADDRESS,
   SOROBAN_TOKEN_ADDRESS,
 } from '../stellar/config.js'
-import { loadSettings, saveSetting, SETTINGS_DEFAULTS, t } from '../store/settingsStore.js'
+import {
+  clearAllSavedKeys,
+  loadSettings,
+  saveSetting,
+  SECRET_STORAGE_KEYS,
+  SETTINGS_DEFAULTS,
+  t,
+} from '../store/settingsStore.js'
 import {
   getHistorySummary,
   clearTransactions,
@@ -366,6 +373,7 @@ export default function SettingsPage({
   const exportData = () => {
     const data = {}
     yvKeys().forEach((k) => {
+      if (SECRET_STORAGE_KEYS.has(k)) return
       data[k] = localStorage.getItem(k)
     })
     const url = URL.createObjectURL(
@@ -380,6 +388,7 @@ export default function SettingsPage({
   const clearAll = () => {
     clearAllHistory()
     clearTokenUsageHistory()
+    clearAllSavedKeys()
     yvKeys().forEach((k) => localStorage.removeItem(k))
     const sessionKeys = []
     for (let i = 0; i < sessionStorage.length; i++) {

@@ -1,9 +1,14 @@
 // settingsStore.js
 // Persistence for non-agent settings (agent config stays in yv_agent_settings).
-// Each setting maps to its own yv_* localStorage key. Plus a tiny i18n table.
+// Non-secret settings map to yv_* localStorage keys.
+// User BYOK API keys (SECRET_KEYS) are sessionStorage-only by default
+// (persistKeysOnDevice: false) for safety on shared devices, with an explicit
+// opt-in to persist on this device in localStorage. Keys are never sent to
+// Vibing Farmer servers. Plus a tiny i18n table.
 
 export const SETTINGS_KEYS = {
   modelPreference: 'yv_model_preference', // 'auto' | 'venice' | 'deepseek'
+  persistKeysOnDevice: 'yv_persist_keys_on_device', // boolean (default false: sessionStorage only)
   veniceApiKey: 'yv_venice_api_key',
   deepseekApiKey: 'yv_deepseek_api_key',
   tavilyApiKey: 'yv_tavily_api_key',
@@ -24,6 +29,7 @@ export const SETTINGS_KEYS = {
 
 export const SETTINGS_DEFAULTS = {
   modelPreference: 'auto',
+  persistKeysOnDevice: false,
   veniceApiKey: '',
   deepseekApiKey: '',
   tavilyApiKey: '',
@@ -42,26 +48,89 @@ export const SETTINGS_DEFAULTS = {
   varBreachThreshold: 10,
 }
 
-const SECRET_KEYS = new Set(['veniceApiKey', 'deepseekApiKey', 'tavilyApiKey'])
+export const SECRET_KEYS = new Set(['veniceApiKey', 'deepseekApiKey', 'tavilyApiKey'])
+export const SECRET_STORAGE_KEYS = new Set(Array.from(SECRET_KEYS, (k) => SETTINGS_KEYS[k]))
 
-const dummyStorage = {
-  _data: new Map(),
-  getItem(k) {
-    return this._data.get(k) ?? null
-  },
-  setItem(k, v) {
-    this._data.set(k, String(v))
-  },
-  removeItem(k) {
-    this._data.delete(k)
-  },
+function createMemoryStorage() {
+  const data = new Map()
+  return {
+    getItem(k) {
+      return data.has(k) ? data.get(k) : null
+    },
+    setItem(k, v) {
+      data.set(k, String(v))
+    },
+    removeItem(k) {
+      data.delete(k)
+    },
+    clear() {
+      data.clear()
+    },
+  }
 }
 
-const storeFor = (key) => {
-  if (SECRET_KEYS.has(key)) {
-    return typeof sessionStorage !== 'undefined' ? sessionStorage : dummyStorage
+// Separate in-memory fallbacks so SSR / missing-storage / QuotaExceededError
+// environments keep session and device scopes cleanly isolated.
+const memoryFallback = {
+  sessionStorage: createMemoryStorage(),
+  localStorage: createMemoryStorage(),
+}
+
+function getBrowserStorage(kind) {
+  try {
+    const store = globalThis?.[kind]
+    if (
+      store &&
+      typeof store.getItem === 'function' &&
+      typeof store.setItem === 'function' &&
+      typeof store.removeItem === 'function'
+    ) {
+      return store
+    }
+  } catch {
+    // Accessing storage can throw SecurityError in sandboxed contexts.
   }
-  return typeof localStorage !== 'undefined' ? localStorage : dummyStorage
+  return null
+}
+
+function safeGet(kind, storageKey) {
+  const browser = getBrowserStorage(kind)
+  if (browser) {
+    try {
+      const val = browser.getItem(storageKey)
+      if (val != null) return val
+    } catch {
+      // Fall through to in-memory fallback.
+    }
+  }
+  return memoryFallback[kind].getItem(storageKey)
+}
+
+function safeSet(kind, storageKey, rawValue) {
+  const browser = getBrowserStorage(kind)
+  if (browser) {
+    try {
+      browser.setItem(storageKey, rawValue)
+      memoryFallback[kind].removeItem(storageKey)
+      return true
+    } catch {
+      // QuotaExceededError or SecurityError — fall back in memory without throwing.
+    }
+  }
+  memoryFallback[kind].setItem(storageKey, rawValue)
+  return false
+}
+
+function safeRemove(kind, storageKey) {
+  const browser = getBrowserStorage(kind)
+  if (browser) {
+    try {
+      browser.removeItem(storageKey)
+    } catch {
+      // Ignore restricted storage errors.
+    }
+  }
+  memoryFallback[kind].removeItem(storageKey)
 }
 
 const parse = (raw, def) => {
@@ -73,11 +142,34 @@ const parse = (raw, def) => {
   } // bare strings stored unquoted
 }
 
+function isPersistKeysEnabled() {
+  return parse(safeGet('localStorage', SETTINGS_KEYS.persistKeysOnDevice), false) === true
+}
+
 export function loadSettings() {
   const out = { ...SETTINGS_DEFAULTS }
+  const persistKeys = isPersistKeysEnabled()
+  out.persistKeysOnDevice = persistKeys
+
   for (const k in SETTINGS_KEYS) {
-    const raw = storeFor(k).getItem(SETTINGS_KEYS[k])
-    if (raw != null) out[k] = parse(raw, SETTINGS_DEFAULTS[k])
+    if (k === 'persistKeysOnDevice') continue
+    const sk = SETTINGS_KEYS[k]
+    if (SECRET_KEYS.has(k)) {
+      if (persistKeys) {
+        const localRaw = safeGet('localStorage', sk)
+        if (localRaw != null) {
+          out[k] = parse(localRaw, SETTINGS_DEFAULTS[k])
+          // Keep sessionStorage hydrated and in sync across reloads/new tabs.
+          safeSet('sessionStorage', sk, localRaw)
+          continue
+        }
+      }
+      const sessionRaw = safeGet('sessionStorage', sk)
+      if (sessionRaw != null) out[k] = parse(sessionRaw, SETTINGS_DEFAULTS[k])
+    } else {
+      const raw = safeGet('localStorage', sk)
+      if (raw != null) out[k] = parse(raw, SETTINGS_DEFAULTS[k])
+    }
   }
   return out
 }
@@ -85,7 +177,68 @@ export function loadSettings() {
 export function saveSetting(key, value) {
   const sk = SETTINGS_KEYS[key]
   if (!sk) return
-  storeFor(key).setItem(sk, JSON.stringify(value))
+
+  if (key === 'persistKeysOnDevice') {
+    const enabled = value === true
+    safeSet('localStorage', sk, JSON.stringify(enabled))
+    if (enabled) {
+      // Opt-in enabled: mirror any active session keys to localStorage immediately.
+      for (const secretKey of SECRET_KEYS) {
+        const secretStorageKey = SETTINGS_KEYS[secretKey]
+        const sessionRaw = safeGet('sessionStorage', secretStorageKey)
+        if (sessionRaw != null && parse(sessionRaw, '') !== '') {
+          safeSet('localStorage', secretStorageKey, sessionRaw)
+        }
+      }
+    } else {
+      // Opt-in disabled: immediately purge persisted secrets from localStorage
+      // while keeping active sessionStorage keys intact for the current tab.
+      for (const secretKey of SECRET_KEYS) {
+        safeRemove('localStorage', SETTINGS_KEYS[secretKey])
+      }
+    }
+    return
+  }
+
+  if (SECRET_KEYS.has(key)) {
+    const isEmpty = value === '' || value == null
+    const serialized = isEmpty ? null : JSON.stringify(value)
+
+    if (isEmpty) {
+      safeRemove('sessionStorage', sk)
+    } else {
+      safeSet('sessionStorage', sk, serialized)
+    }
+
+    if (isPersistKeysEnabled()) {
+      if (isEmpty) {
+        safeRemove('localStorage', sk)
+      } else {
+        safeSet('localStorage', sk, serialized)
+      }
+    } else {
+      // Never retain secret keys in localStorage when persistence is off.
+      safeRemove('localStorage', sk)
+    }
+    return
+  }
+
+  safeSet('localStorage', sk, JSON.stringify(value))
+}
+
+/**
+ * Remove all BYOK secret keys from both sessionStorage and localStorage
+ * (plus in-memory fallbacks) simultaneously and return cleared key defaults.
+ */
+export function clearAllSavedKeys() {
+  const cleared = {}
+  for (const secretKey of SECRET_KEYS) {
+    const sk = SETTINGS_KEYS[secretKey]
+    safeRemove('sessionStorage', sk)
+    safeRemove('localStorage', sk)
+    cleared[secretKey] = SETTINGS_DEFAULTS[secretKey]
+  }
+  return cleared
 }
 
 // Minimal i18n — UI labels only, never AI reasoning output.
