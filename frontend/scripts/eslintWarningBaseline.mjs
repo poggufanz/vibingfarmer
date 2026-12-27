@@ -64,13 +64,20 @@ export function loadBaseline(json) {
 // Sorted output so re-running the update script twice on an unchanged tree produces a byte-identical
 // file (no diff noise from Map iteration order).
 export function serializeBaseline(counts) {
+  const compareNullableString = (a, b) => {
+    if (a === b) return 0
+    if (a === null) return -1
+    if (b === null) return 1
+    return a < b ? -1 : 1
+  }
   const entries = [...counts.entries()]
     .map(([key, count]) => ({ ...parseFingerprintKey(key), count }))
     .sort((a, b) => {
       if (a.relativePath !== b.relativePath) return a.relativePath < b.relativePath ? -1 : 1
-      const aRule = a.ruleId ?? ''
-      const bRule = b.ruleId ?? ''
-      if (aRule !== bRule) return aRule < bRule ? -1 : 1
+      const byRule = compareNullableString(a.ruleId ?? null, b.ruleId ?? null)
+      if (byRule !== 0) return byRule
+      const byMessage = compareNullableString(a.messageId ?? null, b.messageId ?? null)
+      if (byMessage !== 0) return byMessage
       return a.message < b.message ? -1 : a.message > b.message ? 1 : 0
     })
   return JSON.stringify(entries, null, 2) + '\n'
