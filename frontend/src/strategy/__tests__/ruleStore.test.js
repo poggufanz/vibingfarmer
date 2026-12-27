@@ -105,6 +105,21 @@ describe('ruleStore - records & CRUD', () => {
     expect(getRules()).toEqual([])
   })
 
+  it('leaves legacy counters unfoldable-safe after corrupt legacy JSON so repaired data still folds', () => {
+    localStorage.setItem('yv_playbook', '{corrupt')
+    upsertSeeds()
+    const firstDoc = JSON.parse(localStorage.getItem('yv_playbook_v2'))
+    expect(firstDoc.legacyFolded).not.toBe(true)
+
+    localStorage.setItem(
+      'yv_playbook',
+      JSON.stringify({ 'yield-uplift': { helpful: 3, harmful: 1 } })
+    )
+    upsertSeeds()
+    const folded = getRules().find((rule) => rule.id === 'yield-uplift')
+    expect(folded).toMatchObject({ helpful: 3, harmful: 1, evals: 4 })
+  })
+
   it('never throws on corrupt storage', () => {
     localStorage.setItem('yv_playbook_v2', 'not json')
     expect(getRules()).toEqual([])
