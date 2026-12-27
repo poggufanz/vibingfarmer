@@ -236,8 +236,9 @@ export async function queryAgentsByOwner(
  * This is more expensive than Registry query (N+1 reads) but works for ALL agents
  * regardless of Registry configuration.
  * @param {string} ownerAddr - User wallet G... address
- * @param {{ server?: object, startLedger?: number }} [opts]
- * @returns {Promise<string[]>} de-duped agent C... addresses
+ * @param {{ server?: object, startLedger?: number, includeScopes?: boolean }} [opts]
+ * @returns {Promise<string[] | Array<{address: string, scope: object}>>} de-duped agent C...
+ *   addresses, or verified { address, scope } pairs when includeScopes is true
  */
 export async function discoverAgentsFromVault(
   ownerAddr,
@@ -248,8 +249,12 @@ export async function discoverAgentsFromVault(
     readScope = readAgentScope,
     limit = 200,
     maxPages = MAX_EVENT_PAGES,
+    includeScopes = false,
+    returnDetails = false,
+    withScopes = false,
   } = {}
 ) {
+  const details = includeScopes || returnDetails || withScopes
   if (!ownerAddr) return []
   throwIfAborted(signal)
   const s = server || (await awaitWithAbort(rpcServer(), signal))
@@ -326,13 +331,15 @@ export async function discoverAgentsFromVault(
       const scope = await readScope(agent, { server: s, signal })
       const match = scope?.owner?.toLowerCase() === ownerAddr.toLowerCase()
       console.log('[discover] scope_of', agent, '→ owner:', scope?.owner, 'match:', match)
-      return match ? agent : null
+      return match ? { address: agent, scope } : null
     },
     { concurrency: 8, signal }
   )
   const found = []
   for (const result of results) {
-    if (result.status === 'fulfilled' && result.value) found.push(result.value)
+    if (result.status === 'fulfilled' && result.value) {
+      found.push(details ? result.value : result.value.address)
+    }
   }
   console.log('[discover] verified agents for this owner:', found)
   return found

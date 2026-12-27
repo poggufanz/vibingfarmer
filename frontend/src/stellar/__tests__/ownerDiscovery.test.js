@@ -531,6 +531,83 @@ describe('discoverOwnerScopes — bounded, abortable scope hydration', () => {
     expect(peak).toBe(8)
   })
 
+  it('reuses verified vault-discovery scopes and skips the second scope_of call', async () => {
+    const row = { address: 'CVAULTVERIFIED', kind: 'deposit' }
+    const s = seams({
+      clientResult: client({ status: 'complete', agents: [row] }),
+      vault: ['CVAULTVERIFIED'],
+    })
+    const verifiedScope = scope({ expiry: 4242 })
+    s.discoverVaultAgents = async () => [{ address: 'CVAULTVERIFIED', scope: verifiedScope }]
+    s.readScope = vi.fn(async () => {
+      throw new Error('verified vault agent must not be re-read')
+    })
+    const d = await discoverOwnerScopes({ owner: OWNER, ...s })
+    expect(s.readScope).not.toHaveBeenCalled()
+    expect(d.agents).toHaveLength(1)
+    expect(d.agents[0]).toMatchObject({
+      address: 'CVAULTVERIFIED',
+      scopeReadStatus: 'ok',
+      authorized: true,
+      expiry: 4242,
+      vault: 'CVAULT',
+    })
+  })
+
+  it('runs the router and registry reads in parallel without exceeding eight RPCs', async () => {
+    let active = 0
+    let peak = 0
+    const started = []
+    const routerGate = { resolve: null, promise: null }
+    routerGate.promise = new Promise((resolve) => {
+      routerGate.resolve = resolve
+    })
+    const registryGate = { resolve: null, promise: null }
+    registryGate.promise = new Promise((resolve) => {
+      registryGate.resolve = resolve
+    })
+    const s = seams({ clientResult: client({ status: 'complete', agents: [] }) })
+    s.fetchRpcEvents = async () => {
+      active += 1
+      peak = Math.max(peak, active)
+      started.push('router')
+      await routerGate.promise
+      active -= 1
+      return []
+    }
+    s.queryRegistry = async () => {
+      active += 1
+      peak = Math.max(peak, active)
+      started.push('registry')
+      await registryGate.promise
+      active -= 1
+      return []
+    }
+    const operation = discoverOwnerScopes({ owner: OWNER, ...s })
+    await waitUntil(() => started.length === 2)
+    routerGate.resolve()
+    registryGate.resolve()
+    await operation
+    expect(peak).toBeLessThanOrEqual(8)
+  })
+
+  it('propagates abort while parallel router/registry reads are pending', async () => {
+    const controller = new AbortController()
+    const pending = new Promise(() => {})
+    const s = seams({ clientResult: client({ status: 'complete', agents: [] }) })
+    s.fetchRpcEvents = () => pending
+    s.queryRegistry = () => pending
+    const operation = discoverOwnerScopes({
+      owner: OWNER,
+      ...s,
+      signal: controller.signal,
+    })
+    await Promise.resolve()
+    const reason = new Error('owner switched')
+    controller.abort(reason)
+    await expect(operation).rejects.toBe(reason)
+  })
+
   it('propagates abort and never starts queued scope RPCs for the old owner', async () => {
     const rows = indexedRows(501)
     const controller = new AbortController()
