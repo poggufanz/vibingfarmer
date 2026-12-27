@@ -91,6 +91,12 @@ export function clientIp(req) {
   return typeof socket === 'string' && socket.trim() ? socket.trim() : 'unknown'
 }
 
+function isValidIpv4(value) {
+  if (typeof value !== 'string') return false
+  const parts = value.split('.')
+  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)
+}
+
 function isValidIp(value) {
   const ip = String(value || '').trim()
   const hasUnsafeCharacter = [...ip].some((char) => {
@@ -98,27 +104,32 @@ function isValidIp(value) {
     return /\s/.test(char) || code <= 31 || code === 127 || char === ','
   })
   if (!ip || ip !== value || hasUnsafeCharacter) return false
-  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) {
-    return ip.split('.').every((part) => Number(part) <= 255)
-  }
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return isValidIpv4(ip)
   if (!ip.includes(':')) return false
-  const compression = ip.indexOf('::')
-  if (compression !== -1 && compression !== ip.lastIndexOf('::')) return false
-  const groups = ip.split(':')
-  if (compression !== -1) {
-    // A compressed address must omit at least one 16-bit group. IPv4-mapped forms are accepted
-    // after validating their dotted tail as four bytes.
-    const nonEmpty = groups.filter(Boolean)
-    if (nonEmpty.length > 7) return false
-    return nonEmpty.every((group, index) => {
-      if (group.includes('.')) {
-        return index === nonEmpty.length - 1 && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(group)
-      }
-      return /^[0-9a-f]{1,4}$/i.test(group)
-    })
+  const halves = ip.split('::')
+  if (halves.length > 2) return false
+  const compressed = halves.length === 2
+  const rawGroups = []
+  for (const half of halves) {
+    if (half === '') continue
+    const groups = half.split(':')
+    if (groups.some((group) => group === '')) return false
+    rawGroups.push(...groups)
   }
-  if (groups.length !== 8) return false
-  return groups.every((group) => /^[0-9a-f]{1,4}$/i.test(group))
+  let groupCount = 0
+  for (let index = 0; index < rawGroups.length; index += 1) {
+    const group = rawGroups[index]
+    if (group.includes('.')) {
+      // A dotted IPv4 tail is only valid as the final group and occupies two 16-bit groups.
+      if (index !== rawGroups.length - 1 || !isValidIpv4(group)) return false
+      groupCount += 2
+    } else {
+      if (!/^[0-9a-f]{1,4}$/i.test(group)) return false
+      groupCount += 1
+    }
+  }
+  if (compressed) return groupCount <= 7
+  return groupCount === 8
 }
 
 /**

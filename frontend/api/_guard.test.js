@@ -155,4 +155,29 @@ describe('applyCors origin resolution', () => {
       vi.useRealTimers()
     }
   })
+
+  it('rejects malformed compressed IPv6 addresses and dotted tails', () => {
+    const bad = [
+      ':1::2',
+      '1::2:',
+      '::ffff:999.999.999.999',
+      '::ffff:1.2.3.999',
+      '1:2:3:4:5:6:7:8::',
+      '::1::2',
+      ':::',
+    ]
+    for (const ip of bad) {
+      expect(_test.isValidIp(ip), ip).toBe(false)
+    }
+    const good = [
+      '::1',
+      '2001:db8::1',
+      '::ffff:192.0.2.1',
+      '1:2:3:4:5:6:7:8',
+      '1:2:3:4:5:6:192.0.2.1',
+    ]
+    for (const ip of good) {
+      expect(_test.isValidIp(ip), ip).toBe(true)
+    }
+  })
 })
