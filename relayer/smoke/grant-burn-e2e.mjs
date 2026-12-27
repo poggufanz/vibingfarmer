@@ -8,8 +8,7 @@
 // runFarmFlow with a burn dep override) instead of re-deriving it, so this smoke exercises the
 // SAME code path the app ships, not a parallel one.
 //
-// Pattern: relayer/smoke/mint-unwind-mandate.mjs (owner/session/env machinery) +
-// relayer/smoke/mint-mandate.mjs (imported directly for the Base mandate ceremony) +
+// Pattern: relayer/smoke/mint-mandate.mjs (imported directly for the Base mandate ceremony) +
 // frontend/scripts/smoke-grant.mjs (headless owner-keypair signing standing in for the wallet
 // popup, relay Origin forging). NOT part of `npm test` — it hits live Stellar + Base testnet and
 // waits out real CCTP standard-finality attestation (~13-25 min, relayer/src/cctp/iris.mjs).
@@ -24,6 +23,9 @@
 //   Terminal 3:  cd relayer  && node --env-file=.dev.vars smoke/grant-burn-e2e.mjs
 // Override endpoints with VF_RELAY_URL / RELAYER_BASE_URL if the servers run on other ports.
 import { writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { generatePrivateKey } from 'viem/accounts'
 import { createPublicClient, http } from 'viem'
 import { baseSepolia } from 'viem/chains'
@@ -43,9 +45,27 @@ const VF_RELAY_URL = process.env.VF_RELAY_URL || 'http://localhost:5173/api/stel
 const RELAYER_BASE_URL = process.env.RELAYER_BASE_URL || 'http://localhost:8788/api/vf-cross'
 process.env.VF_RELAY_URL = VF_RELAY_URL
 const RELAY_ORIGIN = new URL(VF_RELAY_URL).origin
+let relayerCapability = null
+let relayerCookie = null
 const realFetch = globalThis.fetch
-globalThis.fetch = (url, init = {}) => {
-  if (!String(url).includes('/api/stellar-relay')) return realFetch(url, init)
+const RELAYER_PREFIX = '/api/vf-cross'
+globalThis.fetch = async (url, init = {}) => {
+  const target = String(url)
+  if (target === RELAYER_PREFIX || target.startsWith(`${RELAYER_PREFIX}/`)) {
+    const headers = { ...(init.headers || {}) }
+    if (relayerCapability && !headers.Authorization) headers.Authorization = `Bearer ${relayerCapability}`
+    if (relayerCookie && !headers.Cookie) headers.Cookie = relayerCookie
+    const res = await realFetch(`${RELAYER_BASE_URL}${target.slice(RELAYER_PREFIX.length)}`, {
+      ...init,
+      headers,
+    })
+    if (target === `${RELAYER_PREFIX}/mandate` && res.ok) {
+      const setCookie = res.headers.getSetCookie?.()[0] ?? res.headers.get('set-cookie')
+      if (setCookie) relayerCookie = setCookie.split(';')[0]
+    }
+    return res
+  }
+  if (!target.includes('/api/stellar-relay')) return realFetch(url, init)
   return realFetch(url, { ...init, headers: { ...(init.headers || {}), Origin: RELAY_ORIGIN } })
 }
 
@@ -74,10 +94,14 @@ const {
   SOROBAN_ACTIVE_VAULT_ADDRESS,
   SOROBAN_TOKEN_ADDRESS,
 } = await import('../../frontend/src/stellar/config.js')
-const { runFarmFlow } = await import('../../frontend/src/crossChainFarm.js')
-const { postFarm, pollFarmStatus, postMandate, getMandateStatus } = await import(
-  '../../frontend/src/base/relayerClient.js'
-)
+const { runFarmFlow } = await import('../../frontend/src/orchestrator/crossChainFarm.js')
+const { BASE_POOL_CATALOG } = await import('../../frontend/src/config.js')
+const {
+  postFarm,
+  pollFarmStatus,
+  postMandate,
+  waitForMandateActivation,
+} = await import('../../frontend/src/base/relayerClient.js')
 const { estimateMinShares } = await import('../../frontend/src/base/quotes.js')
 
 // 7dp Stellar base units (1 USDC = 10_000_000). Mirrors smoke-farm.mjs's amounts exactly so the
@@ -152,15 +176,28 @@ async function main() {
   console.log('    Base smart account (mint recipient):', kernelAddress)
   console.log('    session key                        :', mandate.sessionAddress)
   console.log('    mandate valid until (unix)          :', mandate.validUntil)
-  await postMandate({
+  const mandateId = randomBytes(16).toString('hex')
+  const capability = randomBytes(32).toString('hex')
+  relayerCapability = capability
+  const postedMandate = await postMandate({
+    mandateId,
+    capability,
     serializedApproval: mandate.approval,
     sessionPrivateKey: baseSessionPrivateKey,
-    expiry: mandate.validUntil,
-    baseUrl: RELAYER_BASE_URL,
+    sessionKeyAddress: mandate.sessionAddress,
+    expiresAt: mandate.validUntil,
+    stellarOwner: owner.publicKey(),
+    kernelAddress,
   })
-  const mandateStatus = await getMandateStatus(mandate.approval, { baseUrl: RELAYER_BASE_URL })
+  const mandateStatus = await waitForMandateActivation({
+    mandateId,
+    stellarOwner: owner.publicKey(),
+    kernelAddress,
+    intervalMs: 3000,
+    maxTries: 60,
+  })
   console.log('    relayer mandate status              :', jsonSafe(mandateStatus))
-  if (!mandateStatus.valid) throw new Error('relayer rejected the registered mandate')
+  if (mandateStatus?.status !== 'active') throw new Error('relayer did not activate the registered mandate')
   done()
 
   // ── [2] THE ONE SIGNATURE: grant v2 — two budgets, one Deposit agent + one Bridge agent ────
@@ -263,17 +300,39 @@ async function main() {
   })
   const minShares = await estimateMinShares({ pool, amountBaseUnits: BURN_UNITS7 / 10n, publicClient })
   console.log('    quoted minShares  :', minShares.toString())
-  const allocations = [{ pool, amountBaseUnits: BURN_UNITS7 / 10n, minShares }]
+  const poolEntry = BASE_POOL_CATALOG.find((entry) => entry.address.toLowerCase() === pool.toLowerCase())
+  if (!poolEntry) throw new Error(`pool ${pool} is not in BASE_POOL_CATALOG`)
+  const runId = `smoke-grant-burn-${Date.now().toString(16)}`
+  const allocations = [{
+    allocationId: `${runId}:bridge:${poolEntry.proxyTarget}`,
+    pool,
+    amountBaseUnits: BURN_UNITS7 / 10n,
+    minShares,
+  }]
+  const journalValues = new Map()
+  const journalStorage = {
+    get length() { return journalValues.size },
+    key: (index) => [...journalValues.keys()][index] ?? null,
+    getItem: (key) => journalValues.get(key) ?? null,
+    setItem: (key, value) => { journalValues.set(key, String(value)) },
+    removeItem: (key) => { journalValues.delete(key) },
+  }
 
   const result = await runFarmFlow({
     stellarWallet: { address: owner.publicKey() },
     baseRecipientAddress: kernelAddress,
     sessionKeyAddress: mandate.sessionAddress,
-    serializedApproval: mandate.approval,
+    mandateId,
+    bindingId: postedMandate.bindingId,
+    bindingHash: postedMandate.bindingHash,
     allocations,
     burnUnits7: BURN_UNITS7,
+    bridgeAgentAddress: bridgeAgent,
+    runId,
+    grantTxHash: grant.hash,
     onEvent: (name, data) => console.log(`    [event] ${name}`, jsonSafe(data)),
     deps: {
+      journalStorage,
       burn: async ({ amountUnits }) => {
         const burned = await runAgentBurn({
           bridgeAgentAddress: bridgeAgent,
@@ -285,10 +344,10 @@ async function main() {
         if (!burned) throw new Error('relay unavailable for deposit_for_burn')
         return burned
       },
-      postFarm: (p) => postFarm({ ...p, baseUrl: RELAYER_BASE_URL }),
+      postFarm: (p) => postFarm(p),
       // Client-side poll budget must exceed the relayer's own Iris poll ceiling
       // (relayer/src/cctp/iris.mjs DEFAULT_MAX_ATTEMPTS=300 @ 5s = 25 min) with margin.
-      pollFarmStatus: (p) => pollFarmStatus({ ...p, baseUrl: RELAYER_BASE_URL, intervalMs: 15_000, maxTries: 130 }),
+      pollFarmStatus: (p) => pollFarmStatus({ ...p, intervalMs: 15_000, maxTries: 130 }),
     },
   })
   console.log('    burn tx    :', result.burnHash)
@@ -301,17 +360,12 @@ async function main() {
 
   // ── [5] assert the pool deposit actually landed ─────────────────────────────────────────────
   done = stage('[5] assert pool deposit')
-  const statusRes = await fetch(`${RELAYER_BASE_URL}/status/${result.jobId}`)
-  const jobRecord = await statusRes.json()
-  const depositsStep = jobRecord.steps?.find((s) => s.step === 'deposits')
-  const mintStep = jobRecord.steps?.find((s) => s.step === 'mint')
-  console.log('    mint step   :', jsonSafe(mintStep))
-  console.log('    deposit step:', jsonSafe(depositsStep))
-  const depositEntry = depositsStep?.results?.[0]
-  if (!depositEntry || depositEntry.status !== 'fulfilled') {
-    throw new Error(`pool deposit did not fulfil: ${jsonSafe(depositEntry)}`)
+  const depositEntry = result.allocations?.[0]
+  if (!depositEntry || !/^0x[0-9a-f]{64}$/.test(depositEntry.depositTxHash || '')) {
+    throw new Error(`pool deposit did not fulfil: ${jsonSafe(result.allocations)}`)
   }
-  console.log('    deposit tx  :', depositEntry.value?.txHash)
+  console.log('    mint tx     :', depositEntry.mintTxHash)
+  console.log('    deposit tx  :', depositEntry.depositTxHash)
   done()
 
   const summary = {
@@ -325,8 +379,8 @@ async function main() {
     burnTx: result.burnHash,
     baseSmartAccount: kernelAddress,
     jobId: result.jobId,
-    mintTx: mintStep?.mintTxHash,
-    depositTx: depositEntry.value?.txHash,
+    mintTx: depositEntry.mintTxHash,
+    depositTx: depositEntry.depositTxHash,
     depositPool: pool,
     totalSeconds: ((Date.now() - t0) / 1000).toFixed(1),
   }
@@ -351,7 +405,11 @@ async function main() {
   return summary
 }
 
-main().catch((e) => {
-  console.error('\nSMOKE FAILED:', e?.stack || e?.message || e)
-  process.exitCode = 1
-})
+const isDirectRun = process.argv[1]
+  && pathToFileURL(resolve(process.argv[1])).href === import.meta.url
+if (isDirectRun) {
+  main().catch((e) => {
+    console.error('\nSMOKE FAILED:', e?.stack || e?.message || e)
+    process.exitCode = 1
+  })
+}
