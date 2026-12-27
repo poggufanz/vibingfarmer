@@ -96,6 +96,24 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('SettingsPage route tab handoff', () => {
+  it('exposes the partial emergency-withdraw choice as a real keyboard-selectable button', () => {
+    window.history.replaceState({}, '', '/settings?tab=agent')
+    const setAgentSettings = vi.fn()
+    renderSettings({
+      agentSettings: { emergencyFull: true, emergencyPct: 50 },
+      setAgentSettings,
+    })
+    const partial = screen.getByRole('button', { name: /partial/i })
+    expect(partial.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(partial)
+    expect(setAgentSettings).toHaveBeenCalled()
+    const updater = setAgentSettings.mock.calls.at(-1)[0]
+    expect(updater({ emergencyFull: true, emergencyPct: 50 })).toMatchObject({
+      emergencyFull: false,
+    })
+    expect(screen.getByRole('spinbutton', { name: /partial/i })).toBeTruthy()
+  })
+
   it('shows the canonical Stellar testnet badge in the real Wallet & Network section', () => {
     window.history.replaceState({}, '', '/settings?tab=wallet#base-mandate')
 

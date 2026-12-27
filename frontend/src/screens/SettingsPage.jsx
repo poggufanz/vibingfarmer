@@ -101,13 +101,14 @@ const Radio = ({ sel, onClick, title, desc }) => (
     </span>
   </button>
 )
-const Num = ({ value, onChange, suffix, step = '1', width = 64 }) => (
+const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel }) => (
   <span className="pc-settings-number-group" data-size={width > 64 ? 'wide' : 'compact'}>
     <input
       type="number"
       className="mono pc-settings-number"
       value={value}
       step={step}
+      aria-label={ariaLabel}
       onChange={(e) => onChange(e.target.value)}
     />
     {suffix && <span className="pc-settings-number-suffix">{suffix}</span>}
@@ -624,21 +625,25 @@ export default function SettingsPage({
                 />
                 <div
                   className={`skill-opt pc-settings-radio ${!agentSettings.emergencyFull ? 'sel' : ''}`}
-                  role="presentation"
-                  onClick={() => setAgent('emergencyFull', false)}
                 >
-                  <span className="skill-radio" />
-                  <span className="skill-opt-main pc-settings-inline-control">
+                  <button
+                    type="button"
+                    className="pc-settings-radio-pick"
+                    aria-pressed={!agentSettings.emergencyFull}
+                    onClick={() => setAgent('emergencyFull', false)}
+                  >
+                    <span className="skill-radio" />
                     <span className="skill-opt-title">Partial</span>
-                    <Num
-                      value={agentSettings.emergencyPct ?? 50}
-                      suffix="%"
-                      onChange={(v) => {
-                        setAgent('emergencyFull', false)
-                        setAgent('emergencyPct', Number(v))
-                      }}
-                    />
-                  </span>
+                  </button>
+                  <Num
+                    value={agentSettings.emergencyPct ?? 50}
+                    suffix="%"
+                    ariaLabel="Partial emergency withdraw percent"
+                    onChange={(v) => {
+                      setAgent('emergencyFull', false)
+                      setAgent('emergencyPct', Number(v))
+                    }}
+                  />
                 </div>
               </div>
             </Section>
