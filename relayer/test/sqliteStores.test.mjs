@@ -13,6 +13,15 @@ import { concatHex, keccak256 } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { createSecretEnvelope, parseSecretKeyring } from '../src/secretEnvelope.mjs';
 import { createSqliteStores, MANDATE_V3_SCHEMA, mandateSessionAad } from '../src/sqliteStores.mjs';
+import {
+  REAL_CONFIG,
+  REAL_KERNEL,
+  REAL_OWNER,
+  REAL_SESSION,
+  REAL_SESSION_PRIVATE_KEY,
+  REAL_VALID_UNTIL,
+  createRealLegacyV2Db,
+} from './fixtures/realMandateFixture.mjs';
 import * as sqliteStoresModule from '../src/sqliteStores.mjs';
 import { selectBaseChildRecoveryAction, validateBaseRecoveryBundle } from '../src/baseRecovery.mjs';
 import { toBaseChildPhaseEventRow, validateBaseChildPhaseEvidence } from '../../frontend/api/agent-index/models.js';
@@ -5300,6 +5309,42 @@ describe('sqliteStores', () => {
         expect(openCalls).toBe(1);
         expectLosslessMigrationRollback(path, before);
       });
+    });
+
+    it('migrates a valid V2 row through the real canonical parser and config without a stub', async () => {
+      const path = freshPath();
+      createRealLegacyV2Db(path);
+      const migration = await migrationLibrary();
+      const options = { env: OFFLINE_ENV, config: REAL_CONFIG, quarantineInvalid: true };
+      const manifest = migration.createLegacyMandateMigrationManifest(path, options);
+      expect(
+        migration.migrateLegacyMandates(path, {
+          ...options,
+          manifest,
+          sessionKeyCipher: cipher(),
+        }),
+      ).toEqual({ migrated: 1, quarantined: 0 });
+      const db = new DatabaseSync(path, { readOnly: true });
+      try {
+        const migrated = db.prepare('SELECT * FROM mandates_v3').get();
+        const normalizedBindingHash = createHash('sha256')
+          .update(`${REAL_OWNER}|${REAL_KERNEL.toLowerCase()}|${REAL_SESSION.toLowerCase()}|${REAL_VALID_UNTIL}`)
+          .digest('hex');
+        expect(migrated).toMatchObject({
+          stellar_owner: REAL_OWNER,
+          kernel_address: REAL_KERNEL.toLowerCase(),
+          session_key_address: REAL_SESSION.toLowerCase(),
+          valid_until_seconds: REAL_VALID_UNTIL,
+          binding_id: 'binding-real',
+          binding_hash: normalizedBindingHash,
+          status: 'activation_uncertain',
+          quarantine_reason: null,
+        });
+        expect(migrated.policy_digest).toMatch(/^[0-9a-f]{64}$/);
+        expect(JSON.stringify(migrated)).not.toContain(REAL_SESSION_PRIVATE_KEY);
+      } finally {
+        db.close();
+      }
     });
 
     it('passes the full Task4 parser input and migrates a seconds-bound legacy row', async () => {
