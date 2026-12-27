@@ -34,8 +34,6 @@ import { Sidebar, TopBar, STEPS } from './components.jsx'
 // and only wired the Plan branch. The owner has since authorized StrategyRoute.jsx as a scoped
 // exception (now wiring Plan/Protect/Start), so app.jsx renders `<StrategyRoute>` instead of
 // keeping its own copy — one wrapper definition, not two that can drift.
-import { StrategyRoute } from './components/strategy/StrategyRoute.jsx'
-import { RisksPage } from './components/strategy/RisksPage.jsx'
 import { RisksGateModal } from './components/strategy/RisksGateModal.jsx'
 import { needsRisksAck, saveRisksAck } from './strategy/risksAck.js'
 import { strategyFlowReducer, initialStrategyFlowState } from './strategy/flowState.js'
@@ -70,7 +68,6 @@ import {
   discoverAgentsFromVault,
 } from './stellar/events.js'
 import { saveResume, loadResume, clearResume } from './strategy/sessionResume.js'
-import OnboardingFlow from './screens/OnboardingFlow.jsx'
 import { OrchestratorAgent } from './orchestrator/orchestrator.js'
 import {
   readRecoveryReceipt,
@@ -141,7 +138,6 @@ import {
   saveSnapshot,
 } from './strategy/councilMonitor.js'
 import SkillDrawer from './components/SkillDrawer.jsx'
-import HistoryPanel from './screens/HistoryPanel.jsx'
 import { saveTransaction } from './history/history.js'
 import {
   startBackgroundAgent,
@@ -168,7 +164,6 @@ import { MyMoneyRoute } from './components/money/MyMoneyRoute.jsx'
 import { WithdrawDialog } from './components/money/WithdrawDialog.jsx'
 import { StopAccessDialog } from './components/money/StopAccessDialog.jsx'
 import { RecoveryPanel } from './components/money/RecoveryPanel.jsx'
-import { CrewRoute } from './components/crew/CrewRoute.jsx'
 import { selectCrewDecisions } from './components/crew/selectCrewDecisions.js'
 import { discoverOwnerScopes } from './stellar/ownerDiscovery.js'
 import { readOwnerMoney, aggregateOwnerPositions } from './money/readOwnerMoney.js'
@@ -195,12 +190,23 @@ const ExplorerPage = lazy(() => import('./screens/ExplorerPage.jsx'))
 const EcosystemPage = lazy(() => import('./screens/EcosystemPage.jsx'))
 const ReplayPage = lazy(() => import('./screens/ReplayPage.jsx'))
 const DevelopersLayout = lazy(() => import('./developers/DevelopersLayout.jsx'))
-import SettingsPage from './screens/SettingsPage.jsx'
+const StrategyRoute = lazy(() =>
+  import('./components/strategy/StrategyRoute.jsx').then((m) => ({ default: m.StrategyRoute }))
+)
+const RisksPage = lazy(() =>
+  import('./components/strategy/RisksPage.jsx').then((m) => ({ default: m.RisksPage }))
+)
+const CrewRoute = lazy(() =>
+  import('./components/crew/CrewRoute.jsx').then((m) => ({ default: m.CrewRoute }))
+)
+const OnboardingFlow = lazy(() => import('./screens/OnboardingFlow.jsx'))
+const HistoryPanel = lazy(() => import('./screens/HistoryPanel.jsx'))
+const SettingsPage = lazy(() => import('./screens/SettingsPage.jsx'))
+const VaultDetailPage = lazy(() => import('./screens/VaultDetailPage.jsx'))
+const TxDetailPage = lazy(() => import('./screens/TxDetailPage.jsx'))
 import { loadSettings, saveSetting } from './store/settingsStore.js'
 import { clearUserSkill } from './skills/skillLoader.js'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
-import VaultDetailPage from './screens/VaultDetailPage.jsx'
-import TxDetailPage from './screens/TxDetailPage.jsx'
 
 import { toSummary as scopeSummary } from './strategy/permissionScope.js'
 import { buildStrategyState, enforceActionSpace, scoreReward } from './strategy/mdp.js'
@@ -1241,6 +1247,16 @@ export function MyMoneyRouteWithPresentationClock(props) {
   const [presentationNowMs, setPresentationNowMs] = useS(() => Date.now())
   useE(() => startPresentationClock({ setNow: setPresentationNowMs }), [])
   return <MyMoneyRoute {...props} nowMs={presentationNowMs} />
+}
+
+// Route-level lazy-screen boundary: keeps non-first screens out of the eager entry bundle while
+// giving every deferred route the shared loading fallback and a per-path crash recovery boundary.
+function LazyScreen({ resetKey, children }) {
+  return (
+    <ErrorBoundary resetKey={resetKey}>
+      <Suspense fallback={<RouteLoading />}>{children}</Suspense>
+    </ErrorBoundary>
+  )
 }
 
 /* ---------- App ---------- */
@@ -4815,14 +4831,16 @@ const App = () => {
       <>
         <SkipLink />
         <RouteFocus pathname={location.pathname} />
-        <OnboardingFlow
-          connected={!!realAddress}
-          onConnect={handleConnect}
-          onComplete={() => {
-            localStorage.setItem('yv_onboarded', 'true')
-            setOnboarded(true)
-          }}
-        />
+        <LazyScreen resetKey="onboarding">
+          <OnboardingFlow
+            connected={!!realAddress}
+            onConnect={handleConnect}
+            onComplete={() => {
+              localStorage.setItem('yv_onboarded', 'true')
+              setOnboarded(true)
+            }}
+          />
+        </LazyScreen>
       </>
     )
   }
@@ -4969,23 +4987,27 @@ const App = () => {
               // every handler that only they called) rather than re-gating it on a stricter
               // check — the route's only production output is the real Plan/Protect/Start
               // surface.
-              renderStrategyRoute()
+              <LazyScreen resetKey={`${location.pathname}:${strategyFlow.moment}`}>
+                {renderStrategyRoute()}
+              </LazyScreen>
             }
           />
           <Route
             path="/agent"
             element={
-              <CrewRoute
-                crew={crew}
-                model={moneyModel}
-                keeper={moneyKeeper}
-                keeperEvents={keeperActivity}
-                decisions={crewDecisions}
-                onRenewMandate={() => handleMoneyPrimaryAction('renew-protection')}
-                onCancelAgent={(address) => setMoneyStopAccessAddress(address)}
-                onStartStrategy={() => navigate('/strategy')}
-                actionPending={moneyActionPending}
-              />
+              <LazyScreen resetKey={location.pathname}>
+                <CrewRoute
+                  crew={crew}
+                  model={moneyModel}
+                  keeper={moneyKeeper}
+                  keeperEvents={keeperActivity}
+                  decisions={crewDecisions}
+                  onRenewMandate={() => handleMoneyPrimaryAction('renew-protection')}
+                  onCancelAgent={(address) => setMoneyStopAccessAddress(address)}
+                  onStartStrategy={() => navigate('/strategy')}
+                  actionPending={moneyActionPending}
+                />
+              </LazyScreen>
             }
           />
           {/* The legacy routes below opt into `.pc-route` (pocket-crew.css) so their content column
@@ -4998,7 +5020,9 @@ const App = () => {
             path="/history"
             element={
               <div className="pc-route">
-                <HistoryPanel connectedAddress={realAddress} />
+                <LazyScreen resetKey={location.pathname}>
+                  <HistoryPanel connectedAddress={realAddress} />
+                </LazyScreen>
               </div>
             }
           />
@@ -5006,7 +5030,9 @@ const App = () => {
             path="/risks"
             element={
               <div className="pc-route">
-                <RisksPage />
+                <LazyScreen resetKey={location.pathname}>
+                  <RisksPage />
+                </LazyScreen>
               </div>
             }
           />
@@ -5014,12 +5040,14 @@ const App = () => {
             path="/settings"
             element={
               <div className="pc-route-flush">
-                {/* onRefresh restated explicitly (same expression as settingsPageProps): pinned by
-                    app.settings.test.jsx "keeps the Settings refresh bridge explicitly bound". */}
-                <SettingsPage
-                  {...settingsPageProps}
-                  onRefresh={() => refreshBaseView(activeAccount)}
-                />
+                <LazyScreen resetKey={location.pathname}>
+                  {/* onRefresh restated explicitly (same expression as settingsPageProps): pinned by
+                      app.settings.test.jsx "keeps the Settings refresh bridge explicitly bound". */}
+                  <SettingsPage
+                    {...settingsPageProps}
+                    onRefresh={() => refreshBaseView(activeAccount)}
+                  />
+                </LazyScreen>
               </div>
             }
           />
@@ -5027,7 +5055,9 @@ const App = () => {
             path="/vault/:protocol"
             element={
               <div className="pc-route">
-                <VaultDetailPage positions={agentData.positions} />
+                <LazyScreen resetKey={location.pathname}>
+                  <VaultDetailPage positions={agentData.positions} />
+                </LazyScreen>
               </div>
             }
           />
@@ -5035,7 +5065,9 @@ const App = () => {
             path="/tx/:txHash"
             element={
               <div className="pc-route">
-                <TxDetailPage />
+                <LazyScreen resetKey={location.pathname}>
+                  <TxDetailPage />
+                </LazyScreen>
               </div>
             }
           />
@@ -5093,7 +5125,11 @@ const App = () => {
           label="Settings"
           className="pc-settings-dialog"
         >
-          <SettingsPage {...settingsPageProps} />
+          {settingsOpen && (
+            <LazyScreen resetKey="settings-dialog">
+              <SettingsPage {...settingsPageProps} />
+            </LazyScreen>
+          )}
         </Dialog>
         <StopAccessDialog
           open={Boolean(moneyStopAccessAddress)}

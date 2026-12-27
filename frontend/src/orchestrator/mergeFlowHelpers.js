@@ -4,7 +4,6 @@
 // the orchestrator about the connected wallet's Base leg signer. Extracted so both are unit-
 // testable without rendering the 126KB app.jsx.
 import { isVfWallet, ensureBaseOwner as defaultEnsureBaseOwner } from '../wallet/passkeyBridge.js'
-import { createMandate as defaultCreateMandate } from '../wallet/mandate.js'
 import {
   postMandate as defaultPostMandate,
   waitForMandateActivation as defaultWaitForMandateActivation,
@@ -121,7 +120,7 @@ export async function setupBaseMandate({ connectedAddress, deps = {} }) {
 
   const {
     ensureBaseOwner = defaultEnsureBaseOwner,
-    createMandate = defaultCreateMandate,
+    createMandate,
     postMandate = defaultPostMandate,
     waitForMandateActivation = defaultWaitForMandateActivation,
     cryptoImpl = globalThis.crypto,
@@ -129,7 +128,8 @@ export async function setupBaseMandate({ connectedAddress, deps = {} }) {
   } = deps
   const owner = await ensureBaseOwner({ connectedAddress })
   const expiry = Math.floor(Date.now() / 1000) + MANDATE_WINDOW_SECONDS
-  const mandate = await createMandate({
+  const createMandateImpl = createMandate ?? (await import('../wallet/mandate.js')).createMandate
+  const mandate = await createMandateImpl({
     kernelAccount: owner.kernelAccount,
     publicClient: owner.publicClient,
     passkeyValidator: owner.passkeyValidator,
