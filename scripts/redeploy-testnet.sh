@@ -10,6 +10,29 @@ cd "$(dirname "$0")/.."
 PHASE="${1:-all}"
 ORDER=(prereq build blend deploy checklist smoke)
 
+valid_phase_name() {
+  local candidate="$1" p
+  for p in "${ORDER[@]}"; do
+    [[ "$p" == "$candidate" ]] && return 0
+  done
+  return 1
+}
+
+if [[ "$PHASE" == "all" ]]; then
+  :
+elif [[ "$PHASE" == --from=* ]]; then
+  FROM_PHASE="${PHASE#--from=}"
+  valid_phase_name "$FROM_PHASE" || {
+    echo "ERROR: unknown --from phase '$FROM_PHASE' (expected one of: ${ORDER[*]})" >&2
+    exit 1
+  }
+else
+  valid_phase_name "$PHASE" || {
+    echo "ERROR: unknown phase '$PHASE' (expected all, --from=<phase>, or one of: ${ORDER[*]})" >&2
+    exit 1
+  }
+fi
+
 # Run a phase if PHASE is "all", equals the phase, or is --from=<earlier-or-equal phase>.
 phase() {
   local target="$1"

@@ -446,6 +446,12 @@ export function relayFinishBlocked(current, { leaseToken, reasonCode, now }) {
   if (!RELAY_BLOCKED_REASONS.includes(reasonCode)) throw validationError(`unknown blocked reason code: ${reasonCode}`);
   assertLease(current, leaseToken, now);
   if (RELAY_TERMINAL_STATES.includes(current.state)) throw casConflict('terminal records are immutable');
+  if (reasonCode === 'destination_reverted' && current.mintTxHash === null) {
+    throw casConflict('destination_reverted requires a checkpointed mint hash');
+  }
+  if (reasonCode !== 'destination_reverted' && current.mintTxHash !== null) {
+    throw casConflict('blocked reason cannot discard a checkpointed mint hash');
+  }
   return {
     next: {
       ...current, state: 'blocked', reasonCode, leaseToken: null, leaseExpiresAt: null, updatedAt: now,
@@ -461,6 +467,9 @@ export function relayFinishUncertain(current, { leaseToken, mintTxHash, reasonCo
   assertLease(current, leaseToken, now);
   if (current.state !== 'mint_submitting' && current.state !== 'mint_submitted') {
     throw casConflict('uncertain requires the submit fence to have been crossed');
+  }
+  if (current.mintTxHash !== null && hash !== undefined && hash !== current.mintTxHash) {
+    throw casConflict('cannot replace a checkpointed mint hash with a different hash');
   }
   return {
     next: {

@@ -1043,6 +1043,7 @@ function makeHarness({
   recoveryLimit = 100,
   trackBackgroundWork = null,
   isShuttingDown = null,
+  logger = null,
 } = {}) {
   const events = [];
   const real =
@@ -1113,6 +1114,7 @@ function makeHarness({
     recoveryLimit,
     ...(trackBackgroundWork ? { trackBackgroundWork } : {}),
     ...(isShuttingDown ? { isShuttingDown } : {}),
+    ...(logger ? { logger } : {}),
   });
   return {
     clock,
@@ -1381,6 +1383,51 @@ describe('v3 mandate registration and activation worker', () => {
     await waitForStatus(harness, second, 'active');
     expect(activator).toHaveBeenCalledTimes(2);
     harness.router.stopMandateActivationQueue({ cancelPending: true });
+  });
+
+  it('logs, rethrows, and retries a pre-submit activation failure after the lease expires', async () => {
+    vi.useFakeTimers();
+    const clock = { value: NOW_SECONDS };
+    let getCalls = 0;
+    let activatorCalls = 0;
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    let harness;
+    try {
+      harness = makeHarness({
+        clock,
+        logger,
+        transformMandateGet(record) {
+          getCalls += 1;
+          if (getCalls === 2) throw new Error('transient get failure');
+          return record;
+        },
+        activateMandate: async (_approval, { onSubmitted }) => {
+          activatorCalls += 1;
+          await onSubmitted(USER_OP_HASH);
+          return { userOpHash: USER_OP_HASH, txHash: TX_HASH };
+        },
+      });
+      const body = registrationBody();
+
+      await postMandate(harness, body);
+      await vi.waitFor(() => expect(logger.error).toHaveBeenCalledWith(
+        'MANDATE_ACTIVATION_FAILED',
+        expect.objectContaining({ state: 'recovery' }),
+      ));
+      expect(activatorCalls).toBe(0);
+      expect(harness.real.mandatesV3.status(identityOf(body)).status).toBe('pending_activation');
+      expect(harness.real.mandateActivations.get(identityOf(body))).toMatchObject({
+        status: 'running',
+      });
+
+      clock.value += 31;
+      await vi.advanceTimersByTimeAsync(31_000);
+      await waitForStatus(harness, body, 'active');
+      expect(activatorCalls).toBe(1);
+    } finally {
+      if (harness) await harness.router.stopMandateActivationQueue({ cancelPending: true });
+      vi.useRealTimers();
+    }
   });
 
   it('returns a generic failure without a cookie or partial row when atomic enqueue fails', async () => {
@@ -3217,6 +3264,7 @@ describe('v3 mandate route authorization and execution gates', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['Cache-Control']).toBe('no-store');
     expect(json).toMatchObject({
+      version: 3,
       status: 'unknown',
       reasonCodes: ['STATUS_ERROR'],
     });
@@ -3610,6 +3658,85 @@ describe('v3 mandate route authorization and execution gates', () => {
       stores.db.close();
     },
   );
+
+  it('classifies attach conflicts by typed code: incomplete duplicate is 409, storage prose stays 503', async () => {
+    const stores = createSqliteStores(
+      join(mkdtempSync(join(tmpdir(), 'vf-task11-route-attach-classify-')), 'relayer.db'),
+      { sessionKeyCipher: routeCipher() },
+    );
+    try {
+      const deployment = {
+        networkId: 'stellar-testnet',
+        sourceDomain: 27,
+        destinationDomain: 6,
+        tokenMessengerMinter: 'CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP',
+        baseTokenMessenger: '0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA',
+        stellarUsdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+        poolTargets: new Map([[POOL_ADDRESS.toLowerCase(), 'aave-v3']]),
+      };
+      const harness = makeRouteHarness({
+        realStores: stores,
+        jobs: stores.jobs,
+        farmIntents: stores.farmIntents,
+        associationOutbox: stores.associationOutbox,
+        baseEvidenceOutbox: stores.baseEvidenceOutbox,
+        forwardFarmDeployment: deployment,
+      });
+      const body = routeBody();
+      seedActiveMandate(harness, body);
+      const request = {
+        requestId: '01'.repeat(16),
+        mandateId: body.mandateId,
+        stellarOwner: body.stellarOwner,
+        kernelAddress: body.kernelAddress,
+        bridgeAgent: 'CAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQMCJ',
+        runId: 'run-42',
+        grantTxHash: 'aa'.repeat(32),
+        allocations: [routeAllocations()[0]],
+      };
+      const created = await postProtected(harness, '/farm', request);
+      expect(created.res.statusCode).toBe(201);
+      const burnTxHash = 'bb'.repeat(32);
+      const attached = await postProtected(harness, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: created.json.jobId,
+        burnTxHash,
+      });
+      expect(attached.res.statusCode).toBe(202);
+
+      stores.db.prepare('DELETE FROM cctp_relay_work WHERE exec_id = ?')
+        .run(`forward-farm:${created.json.jobId}`);
+      const incomplete = await postProtected(harness, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: created.json.jobId,
+        burnTxHash,
+      });
+      expect(incomplete.res.statusCode).toBe(409);
+
+      const proseFailure = makeRouteHarness({
+        realStores: stores,
+        jobs: stores.jobs,
+        farmIntents: {
+          ...stores.farmIntents,
+          attachBurnAtomic() {
+            throw new Error('SQLITE_BUSY conflict belongs different burn-ready');
+          },
+        },
+        associationOutbox: stores.associationOutbox,
+        baseEvidenceOutbox: stores.baseEvidenceOutbox,
+        forwardFarmDeployment: deployment,
+      });
+      const storage = await postProtected(proseFailure, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: created.json.jobId,
+        burnTxHash,
+      });
+      expect(storage.res.statusCode).toBe(503);
+      expect(storage.res.body).not.toContain('SQLITE_BUSY');
+    } finally {
+      stores.db.close();
+    }
+  });
 
   it('allows one D1 delivery owner across two routers sharing SQLite', async () => {
     const path = join(mkdtempSync(join(tmpdir(), 'vf-task11-route-d1-race-')), 'relayer.db');

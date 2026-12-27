@@ -2,6 +2,7 @@ import { Keypair } from '@stellar/stellar-sdk';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { updateRelayerSecret } from './relayer-secret-file.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,12 +29,8 @@ async function run() {
   // Update .dev.vars automatically
   const devVarsPath = path.join(__dirname, '..', '.dev.vars');
   if (fs.existsSync(devVarsPath)) {
-    let content = fs.readFileSync(devVarsPath, 'utf8');
-    content = content.replace(
-      'STELLAR_RELAYER_SECRET=',
-      `STELLAR_RELAYER_SECRET=${secret}`
-    );
-    fs.writeFileSync(devVarsPath, content, 'utf8');
+    const content = fs.readFileSync(devVarsPath, 'utf8');
+    fs.writeFileSync(devVarsPath, updateRelayerSecret(content, secret), 'utf8');
     console.log(`✓ Updated frontend/.dev.vars with your relayer secret key!`);
   } else {
     console.log('Please copy this secret key manually to frontend/.dev.vars:');
@@ -41,4 +38,7 @@ async function run() {
   }
 }
 
-run().catch((e) => console.error(e));
+run().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

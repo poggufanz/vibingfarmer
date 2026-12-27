@@ -140,6 +140,15 @@ describe('Base mandate evidence gates', () => {
 
   it('normalizes only the v3 HTTP contract and fails closed otherwise', () => {
     expect(normalizeBaseMandateStatus(active())).toEqual(active())
+    const statusError = {
+      version: 3,
+      status: 'unknown',
+      reasonCodes: ['STATUS_ERROR'],
+      expected: {},
+      observed: {},
+      checks: {},
+    }
+    expect(normalizeBaseMandateStatus(statusError)).toEqual(statusError)
     expect(normalizeBaseMandateStatus(active({ version: 2 }))).toEqual({
       version: 3,
       status: 'unknown',

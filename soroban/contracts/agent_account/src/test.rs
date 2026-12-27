@@ -1872,3 +1872,110 @@ fn bridge_rejects_single_burn_above_per_execution_max_within_cumulative_cap() {
     });
     assert_eq!(res, Err(AccountError::PerExecutionMaxExceeded));
 }
+
+// --- A28-15a: real 64-byte and 65-byte (tag 0 session / tag 1 exit) __check_auth dispatch ---
+const SESSION_PUB: [u8; 32] = [
+    147, 87, 48, 143, 210, 92, 190, 203, 142, 36, 203, 9, 76, 23, 89, 172,
+    97, 194, 141, 84, 69, 179, 235, 25, 105, 63, 106, 187, 166, 94, 247, 115,
+];
+const SESSION_SIG: [u8; 64] = [
+    159, 107, 56, 174, 225, 89, 78, 55, 96, 109, 55, 35, 145, 220, 30, 66,
+    9, 204, 29, 170, 152, 104, 208, 22, 95, 105, 201, 98, 235, 92, 162, 163,
+    163, 139, 177, 147, 118, 43, 214, 174, 61, 101, 124, 71, 20, 119, 143, 19,
+    50, 150, 14, 0, 88, 236, 103, 191, 117, 197, 231, 156, 167, 155, 63, 11,
+];
+const EXIT_PUB: [u8; 32] = [
+    60, 48, 31, 174, 151, 210, 60, 230, 170, 0, 95, 190, 227, 101, 166, 149,
+    164, 50, 45, 181, 182, 86, 108, 237, 11, 109, 218, 145, 168, 30, 20, 4,
+];
+const EXIT_SIG: [u8; 64] = [
+    41, 64, 66, 60, 142, 102, 150, 123, 119, 176, 102, 243, 161, 43, 205, 120,
+    98, 235, 148, 195, 101, 242, 35, 217, 22, 250, 203, 5, 127, 72, 214, 158,
+    36, 223, 60, 97, 149, 134, 210, 236, 60, 128, 182, 24, 172, 61, 148, 234,
+    10, 56, 155, 107, 87, 153, 47, 168, 37, 23, 214, 9, 34, 9, 112, 9,
+];
+
+fn dispatch_agent(env: &Env) -> Address {
+    let owner = Address::generate(env);
+    let vault = Address::generate(env);
+    let token = sac_token(env);
+    let signer = BytesN::from_array(env, &SESSION_PUB);
+    let exit_signer = BytesN::from_array(env, &EXIT_PUB);
+    let s = scope(env, &owner, &vault, &token);
+    let id = env.register(
+        AgentAccount,
+        (owner.clone(), signer, s, None::<Address>),
+    );
+    let client = AgentAccountClient::new(env, &id);
+    use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
+    env.mock_auths(&[MockAuth {
+        address: &owner,
+        invoke: &MockAuthInvoke {
+            contract: &id,
+            fn_name: "set_exit_signer",
+            args: (exit_signer.clone(),).into_val(env),
+            sub_invokes: &[],
+        },
+    }]);
+    client.set_exit_signer(&exit_signer);
+    env.set_auths(&[]);
+    id
+}
+
+fn check_auth_bytes(
+    env: &Env,
+    id: &Address,
+    bytes: &[u8],
+) -> Result<(), Result<AccountError, soroban_sdk::InvokeError>> {
+    let payload = BytesN::from_array(env, &[3u8; 32]);
+    let signature = soroban_sdk::Bytes::from_slice(env, bytes);
+    let contexts: Vec<Context> = Vec::new(env);
+    env.try_invoke_contract_check_auth::<AccountError>(
+        id,
+        &payload,
+        signature.into_val(env),
+        &contexts,
+    )
+}
+
+#[test]
+fn check_auth_accepts_64_byte_session_signature_and_rejects_exit_key() {
+    let env = Env::default();
+    let id = dispatch_agent(&env);
+    assert_eq!(check_auth_bytes(&env, &id, &SESSION_SIG), Ok(()));
+    assert!(check_auth_bytes(&env, &id, &EXIT_SIG).is_err());
+}
+
+#[test]
+fn check_auth_tag0_and_tag1_route_to_the_correct_ed25519_key() {
+    let env = Env::default();
+    let id = dispatch_agent(&env);
+
+    let mut tag0_session = [0u8; 65];
+    tag0_session[0] = 0;
+    tag0_session[1..].copy_from_slice(&SESSION_SIG);
+    assert_eq!(check_auth_bytes(&env, &id, &tag0_session), Ok(()));
+
+    let mut tag0_exit = [0u8; 65];
+    tag0_exit[0] = 0;
+    tag0_exit[1..].copy_from_slice(&EXIT_SIG);
+    assert!(check_auth_bytes(&env, &id, &tag0_exit).is_err());
+
+    let mut tag1_exit = [0u8; 65];
+    tag1_exit[0] = 1;
+    tag1_exit[1..].copy_from_slice(&EXIT_SIG);
+    assert_eq!(check_auth_bytes(&env, &id, &tag1_exit), Ok(()));
+
+    let mut tag1_session = [0u8; 65];
+    tag1_session[0] = 1;
+    tag1_session[1..].copy_from_slice(&SESSION_SIG);
+    assert!(check_auth_bytes(&env, &id, &tag1_session).is_err());
+
+    let mut unknown_tag = [0u8; 65];
+    unknown_tag[0] = 2;
+    unknown_tag[1..].copy_from_slice(&SESSION_SIG);
+    assert_eq!(
+        check_auth_bytes(&env, &id, &unknown_tag),
+        Err(Ok(AccountError::BadSignature))
+    );
+}

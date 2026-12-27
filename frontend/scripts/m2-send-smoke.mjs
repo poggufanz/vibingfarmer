@@ -271,7 +271,7 @@ async function main() {
     console.log(`\nrecording sim failed${label} (no auth attached yet).`)
     console.log('  This is the token path, not the passkey gate.', auth ? '' : '(fund the source to proceed)')
     console.log('  error:', recSim.error)
-    process.exitCode = auth ? 1 : 0 // a non-auth trap here is the expected funding gate
+    process.exitCode = 1 // auth entries were never reached; passkey gate not proven
     return
   }
   const recEntries = recSim.result?.auth ?? []

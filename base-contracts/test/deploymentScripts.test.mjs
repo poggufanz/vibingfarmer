@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { getAddress, keccak256 } from 'viem';
 import {
@@ -14,6 +22,10 @@ import {
   verifyHardenedDeployment,
   writeStagingRecord,
 } from '../scripts/verify-hardened-deployment.mjs';
+import {
+  assertDeployedAddress,
+  assertSuccessfulReceipt,
+} from '../scripts/receiptGuard.mjs';
 
 const A = (hex) => getAddress(`0x${hex.padStart(40, '0')}`);
 const HASH = (byte) => `0x${byte.repeat(64)}`;
@@ -1007,6 +1019,53 @@ test('verifier exact-hash validates the independently approved Safe runtime hash
 
 test('staging writer refuses the canonical deployment path', async () => {
   await assert.rejects(writeStagingRecord('../deployments/base-sepolia.json', {}), /canonical deployment record is forbidden/);
+  await assert.rejects(writeStagingRecord('..\\deployments\\base-sepolia.json', {}), /canonical deployment record is forbidden/);
+
+  const root = mkdtempSync(join(tmpdir(), 'vf-staging-path-'));
+  try {
+    mkdirSync(join(root, 'deployments'));
+    symlinkSync(join(root, 'deployments'), join(root, 'stage'));
+    await assert.rejects(
+      writeStagingRecord(join(root, 'stage', 'base-sepolia.json'), {}, async () => {
+        throw new Error('writer must not run');
+      }),
+      /canonical deployment record is forbidden/
+    );
+    let written = null;
+    const accepted = await writeStagingRecord(
+      join(root, 'staging', 'record.json'),
+      { ok: true },
+      async (path, data) => { written = { path, data }; }
+    );
+    assert.equal(accepted, join(root, 'staging', 'record.json'));
+    assert.equal(written.path, accepted);
+    assert.match(written.data, /"ok": true/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('pool deploy and set-pool scripts fail closed on a non-success receipt', async () => {
+  assert.throws(
+    () => assertSuccessfulReceipt({ status: 'reverted' }, 'set-pool'),
+    /did not succeed/
+  );
+  assert.throws(
+    () => assertDeployedAddress({ status: 'reverted', contractAddress: null }, 'deploy-mock-pool'),
+    /did not succeed/
+  );
+  assert.throws(
+    () => assertDeployedAddress({ status: 'success', contractAddress: null }, 'deploy-mock-pool'),
+    /no contractAddress/
+  );
+  assert.equal(
+    assertDeployedAddress({ status: 'success', contractAddress: A('2001') }, 'deploy-mock-pool'),
+    A('2001')
+  );
+  const deploySource = readFileSync(new URL('../scripts/deploy-mock-pool.mjs', import.meta.url), 'utf8');
+  const setPoolSource = readFileSync(new URL('../scripts/set-pool.mjs', import.meta.url), 'utf8');
+  assert.match(deploySource, /assertDeployedAddress\(rcpt, 'deploy-mock-pool'\)/);
+  assert.match(setPoolSource, /assertSuccessfulReceipt\(rcpt, 'set-pool'\)/);
 });
 
 test('DeployAdapters requires explicit mainnet ROUTER and validates chain/router/USDC before broadcast', () => {

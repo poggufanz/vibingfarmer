@@ -1,0 +1,15 @@
+# deploy/docker-compose.yml builds the relayer image with `context: ..` (repository root).
+# Whitelist only the relayer build inputs and the two deployment records it copies; never
+# send deploy/.env, .dev.vars, node_modules, tests, or unrelated trees to the daemon/cache.
+*
+!relayer
+!deployments
+relayer/*
+!relayer/Dockerfile
+!relayer/package.json
+!relayer/package-lock.json
+!relayer/server-runner.mjs
+!relayer/src
+deployments/*
+!deployments/stellar-testnet.json
+!deployments/base-sepolia.json

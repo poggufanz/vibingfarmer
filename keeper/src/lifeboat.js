@@ -11,8 +11,11 @@ export const MIN_RETRY_AMOUNT = 10_000_000n;
 
 export function defaultConfig(env = {}) {
   const num = (key, fallback) => {
-    const parsed = Number(env[key]);
-    return env[key] !== undefined && Number.isFinite(parsed) ? parsed : fallback;
+    const raw = env[key];
+    if (raw === undefined || raw === null) return fallback;
+    if (typeof raw === 'string' && raw.trim() === '') return fallback;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : fallback;
   };
   return {
     utilEngageBps: num('LIFEBOAT_UTIL_ENGAGE_BPS', 9500),

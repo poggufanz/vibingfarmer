@@ -22,7 +22,8 @@ export function divergenceBps(poolPrice, refPrices) {
   const refs = (refPrices ?? []).filter((p) => Number.isFinite(p) && p > 0);
   if (refs.length === 0) return null;
   const sorted = [...refs].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
+  const mid = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
   return Math.round((Math.abs(poolPrice - median) / median) * 10_000);
 }
 

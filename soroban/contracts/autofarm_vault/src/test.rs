@@ -2,9 +2,9 @@
 use crate::types::{Compound, LifeboatEngaged, LifeboatResumed, PendingUpgrade, Rebalance, VaultError};
 use crate::vault::DEAD_SHARES;
 use crate::{AutofarmVault, AutofarmVaultClient};
-use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _};
+use soroban_sdk::testutils::{Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke};
 use soroban_sdk::token::{StellarAssetClient, TokenClient};
-use soroban_sdk::{Address, BytesN, Env, Event, String, Vec};
+use soroban_sdk::{Address, BytesN, Env, Event, IntoVal, String, Val, Vec};
 
 const U7: i128 = 10_000_000; // 1.0 unit at 7 decimals (1 USDC)
 
@@ -300,6 +300,26 @@ fn deploy_mock_strategy(env: &Env, ctx: &Ctx) -> Address {
     )
 }
 
+fn authorize_only(
+    env: &Env,
+    signer: &Address,
+    contract: &Address,
+    fn_name: &str,
+    args: Vec<Val>,
+) {
+    let invoke = MockAuthInvoke {
+        contract,
+        fn_name,
+        args,
+        sub_invokes: &[],
+    };
+    env.set_auths(&[]);
+    env.mock_auths(&[MockAuth {
+        address: signer,
+        invoke: &invoke,
+    }]);
+}
+
 // Mints `amount` of the vault's asset directly to a strategy's address (simulating assets
 // already parked there — bypasses the strategy's own `deposit`, which is Task 8's concern)
 // and sets its book `Principal` to match, so `balance()` reports `amount`.
@@ -462,6 +482,8 @@ fn test_pause_is_admin_gated() {
     env.set_auths(&[]); // admin authorization absent → pause must fail
     let stranger = Address::generate(&env);
     assert!(ctx.vault.try_pause(&stranger).is_err());
+    authorize_only(&env, &stranger, &ctx.vault.address, "pause", (stranger.clone(),).into_val(&env));
+    assert!(ctx.vault.try_pause(&stranger).is_err());
 }
 
 #[test]
@@ -501,6 +523,10 @@ fn admin_registers_strategies_max_four() {
     env.set_auths(&[]);
     let sixth = Address::generate(&env);
     assert!(ctx.vault.try_add_strategy(&sixth).is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "add_strategy", (sixth.clone(),).into_val(&env));
+    assert!(ctx.vault.try_add_strategy(&sixth).is_err());
+    assert_eq!(ctx.vault.strategies().len(), 4);
 }
 
 #[test]
@@ -559,6 +585,9 @@ fn remove_strategy_admin_only() {
 
     env.set_auths(&[]); // no admin signature present → must fail
     assert!(ctx.vault.try_remove_strategy(&strat).is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "remove_strategy", (strat.clone(),).into_val(&env));
+    assert!(ctx.vault.try_remove_strategy(&strat).is_err());
     assert_eq!(ctx.vault.strategies().len(), 1); // rejected call left the registry untouched
 
     env.mock_all_auths();
@@ -611,6 +640,9 @@ fn set_keeper_admin_only() {
 
     env.set_auths(&[]); // no admin signature present → must fail
     assert!(ctx.vault.try_set_keeper(&keeper).is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "set_keeper", (keeper.clone(),).into_val(&env));
+    assert!(ctx.vault.try_set_keeper(&keeper).is_err());
 
     env.mock_all_auths();
     ctx.vault.set_keeper(&keeper);
@@ -623,6 +655,9 @@ fn set_limits_admin_only() {
     let ctx = setup(&env);
 
     env.set_auths(&[]); // no admin signature present → must fail
+    assert!(ctx.vault.try_set_limits(&3600u64, &1_000u32).is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "set_limits", (3600u64, 1_000u32).into_val(&env));
     assert!(ctx.vault.try_set_limits(&3600u64, &1_000u32).is_err());
 
     env.mock_all_auths();
@@ -929,6 +964,9 @@ fn set_compound_cooldown_admin_only() {
     let ctx = setup(&env);
 
     env.set_auths(&[]); // no admin signature present → must fail
+    assert!(ctx.vault.try_set_compound_cooldown(&0u64).is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "set_compound_cooldown", (0u64,).into_val(&env));
     assert!(ctx.vault.try_set_compound_cooldown(&0u64).is_err());
 
     env.mock_all_auths();
@@ -1958,6 +1996,9 @@ fn schedule_upgrade_admin_only() {
     // No admin signature present → auth error (mirrors the removed upgrade_admin_only).
     env.set_auths(&[]);
     assert!(ctx.vault.try_schedule_upgrade(&hash).is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "schedule_upgrade", (hash.clone(),).into_val(&env));
+    assert!(ctx.vault.try_schedule_upgrade(&hash).is_err());
 }
 
 #[test]
@@ -2030,6 +2071,9 @@ fn execute_admin_only() {
     // Past eta, but no admin signature → auth error (require_admin runs before any state read).
     env.set_auths(&[]);
     assert!(ctx.vault.try_execute_upgrade().is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "execute_upgrade", Vec::new(&env));
+    assert!(ctx.vault.try_execute_upgrade().is_err());
 }
 
 // ===== Upgrade timelock: cancel =====
@@ -2069,6 +2113,9 @@ fn cancel_admin_only() {
     ctx.vault.schedule_upgrade(&hash);
 
     env.set_auths(&[]);
+    assert!(ctx.vault.try_cancel_upgrade().is_err());
+    let stranger = Address::generate(&env);
+    authorize_only(&env, &stranger, &ctx.vault.address, "cancel_upgrade", Vec::new(&env));
     assert!(ctx.vault.try_cancel_upgrade().is_err());
 }
 

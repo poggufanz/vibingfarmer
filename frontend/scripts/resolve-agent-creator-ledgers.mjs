@@ -8,6 +8,7 @@
 // Run: node scripts/resolve-agent-creator-ledgers.mjs
 import { rpcServer, horizonServer } from '../src/stellar/client.js'
 import { readConfirmedLedger } from '../src/stellar/grant.js'
+import { ledgerResolutionFailed } from './ledger-verification.mjs'
 
 // label, tx hash (verbatim from deployments/stellar-testnet.json / its git history), and the
 // ledger number agentCreatorManifest.js pins for it today. `pinned: null` means ONE of two things
@@ -87,16 +88,17 @@ async function main() {
     const { ledger, source, error } = await resolveLedger(t.hash, server)
     if (ledger == null) {
       console.log(`UNRESOLVED  ${t.label}  tx=${t.hash}\n            (${error})`)
+      if (ledgerResolutionFailed(t, { ledger })) mismatched = true
       continue
     }
     let verdict = ''
     if (t.pinned != null) verdict = ledger === t.pinned ? ' OK (matches pinned)' : ` MISMATCH (manifest pins ${t.pinned})`
     console.log(`ledger ${ledger} [${source}]  ${t.label}  tx=${t.hash}${verdict}`)
-    if (t.pinned != null && ledger !== t.pinned) mismatched = true
+    if (ledgerResolutionFailed(t, { ledger })) mismatched = true
   }
   if (mismatched) {
     console.error(
-      '\nOne or more resolved ledgers do not match the numbers pinned in agentCreatorManifest.js.'
+      '\nOne or more pinned ledgers could not be resolved or do not match the numbers pinned in agentCreatorManifest.js.'
     )
     process.exit(1)
   }

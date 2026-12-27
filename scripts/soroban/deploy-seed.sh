@@ -19,8 +19,8 @@ stellar keys address vf-deployer >/dev/null 2>&1 || \
 ADMIN=$(stellar keys address vf-deployer)
 
 ( cd "$SOROBAN" && stellar contract build )
-WASM_DIR="$SOROBAN/target/wasm32-unknown-unknown/release"
-[ -f "$WASM_DIR/registry.wasm" ] || WASM_DIR="$SOROBAN/target/wasm32v1-none/release"
+WASM_DIR="$SOROBAN/target/wasm32v1-none/release"
+[ -f "$WASM_DIR/autofarm_vault.wasm" ] || WASM_DIR="$SOROBAN/target/wasm32-unknown-unknown/release"
 
 # 1a (registry + demo agent account) + the relayer pubkey already live on testnet —
 # reuse, do NOT redeploy (would orphan the existing 1a contracts and churn addresses).
@@ -40,8 +40,23 @@ if [ -n "${USDC_TOKEN:-}" ]; then
   echo "Using external token as vault underlying: $TOKEN (real-yield cutover)"
 else
   ASSET="VFUSD:$ADMIN"
-  stellar contract asset deploy --asset "$ASSET" --source vf-deployer --network "$NET" 2>/dev/null || true
-  TOKEN=$(stellar contract id asset --asset "$ASSET" --network "$NET")
+  if ! stellar contract asset deploy --asset "$ASSET" --source vf-deployer --network "$NET"; then
+    TOKEN=$(stellar contract id asset --asset "$ASSET" --network "$NET" 2>/dev/null) || {
+      echo "ERROR: failed to deploy asset $ASSET and could not derive an existing asset id" >&2
+      exit 1
+    }
+    if ! stellar contract invoke --id "$TOKEN" --source vf-deployer --network "$NET" -- decimals >/dev/null 2>&1; then
+      echo "ERROR: failed to deploy or reach existing asset contract $TOKEN for $ASSET" >&2
+      exit 1
+    fi
+    echo "Asset $ASSET already deployed at $TOKEN"
+  else
+    TOKEN=$(stellar contract id asset --asset "$ASSET" --network "$NET") || {
+      echo "ERROR: asset deploy succeeded but asset id could not be derived for $ASSET" >&2
+      exit 1
+    }
+  fi
+  [ -n "$TOKEN" ] || { echo "ERROR: empty asset contract id for $ASSET" >&2; exit 1; }
 fi
 
 # ---- yield vault (stable-NAV, daily-dividend yield) ----

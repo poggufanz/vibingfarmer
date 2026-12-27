@@ -20,6 +20,16 @@ describe('requireSuccessfulUserOperation', () => {
     expect(requireCanonicalUserOperationHash(USER_OP_HASH)).toBe(USER_OP_HASH);
   });
 
+  it('normalizes mixed-case bundler hashes to the lowercase canonical wire form', () => {
+    const mixedUserOpHash = `0x${'B'.repeat(64)}`;
+    const mixedTxHash = `0x${'A'.repeat(64)}`;
+    expect(requireCanonicalUserOperationHash(mixedUserOpHash)).toBe(`0x${'b'.repeat(64)}`);
+    expect(requireSuccessfulUserOperation({
+      success: true,
+      receipt: { status: 'success', transactionHash: mixedTxHash },
+    })).toBe(`0x${'a'.repeat(64)}`);
+  });
+
   it.each([
     [{ success: true, receipt: { status: 'reverted', transactionHash: TX } }],
     [{ success: false, receipt: { status: 'success', transactionHash: TX } }],

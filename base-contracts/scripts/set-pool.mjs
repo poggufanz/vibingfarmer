@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { createWalletClient, createPublicClient, http, getAddress } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { baseSepolia } from 'viem/chains';
+import { assertSuccessfulReceipt } from './receiptGuard.mjs';
 
 const art = JSON.parse(readFileSync(new URL('../out/YieldRouter.sol/YieldRouter.json', import.meta.url)));
 const deployments = JSON.parse(readFileSync(new URL('../../deployments/base-sepolia.json', import.meta.url)));
@@ -38,5 +39,6 @@ const hash = await wallet.writeContract({
 console.log('setPool tx:', hash);
 const rcpt = await pub.waitForTransactionReceipt({ hash });
 console.log('status:', rcpt.status);
+assertSuccessfulReceipt(rcpt, 'set-pool');
 const isAllowed = await pub.readContract({ address: routerAddress, abi: art.abi, functionName: 'allowedPool', args: [pool] });
 console.log('allowedPool[' + pool + '] =', isAllowed);

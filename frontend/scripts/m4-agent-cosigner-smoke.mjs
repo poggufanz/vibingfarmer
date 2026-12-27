@@ -9,7 +9,7 @@
 //      signer under a deposit-only / 1-vault / expiry context rule (real kit.rules.create
 //      + kit.policies.add [if policy contract deployed] + kit.signers.addDelegated).
 //   3. The orchestrator dispatches an AUTONOMOUS deposit signed by the agent session key —
-//      reusing signAgentDepositEntries + newSessionKey unchanged; only the source account
+//      reusing buildAgentDeposit + newSessionKey unchanged; only the source account
 //      is the OZ smart account instead of the raw agent custom account.
 //   4. Shares are minted (readVaultShares before < after).
 //   5. NEGATIVE: an agent deposit exceeding the cap is rejected on-chain by __check_auth
@@ -32,17 +32,17 @@
 //   cd frontend && npx vite-node scripts/m4-agent-cosigner-smoke.mjs
 //   cd frontend && npx vite-node scripts/m4-agent-cosigner-smoke.mjs --submit   (needs relayer secret)
 
-import { TransactionBuilder, xdr, rpc } from '@stellar/stellar-sdk'
+import { rpc } from '@stellar/stellar-sdk'
 
-import { NETWORK_PASSPHRASE, SOROBAN_RPC_URL, SOROBAN_VAULT_ADDRESS } from '../src/stellar/config.js'
+import { SOROBAN_RPC_URL, SOROBAN_VAULT_ADDRESS } from '../src/stellar/config.js'
 import { newSessionKey } from '../src/stellar/sessionKey.js'
 import {
-  signAgentDepositEntries,
   buildAgentDeposit,
   readVaultShares,
 } from '../src/stellar/agentDeposit.js'
 import { getRelayerAddress, submitViaRelay } from '../src/stellar/relay.js'
 import { addAgentSigner } from '../src/wallet/account.js'
+import { isExpectedOnChainRejection } from './smoke-failure.mjs'
 
 const SUBMIT = process.argv.includes('--submit')
 const DEPOSIT_AMOUNT = 1n        // 1 base unit — minimal, just to exercise the path
@@ -82,7 +82,7 @@ async function main() {
       console.log('     → kit.signers.addDelegated(contextRuleId, agentAddress)')
       console.log('  2. Orchestrator generates a fresh agent session key (newSessionKey)')
       console.log('  3. buildAgentDeposit() builds the deposit from the smart account')
-      console.log('  4. signAgentDepositEntries() signs with the session key (human never taps)')
+      console.log('  4. buildAgentDeposit() signs the auth entry (human never taps)')
       console.log('  5. submitViaRelay() fee-bumps via relayer (user pays 0 XLM)')
       console.log('  6. readVaultShares(before) < readVaultShares(after) → SHARES MINTED')
       console.log('  7. NEGATIVE: deposit exceeding cap → __check_auth / policy trap → REJECTED')
@@ -173,19 +173,27 @@ async function main() {
   } catch (err) {
     console.error('Autonomous deposit FAILED:', err.message)
     process.exitCode = 1
+    return
   }
 
   const sharesAfter = await readVaultShares(smartAccountId, { server })
   console.log(`Vault shares (after):  ${sharesAfter?.toString() ?? 'null'}`)
 
-  if (sharesBefore !== null && sharesAfter !== null && sharesAfter > sharesBefore) {
-    console.log('\n✓ SHARES MINTED — autonomous agent deposit SUCCESS')
-  } else {
-    console.log('\n[INFO] Shares not yet confirmed (may need funding/approve — see m3 notes).')
+  if (!(sharesBefore !== null && sharesAfter !== null && sharesAfter > sharesBefore)
+      || depositResult?.status !== 'SUCCESS') {
+    console.error('\nFAIL: autonomous agent deposit did not mint shares — gate not passed.')
+    process.exitCode = 1
+    return
   }
+  console.log('\n✓ SHARES MINTED — autonomous agent deposit SUCCESS')
 
   // ---- 5. NEGATIVE: over-cap deposit should be rejected --------------------
   console.log(`\nNEGATIVE test: dispatching over-cap deposit of ${OVER_CAP_AMOUNT} base units…`)
+  if (!capPolicyAddress) {
+    console.error('[FAIL] VF_CAP_POLICY_ADDRESS is not set — over-cap rejection cannot be proven.')
+    process.exitCode = 1
+    return
+  }
   try {
     const negResult = await runAutonomousDeposit({
       smartAccountId,
@@ -193,51 +201,33 @@ async function main() {
       sessionKey,
       relayer,
     })
-    // If we reach here the policy did NOT reject — expected only when cap policy is undeployed
-    if (!capPolicyAddress) {
-      console.log('[EXPECTED] Over-cap NOT rejected — cap policy contract undeployed (VF_CAP_POLICY_ADDRESS missing).')
-      console.log('           Deploy the policy contract and set VF_CAP_POLICY_ADDRESS to enable rejection.')
-    } else {
-      console.log('[WARN] Over-cap deposit was NOT rejected — policy may not be enforcing correctly.')
-      console.log('       Result:', JSON.stringify(negResult))
-    }
+    console.error('[FAIL] Over-cap deposit was NOT rejected — policy is not enforcing.', JSON.stringify(negResult))
+    process.exitCode = 1
   } catch (err) {
+    if (!isExpectedOnChainRejection(err)) {
+      console.error('[FAIL] Over-cap negative test failed for a non-chain reason:', err?.message || err)
+      process.exitCode = 1
+      return
+    }
     console.log(`✓ Over-cap deposit REJECTED on-chain as expected: ${err.message}`)
   }
 }
 
 /**
  * Build, sign with the agent session key, and relay a deposit from the smart account.
- * Reuses signAgentDepositEntries (unchanged) — only the source is the OZ smart account.
+ * Reuses buildAgentDeposit (unchanged) — only the source is the OZ smart account.
  */
 async function runAutonomousDeposit({ smartAccountId, amount, sessionKey, relayer }) {
-  // buildAgentDeposit builds the invoke (source = relayer), assembles, and returns the
-  // raw XDR ready for agent-auth signing.
-  const { xdr: unsigned } = await buildAgentDeposit({
+  // buildAgentDeposit signs the agent auth entry, re-prepares in enforcing mode, and returns
+  // the ready-to-relay XDR — no reconstruction or second signing step.
+  const { xdr } = await buildAgentDeposit({
     agentAddress: smartAccountId,
     amount,
     relayer,
     sessionKey,
     server,
   })
-
-  // Reconstruct the tx from XDR so we can pass it to signAgentDepositEntries.
-  const tx = TransactionBuilder.fromEnvelope(
-    xdr.TransactionEnvelope.fromXDR(unsigned, 'base64'),
-    NETWORK_PASSPHRASE
-  )
-
-  // Sign the agent auth entry credentialed to the smart account.
-  const ledger = await server.getLatestLedger()
-  const validUntilLedger = ledger.sequence + 360
-  const { xdr: signed } = await signAgentDepositEntries({
-    tx,
-    sessionKey,
-    validUntilLedger,
-    agentAddress: smartAccountId,
-  })
-
-  return submitViaRelay({ xdr: signed })
+  return submitViaRelay({ xdr })
 }
 
 main().catch((err) => {

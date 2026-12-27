@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { createWalletClient, createPublicClient, http } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import { baseSepolia } from 'viem/chains';
+import { assertDeployedAddress } from './receiptGuard.mjs';
 
 const art = JSON.parse(readFileSync(new URL('../out/MockERC4626.sol/MockERC4626.json', import.meta.url)));
 const abi = art.abi;
@@ -27,4 +28,5 @@ const hash = await wallet.deployContract({ abi, bytecode, args: [BASE_SEPOLIA_US
 console.log('deploy tx:', hash);
 const rcpt = await pub.waitForTransactionReceipt({ hash });
 console.log('status:', rcpt.status);
-console.log('INITIAL_POOL_ADDRESS=' + rcpt.contractAddress);
+const contractAddress = assertDeployedAddress(rcpt, 'deploy-mock-pool');
+console.log('INITIAL_POOL_ADDRESS=' + contractAddress);

@@ -1333,6 +1333,12 @@ export function createSqliteStores(path, {
     return row;
   }
 
+  function farmAttachConflict(message) {
+    const error = new Error(message);
+    error.code = 'FARM_ATTACH_CONFLICT';
+    return error;
+  }
+
   function farmIntentRecord(row) {
     if (!row) return null;
     return {
@@ -1653,21 +1659,23 @@ export function createSqliteStores(path, {
           SELECT * FROM farm_intent_work_v2
           WHERE mandate_id=? AND job_id=? AND binding_id=? AND intent_digest=?
         `).get(identity?.mandateId, identity?.jobId, identity?.bindingId, identity?.intentDigest);
-        if (!row) throw new Error('forward farm attachment identity conflict');
+        if (!row) throw farmAttachConflict('forward farm attachment identity conflict');
         if (row.burn_tx_hash !== null || row.relay_exec_id !== null) {
-          if (row.burn_tx_hash !== burnTxHash) throw new Error('forward farm already has a different burn hash');
+          if (row.burn_tx_hash !== burnTxHash) {
+            throw farmAttachConflict('forward farm already has a different burn hash');
+          }
           if (!row.relay_exec_id || !cctpGet(row.relay_exec_id)) {
-            throw new Error('forward farm burn attachment is incomplete');
+            throw farmAttachConflict('forward farm burn attachment is incomplete');
           }
           return { duplicate: true, record: farmIntentRecord(row) };
         }
         if (row.state !== 'awaiting_burn' || !row.ack_digest || !row.ack_json) {
-          throw new Error('forward farm is not burn-ready');
+          throw farmAttachConflict('forward farm is not burn-ready');
         }
         const owner = db.prepare(
           'SELECT job_id FROM farm_intent_work_v2 WHERE burn_tx_hash=? AND job_id<>?',
         ).get(burnTxHash, row.job_id);
-        if (owner) throw new Error('burn hash belongs to a different forward farm');
+        if (owner) throw farmAttachConflict('burn hash belongs to a different forward farm');
         const intent = JSON.parse(row.intent_json);
         const expectation = JSON.parse(row.expectation_json);
         const batch = JSON.parse(row.agent_index_batch_json);
@@ -3333,7 +3341,10 @@ export function createSqliteStores(path, {
         };
       });
     },
-    listRecoverable({ nowSeconds: atValue } = {}) {
+    listRecoverable({ nowSeconds: atValue, limit = 100 } = {}) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
+        throw new Error('mandate activation recovery limit is invalid');
+      }
       const at = safeNow(atValue);
       return transaction(() => {
         cleanupAllExpiredLocked(at);
@@ -3344,7 +3355,8 @@ export function createSqliteStores(path, {
             AND mandate.status = 'pending_activation'
             AND mandate.valid_until_seconds > ?
           ORDER BY work.created_at, work.mandate_id
-        `).all(at).map(activationWork);
+          LIMIT ?
+        `).all(at, limit).map(activationWork);
       });
     },
     reconcileExpired({ nowSeconds: atValue } = {}) {

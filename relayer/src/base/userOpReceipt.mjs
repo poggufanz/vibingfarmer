@@ -4,7 +4,7 @@ export function requireCanonicalUserOperationHash(userOpHash, { label = 'user op
   if (!TX_HASH.test(String(userOpHash || ''))) {
     throw new Error(`${label} has no canonical user operation hash`);
   }
-  return userOpHash;
+  return userOpHash.toLowerCase();
 }
 
 export function requireSuccessfulUserOperation(receipt, { label = 'user operation' } = {}) {
@@ -12,5 +12,5 @@ export function requireSuccessfulUserOperation(receipt, { label = 'user operatio
   if (receipt?.receipt?.status !== 'success') throw new Error(`${label} transaction reverted`);
   const txHash = receipt.receipt.transactionHash;
   if (!TX_HASH.test(String(txHash || ''))) throw new Error(`${label} has no canonical transaction hash`);
-  return txHash;
+  return txHash.toLowerCase();
 }

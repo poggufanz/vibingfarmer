@@ -37,6 +37,10 @@ if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "id" ] && [ "\${3:-}" = "asset" ]
   exit 0
 fi
 if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "asset" ]; then
+  if [ "\${FAIL_ASSET_DEPLOY:-0}" = "1" ]; then
+    echo "fake asset deploy failure" >&2
+    exit 1
+  fi
   exit 0
 fi
 if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "deploy" ]; then
@@ -47,6 +51,10 @@ if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "deploy" ]; then
   exit 0
 fi
 if [ "\${1:-}" = "contract" ] && [ "\${2:-}" = "invoke" ]; then
+  if [ "\${FAIL_ASSET_PROBE:-0}" = "1" ] && [[ " $* " == *" decimals "* ]]; then
+    echo "fake asset probe failure" >&2
+    exit 1
+  fi
   if [ "\${FAIL_AUTHORIZE:-0}" = "1" ] && [[ " $* " == *" authorize "* ]]; then
     echo "fake authorize failure" >&2
     exit 1
@@ -150,7 +158,7 @@ function makeFixture() {
     FAKE_STELLAR_LOG: logFile,
     FAKE_STELLAR_DIR: stateDir,
   }
-  for (const key of ['BLEND_POOL', 'BLEND_USDC', 'USDC_TOKEN', 'KEEPER_ADDRESS', 'FAIL_AUTHORIZE']) {
+  for (const key of ['BLEND_POOL', 'BLEND_USDC', 'USDC_TOKEN', 'KEEPER_ADDRESS', 'FAIL_AUTHORIZE', 'FAIL_ASSET_DEPLOY', 'FAIL_ASSET_PROBE']) {
     delete env[key]
   }
   return { root, env, logFile }
@@ -416,6 +424,119 @@ test('redeploy --from=deploy runs both deploy scripts when all three addresses a
     assert.equal(data.crossChainRelayer, baseDeployments().crossChainRelayer)
     assert.deepEqual(data.sentinel, { keep: true })
     assertAtomicNoTempFiles(fixture)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
+test('blend roundtrip smoke targets the live autofarm vault and strategy1', () => {
+  const source = readFileSync(
+    path.join(repoRoot, 'scripts/soroban/blend-roundtrip-smoke.sh'),
+    'utf8'
+  )
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['autofarmVault'\]\['address'\]/)
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['autofarmVault'\]\['token'\]/)
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['strategy1'\]\['address'\]/)
+  assert.match(source, /json\.load\(open\('\$OUT'\)\)\['strategy1'\]\['pool'\]/)
+  assert.doesNotMatch(source, /\['vault'\]/)
+})
+
+test('blend roundtrip smoke asserts USDC principal recovery within tolerance', () => {
+  const source = readFileSync(
+    path.join(repoRoot, 'scripts/soroban/blend-roundtrip-smoke.sh'),
+    'utf8'
+  )
+  assert.match(source, /python3 - "\$USDC0" "\$USDC1"/)
+  assert.match(source, /after \+ 2 < before/)
+  assert.match(source, /principal not recovered/)
+})
+
+test('deploy-seed fails when asset deploy fails and no live asset contract exists', () => {
+  const fixture = makeFixture()
+  try {
+    const before = readDeployments(fixture)
+    const result = runBash(fixture, 'scripts/soroban/deploy-seed.sh', [], {
+      FAIL_ASSET_DEPLOY: '1',
+      FAIL_ASSET_PROBE: '1',
+    })
+    assert.notEqual(result.status, 0)
+    const output = `${result.stdout}\n${result.stderr}`
+    assert.match(output, /failed to deploy or reach existing asset/i)
+    assert.equal(readLog(fixture).includes('--wasm'), false)
+    assert.deepEqual(readDeployments(fixture), before)
+    assertAtomicNoTempFiles(fixture)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
+test('deploy-seed accepts a preexisting live asset contract when deploy reports already deployed', () => {
+  const fixture = makeFixture()
+  try {
+    const result = runBash(fixture, 'scripts/soroban/deploy-seed.sh', [], {
+      FAIL_ASSET_DEPLOY: '1',
+    })
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    const log = readLog(fixture)
+    assert.match(log, /contract invoke .*CASSETTOKEN000000000000000000000000000000000000000000000.* decimals/)
+    const data = readDeployments(fixture)
+    assert.equal(data.vault.address, 'CDEPLOY1')
+    assert.equal(data.vault.token, 'CASSETTOKEN000000000000000000000000000000000000000000000')
+    assert.equal(registryAuthorizeLines(log).length, 1)
+  } finally {
+    cleanup(fixture)
+  }
+})
+
+test('redeploy rejects unknown phase and invalid --from values instead of exiting 0', () => {
+  for (const args of [['bogus'], ['--from=typo'], ['--from=']]) {
+    const fixture = makeFixture()
+    try {
+      const result = runBash(fixture, 'scripts/redeploy-testnet.sh', args, {})
+      assert.notEqual(result.status, 0, `${args.join(' ')} must fail`)
+      assert.match(`${result.stdout}\n${result.stderr}`, /unknown (?:--from phase|phase)/i)
+      assert.equal(readLog(fixture), '')
+      assert.deepEqual(readDeployments(fixture), baseDeployments())
+    } finally {
+      cleanup(fixture)
+    }
+  }
+})
+
+test('upgrade timelock smoke requires the expected multisig rejection text', () => {
+  const source = readFileSync(
+    path.join(repoRoot, 'scripts/soroban/upgrade-timelock-smoke.sh'),
+    'utf8'
+  )
+  assert.match(source, /ONE_SIG_OUT.*grep -qiE 'TxBadAuth\|insufficient/)
+  assert.match(source, /not for insufficient signing weight \(TxBadAuth\)/)
+})
+
+test('deploy scripts prefer fresh wasm32v1-none artifacts over stale unknown-target wasm', () => {
+  const fixture = makeFixture()
+  try {
+    const freshDir = path.join(fixture.root, 'soroban', 'target', 'wasm32v1-none', 'release')
+    mkdirSync(freshDir, { recursive: true })
+    const fresh = {
+      'autofarm_vault.wasm': 'fresh-vault-wasm-bytes',
+      'blend_strategy.wasm': 'fresh-strategy-wasm-bytes',
+      'attestation.wasm': 'fresh-attestation-wasm-bytes',
+      'registry.wasm': 'fresh-registry-wasm-bytes',
+    }
+    for (const [name, content] of Object.entries(fresh)) {
+      writeFileSync(path.join(freshDir, name), content)
+    }
+    const result = runBash(fixture, 'scripts/soroban/deploy-autofarm.sh', [], {
+      KEEPER_ADDRESS: 'GKEEPER',
+    })
+    assert.equal(result.status, 0, result.stderr || result.stdout)
+    const log = readLog(fixture)
+    assert.match(log, /wasm32v1-none\/release\/autofarm_vault\.wasm/)
+    assert.match(log, /wasm32v1-none\/release\/blend_strategy\.wasm/)
+    assert.doesNotMatch(log, /wasm32-unknown-unknown\/release\/(?:autofarm_vault|blend_strategy)\.wasm/)
+    const data = readDeployments(fixture)
+    assert.equal(data.autofarmVault.wasmHash, sha256Hex(fresh['autofarm_vault.wasm']))
+    assert.equal(data.strategy1.wasmHash, sha256Hex(fresh['blend_strategy.wasm']))
   } finally {
     cleanup(fixture)
   }

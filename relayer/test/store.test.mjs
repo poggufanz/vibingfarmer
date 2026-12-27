@@ -648,6 +648,49 @@ function defineRelayStoreContract(label, makeHandle) {
       expect(h.reopen().get('exec-2').mintTxHash).toBe(MINT_BASE);
     });
 
+    it('finishUncertain rejects replacing a checkpointed mint hash with a different hash', () => {
+      const h = makeHandle();
+      const token = seedSubmitted(h.store, 'exec-1');
+      const before = h.reopen().get('exec-1');
+      throwsCode(() => h.store.finishUncertain({
+        execId: 'exec-1', leaseToken: token,
+        mintTxHash: `0x${'ff'.repeat(32)}`, reasonCode: 'submission_unknown', now: T0,
+      }), 'RELAY_CAS_CONFLICT');
+      expect(h.reopen().get('exec-1')).toEqual(before);
+      const uncertain = h.store.finishUncertain({
+        execId: 'exec-1', leaseToken: token, mintTxHash: MINT_BASE,
+        reasonCode: 'submission_unknown', now: T0,
+      });
+      expect(uncertain).toMatchObject({
+        state: 'uncertain', reasonCode: 'submission_unknown', mintTxHash: MINT_BASE,
+      });
+      expect(h.reopen().get('exec-1')).toEqual(uncertain);
+    });
+
+    it('finishBlocked keeps destination_reverted and mint-hash presence consistent', () => {
+      const h = makeHandle();
+      const submittingToken = seedSubmitting(h.store, 'exec-1');
+      throwsCode(() => h.store.finishBlocked({
+        execId: 'exec-1', leaseToken: submittingToken, reasonCode: 'destination_reverted', now: T0,
+      }), 'RELAY_CAS_CONFLICT');
+      expect(h.reopen().get('exec-1').state).toBe('mint_submitting');
+
+      const h2 = makeHandle();
+      const submittedToken = seedSubmitted(h2.store, 'exec-2', { burnTxHash: 'ab'.repeat(32) });
+      throwsCode(() => h2.store.finishBlocked({
+        execId: 'exec-2', leaseToken: submittedToken, reasonCode: 'message_mismatch', now: T0,
+      }), 'RELAY_CAS_CONFLICT');
+      expect(h2.reopen().get('exec-2').state).toBe('mint_submitted');
+
+      const blocked = h2.store.finishBlocked({
+        execId: 'exec-2', leaseToken: submittedToken, reasonCode: 'destination_reverted', now: T0,
+      });
+      expect(blocked).toMatchObject({
+        state: 'blocked', reasonCode: 'destination_reverted', mintTxHash: MINT_BASE,
+      });
+      expect(h2.reopen().get('exec-2')).toEqual(blocked);
+    });
+
     // Regression caught: terminal rows were rewritten by later retries (any terminal |
     // any retry | unchanged).
     it('terminal records are immutable: claim and every transition reject', () => {

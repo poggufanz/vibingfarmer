@@ -165,6 +165,8 @@ function validateHardenedShape(record) {
     || !exactObject(record.pools, POOL_FIELDS)
     || !canonicalAddressArray(record.pools.enabled)
     || !canonicalAddressArray(record.pools.known)
+    || record.pools.enabled.length !== 3
+    || record.pools.known.length !== 3
     || JSON.stringify(record.pools.enabled) !== JSON.stringify(record.pools.known)
     || !exactObject(record.verification, VERIFICATION_FIELDS)
     || !canonicalDecimal(record.verification.blockNumber)

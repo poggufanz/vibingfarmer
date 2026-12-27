@@ -334,6 +334,7 @@ async function readStrategyLiquidity(server, env, simSource) {
   ].filter((p) => p.strategy && p.pool);
   const reserveIndexByPool = new Map();
   const cashByPool = new Map();
+  const poolFreeRemaining = new Map();
   let remaining = 0n;
   let freeLiquidity = 0n;
   let withdrawable = 0n;
@@ -366,8 +367,14 @@ async function readStrategyLiquidity(server, env, simSource) {
     const liq = computeStrategyLiquidity(reserve, bTokens, cash);
     if (liq === null) throw new Error(`lifeboat: malformed reserve data for ${strategy}`);
     remaining += liq.position;
-    freeLiquidity += liq.free;
-    withdrawable += liq.withdrawable;
+    let poolFree = poolFreeRemaining.get(pool);
+    if (poolFree === undefined) {
+      poolFree = liq.free;
+      freeLiquidity += poolFree;
+    }
+    const strategyWithdrawable = liq.position < poolFree ? liq.position : poolFree;
+    withdrawable += strategyWithdrawable;
+    poolFreeRemaining.set(pool, poolFree - strategyWithdrawable);
   }
   return { remaining, freeLiquidity, withdrawable };
 }
@@ -480,12 +487,20 @@ export async function readState(env) {
 export async function readLifeboatChainState(env) {
   const server = rpcServer(env);
   const simSource = keeperKeypair(env).publicKey();
+  const pools = [...new Set([env.POOL_1, env.POOL_2].filter((pool) => typeof pool === 'string' && pool))];
 
   const utilization = await bestEffort(
     'lifeboat:utilization',
     async () => {
-      const reserve = await simCall(server, env, simSource, env.POOL_1, 'get_reserve', [addrScVal(env.USDC)]);
-      return utilizationBps(reserve);
+      if (pools.length === 0) throw new Error('lifeboat: no configured pool');
+      const readings = [];
+      for (const pool of pools) {
+        const reserve = await simCall(server, env, simSource, pool, 'get_reserve', [addrScVal(env.USDC)]);
+        const bps = utilizationBps(reserve);
+        if (bps === null) throw new Error(`lifeboat: utilization unavailable for ${pool}`);
+        readings.push(bps);
+      }
+      return Math.max(...readings);
     },
     null,
   );
@@ -493,8 +508,13 @@ export async function readLifeboatChainState(env) {
   const availableLiquidity = await bestEffort(
     'lifeboat:availableLiquidity',
     async () => {
-      const val = await simCall(server, env, simSource, env.USDC, 'balance', [addrScVal(env.POOL_1)]);
-      return BigInt(val ?? 0);
+      if (pools.length === 0) throw new Error('lifeboat: no configured pool');
+      let total = 0n;
+      for (const pool of pools) {
+        const val = await simCall(server, env, simSource, env.USDC, 'balance', [addrScVal(pool)]);
+        total += BigInt(val ?? 0);
+      }
+      return total;
     },
     null,
   );
