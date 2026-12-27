@@ -60,6 +60,18 @@ describe('createIngressLimiter', () => {
     const preflight = fakeReq('203.0.113.11', 'OPTIONS');
     for (let i = 0; i < 5; i += 1) expect(allow(preflight, fakeRes())).toBe(true);
   });
+  it('bounds retained buckets and evicts the oldest when a new IP arrives at capacity', () => {
+    let t = 0;
+    const allow = createIngressLimiter({ max: 1, windowMs: 60_000, now: () => t, maxBuckets: 2 });
+    expect(allow(fakeReq('203.0.113.20'), fakeRes())).toBe(true);
+    expect(allow(fakeReq('203.0.113.21'), fakeRes())).toBe(true);
+    expect(allow(fakeReq('203.0.113.22'), fakeRes())).toBe(true);
+    // A (oldest) was evicted to make room for C, so A starts a fresh bucket instead of 429.
+    expect(allow(fakeReq('203.0.113.20'), fakeRes())).toBe(true);
+    // B was then the oldest and is evicted when A arrives again.
+    expect(allow(fakeReq('203.0.113.21'), fakeRes())).toBe(true);
+    expect(() => createIngressLimiter({ maxBuckets: 0 })).toThrow(/maxBuckets/);
+  });
 });
 
 describe('withIngressLimit', () => {

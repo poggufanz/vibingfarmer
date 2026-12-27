@@ -469,18 +469,36 @@ export function clientIpOf(req) {
   return typeof remote === 'string' && remote ? remote : 'unknown';
 }
 
-export function createIngressLimiter({ max = 60, windowMs = 60_000, now = Date.now } = {}) {
+export function createIngressLimiter({
+  max = 60,
+  windowMs = 60_000,
+  now = Date.now,
+  maxBuckets = 5000,
+} = {}) {
+  if (!Number.isSafeInteger(maxBuckets) || maxBuckets < 1) {
+    throw new Error('ingress limiter maxBuckets must be a positive integer');
+  }
   const buckets = new Map();
-  const MAX_BUCKETS = 5000;
+  let nextSweepAt = 0;
+  function makeRoomForNewBucket(t) {
+    if (buckets.size < maxBuckets) return;
+    if (t >= nextSweepAt) {
+      nextSweepAt = t + windowMs;
+      for (const [k, v] of buckets) if (t >= v.resetAt) buckets.delete(k);
+    }
+    while (buckets.size >= maxBuckets) {
+      const oldest = buckets.keys().next().value;
+      if (oldest === undefined) break;
+      buckets.delete(oldest);
+    }
+  }
   return function ingressLimit(req, res) {
     if (req.method === 'OPTIONS') return true;
     const key = clientIpOf(req);
     const t = now();
-    if (buckets.size > MAX_BUCKETS) {
-      for (const [k, v] of buckets) if (t >= v.resetAt) buckets.delete(k);
-    }
     const entry = buckets.get(key);
     if (!entry || t >= entry.resetAt) {
+      if (!entry) makeRoomForNewBucket(t);
       buckets.set(key, { count: 1, resetAt: t + windowMs });
       return true;
     }
