@@ -255,8 +255,14 @@ async function one(record, options, result) {
 }
 
 export async function resumePendingCctpTransfers(owner, options = {}) {
-  const records = listCctpTransfers(owner, options)
   const result = summary(owner)
+  let records
+  try {
+    records = listCctpTransfers(owner, options)
+  } catch (error) {
+    if (error?.code === 'journal_unavailable') return result
+    throw error
+  }
   try {
     const settled = await mapSettledWithConcurrency(
       records,

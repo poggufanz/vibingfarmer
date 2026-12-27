@@ -863,6 +863,33 @@ describe('CCTP reload resume', () => {
     ).toBe('intent_creating')
   })
 
+  test.each(['length', 'key'])(
+    'returns an empty summary when a sandboxed Storage %s getter blocks listing',
+    async (field) => {
+      const blocked = {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+        get length() {
+          if (field === 'length') throw new DOMException('blocked', 'SecurityError')
+          return 1
+        },
+        key() {
+          if (field === 'key') throw new DOMException('blocked', 'SecurityError')
+          return null
+        },
+      }
+      await expect(resumePendingCctpTransfers(OWNER, { storage: blocked })).resolves.toEqual({
+        owner: OWNER,
+        resumed: [],
+        held: [],
+        terminal: [],
+        uncertain: [],
+        blocked: [],
+      })
+    }
+  )
+
   test('never leaks poisoned network secrets into the durable row, summary, error, or console', async () => {
     const local = storage()
     writeForward(local, 'settling')

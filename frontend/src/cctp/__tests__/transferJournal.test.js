@@ -560,6 +560,28 @@ describe('CCTP transfer journal v1', () => {
     ).toEqual([REQUEST_ID, OTHER_REQUEST_ID])
   })
 
+  test.each(['length', 'key'])(
+    'maps a throwing Storage %s getter to journal_unavailable while listing',
+    (field) => {
+      const local = makeStorage()
+      createCctpTransfer(forward(), { storage: local })
+      const blocked = {
+        getItem: (key) => local.getItem(key),
+        setItem: (key, value) => local.setItem(key, value),
+        removeItem: (key) => local.removeItem(key),
+        get length() {
+          if (field === 'length') throw new DOMException('blocked', 'SecurityError')
+          return 1
+        },
+        key(index) {
+          if (field === 'key') throw new DOMException('blocked', 'SecurityError')
+          return local.key(index)
+        },
+      }
+      expectCode(() => listCctpTransfers(OWNER, { storage: blocked }), 'journal_unavailable')
+    }
+  )
+
   test.each(['done', 'error', 'uncertain', 'blocked'])(
     'keeps %s terminal evidence immutable except for its exact replay',
     (terminal) => {

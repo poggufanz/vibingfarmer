@@ -350,7 +350,12 @@ export function listCctpTransfers(owner, { storage, limit = 20 } = {}) {
   const selected = storageOf(storage)
   const prefix = `${PREFIX}${ownerKey(owner)}:`
   const found = []
-  const keys = Array.from({ length: selected.length }, (_, i) => selected.key(i))
+  let keys
+  try {
+    keys = Array.from({ length: selected.length }, (_, i) => selected.key(i))
+  } catch {
+    fail('journal_unavailable')
+  }
   for (const key of keys) {
     if (!key?.startsWith(prefix)) continue
     const requestId = key.slice(prefix.length)
