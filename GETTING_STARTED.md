@@ -100,6 +100,17 @@ wsl -e bash -lc "cd /mnt/<drive>/<repo>/soroban && cargo test"
 
 Deploy/seed scripts live under `scripts/soroban/` (e.g. `deploy-seed.sh`). Never run `cargo`/`stellar` from bare PowerShell.
 
+Base-contracts Slither analysis uses the exact pinned toolchain in
+`base-contracts/requirements-slither.txt` with the repository `slither.config.json`:
+
+```bash
+python3 -m pip install -r base-contracts/requirements-slither.txt
+bash scripts/ci/slither.sh
+```
+
+Existing findings are kept visible, so Slither is a local check only and is not a blocking CI gate
+while the report is non-clean (see `SECURITY.md`).
+
 ***
 
 ## 5. Repo map (what you will edit)
@@ -169,6 +180,11 @@ wsl -e bash -lc "cd /mnt/<drive>/<repo>/soroban && stellar contract build && car
 
 Every gate other than the accepted frontend 7-in-5 signature must exit 0. Stop verification on any
 other nonzero result.
+
+For the fast local equivalent of the CI lint/static gates (including backend ESLint and the CI
+tooling tests), install the repo-root lint tooling with `npm ci` (plus `npm ci` in `frontend/`), then
+run `bash scripts/quick-checks.sh`. A `.githooks/pre-commit` hook is opt-in; enable it manually with
+`git config core.hooksPath .githooks` — it is never configured automatically.
 
 `npm run lint:ci` is what CI actually gates on — ESLint checked against the warning-fingerprint
 baseline in `frontend/scripts/eslint-warning-baseline.json` (new warnings fail, fewer warnings
