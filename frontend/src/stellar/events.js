@@ -144,9 +144,9 @@ export function eventToGraphDelta(e) {
     case 'agent_revoked':
       return { node: { id: e.data.agent, kind: 'agent', revoked: true } }
     case 'vault_deposit':
-      return { edge: { source: e.data.from, target: e.contract, kind: 'deposit' } }
+      return { edge: { source: e.data.holder, target: e.contract, kind: 'deposit' } }
     case 'vault_redeem':
-      return { edge: { source: e.contract, target: e.data.from, kind: 'redeem' } }
+      return { edge: { source: e.contract, target: e.data.holder, kind: 'redeem' } }
     case 'vault_drip':
       return { node: { id: e.contract, kind: 'vault', lastDrip: e.ledger } }
     case 'vault_claim':
