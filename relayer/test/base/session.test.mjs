@@ -17,7 +17,9 @@ vi.mock('@zerodev/sdk/constants', () => ({
   KERNEL_V3_1: '0.3.1',
 }));
 
-const { reconstructSessionClient, deriveSessionAddress, isStellarStrKey } = await import('../../src/base/session.mjs');
+const {
+  reconstructSessionClient, deriveSessionAddress, isStellarStrKey, validateMandateBinding,
+} = await import('../../src/base/session.mjs');
 const { deserializePermissionAccount } = await import('@zerodev/permissions');
 const { createKernelAccountClient } = await import('@zerodev/sdk');
 
@@ -44,6 +46,26 @@ describe('reconstructSessionClient', () => {
       expect.objectContaining({ account: expect.objectContaining({ address: '0xAccount' }), chain }),
     );
     expect(client.account.address).toBe('0xAccount');
+  });
+});
+
+describe('validateMandateBinding default config', () => {
+  it('passes pinned config checks and reaches approval validation when config is omitted', () => {
+    const owner = Keypair.fromRawEd25519Seed(Buffer.alloc(32, 9)).publicKey();
+    const sessionPrivateKey = `0x${'11'.repeat(32)}`;
+    const result = validateMandateBinding({
+      serializedApproval: 'not-canonical-base64!',
+      sessionPrivateKey,
+      sessionKeyAddress: deriveSessionAddress(sessionPrivateKey),
+      stellarOwner: owner,
+      kernelAddress: `0x${'22'.repeat(20)}`,
+      validUntilSeconds: 2_000_000_000,
+      relayerOrigin: 'https://relayer.example',
+      bindingId: 'binding-1',
+      bindingHash: 'a'.repeat(64),
+      now: 1_000,
+    });
+    expect(result).toMatchObject({ ok: false, code: 'APPROVAL_MALFORMED' });
   });
 });
 

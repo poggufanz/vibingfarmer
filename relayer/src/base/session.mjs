@@ -50,7 +50,17 @@ export function validateMandateBinding({
   bindingHash,
   config = {
     publicOrigin: relayerOrigin,
-    base: { chain: { id: CANONICAL_BASE_MANDATE_POLICY.chainId }, mandatePolicy: CANONICAL_BASE_MANDATE_POLICY },
+    base: {
+      chain: { id: CANONICAL_BASE_MANDATE_POLICY.chainId },
+      mandatePolicy: CANONICAL_BASE_MANDATE_POLICY,
+      baseCrossChainAvailable: true,
+      hardenedDeployment: {
+        generation: 'hardened-v2',
+        chainId: CANONICAL_BASE_MANDATE_POLICY.chainId,
+        yieldRouter: { address: CANONICAL_BASE_MANDATE_POLICY.yieldRouterAddress },
+        route: { usdcAddress: CANONICAL_BASE_MANDATE_POLICY.usdcAddress },
+      },
+    },
   },
   now = Math.floor(Date.now() / 1000),
 }) {
