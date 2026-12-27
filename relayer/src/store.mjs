@@ -468,6 +468,9 @@ export function relayFinishUncertain(current, { leaseToken, mintTxHash, reasonCo
   if (current.state !== 'mint_submitting' && current.state !== 'mint_submitted') {
     throw casConflict('uncertain requires the submit fence to have been crossed');
   }
+  if (current.mintTxHash !== null && hash !== undefined && hash !== current.mintTxHash) {
+    throw casConflict('cannot replace a checkpointed mint hash with a different hash');
+  }
   return {
     next: {
       ...current,

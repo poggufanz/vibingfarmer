@@ -648,6 +648,25 @@ function defineRelayStoreContract(label, makeHandle) {
       expect(h.reopen().get('exec-2').mintTxHash).toBe(MINT_BASE);
     });
 
+    it('finishUncertain rejects replacing a checkpointed mint hash with a different hash', () => {
+      const h = makeHandle();
+      const token = seedSubmitted(h.store, 'exec-1');
+      const before = h.reopen().get('exec-1');
+      throwsCode(() => h.store.finishUncertain({
+        execId: 'exec-1', leaseToken: token,
+        mintTxHash: `0x${'ff'.repeat(32)}`, reasonCode: 'submission_unknown', now: T0,
+      }), 'RELAY_CAS_CONFLICT');
+      expect(h.reopen().get('exec-1')).toEqual(before);
+      const uncertain = h.store.finishUncertain({
+        execId: 'exec-1', leaseToken: token, mintTxHash: MINT_BASE,
+        reasonCode: 'submission_unknown', now: T0,
+      });
+      expect(uncertain).toMatchObject({
+        state: 'uncertain', reasonCode: 'submission_unknown', mintTxHash: MINT_BASE,
+      });
+      expect(h.reopen().get('exec-1')).toEqual(uncertain);
+    });
+
     it('finishBlocked keeps destination_reverted and mint-hash presence consistent', () => {
       const h = makeHandle();
       const submittingToken = seedSubmitting(h.store, 'exec-1');
