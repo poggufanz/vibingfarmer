@@ -226,8 +226,8 @@ function positionRowFor(agent, unavailableOccurrence = 0) {
   // always nest under it, even when there is no Stellar leg to show (a Base-only outcome still
   // gets a Stellar-hosted parent row, per Step 3's literal rule: "a bridge agent row itself is
   // hosted on Stellar testnet").
-  const stellarLeg = legs.find((l) => l.kind === 'stellar')
-  const childLegs = legs.filter((l) => l.kind !== 'stellar')
+  const stellarLeg = legs.find((l) => l.kind === 'stellar') ?? null
+  const childLegs = legs.filter((l) => l !== stellarLeg)
   return { address: agent.address, identity, stellarLeg: stellarLeg ?? null, childLegs }
 }
 
@@ -337,6 +337,11 @@ export function PositionList({
                                   kind={baseTruth.yield.state === 'none' ? 'base-proxy' : 'unknown'}
                                   venue={baseTruth.destination}
                                 />
+                              </>
+                            ) : leg.kind === 'stellar' ? (
+                              <>
+                                <NetworkBadge networkId="stellar-testnet" />
+                                <p>{leg.label}</p>
                               </>
                             ) : (
                               <NetworkRoute

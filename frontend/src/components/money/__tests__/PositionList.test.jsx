@@ -339,6 +339,27 @@ describe('PositionList — Base children are separate nested rows under their St
     expect(screen.getByText(/20/)).toBeTruthy()
   })
 
+  it('retains a second confirmed Stellar leg (idle agent balance) alongside the Base leg', () => {
+    const agent = {
+      ...splitAgent(),
+      idleToken: { state: 'known', amount: amt(5_0000000n) },
+      amount: amt(55_0000000n),
+      custodyBreakdown: [
+        { location: 'stellar-vault', amount: amt(30_0000000n) },
+        { location: 'agent', amount: amt(5_0000000n) },
+        { location: 'base-proxy', amount: amt(20_0000000n) },
+      ],
+    }
+    render(<PositionList agents={[agent]} />)
+    const parentRow = document.querySelector('.pc-position-row')
+    const childRows = parentRow.querySelectorAll('.pc-position-row-children > li')
+    expect(childRows).toHaveLength(2)
+    expect(within(parentRow).getByText(/30/)).toBeTruthy()
+    expect(within(parentRow).getByText(/5/)).toBeTruthy()
+    expect(within(parentRow).getByText(/20/)).toBeTruthy()
+    expect(within(parentRow).getByText('Held at your agent (not yet deposited)')).toBeTruthy()
+  })
+
   it('nested Base rows use NetworkBadge (settled custody), not NetworkRoute', () => {
     render(<PositionList agents={[splitAgent()]} />)
     // NetworkRoute renders an accessible arrow (role="img", name "to"); a settled base-proxy leg
