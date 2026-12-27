@@ -291,6 +291,21 @@ describe('HistoryPanel', () => {
     )
   })
 
+  it('clears the Base loading state when switching tabs before the fetch settles', async () => {
+    readBaseOwner.mockReturnValue({ kernelAddress: '0xbase-account' })
+    fetchBaseHistory.mockReturnValue(new Promise(() => {}))
+    render(
+      <MemoryRouter initialEntries={['/history']}>
+        <HistoryPanel connectedAddress="GOWNER" />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('tab', { name: /Base/ }))
+    expect(screen.getByText('Loading Base activity…')).toBeTruthy()
+    fireEvent.click(screen.getByRole('tab', { name: /Transactions/ }))
+    expect(screen.queryByText('Reading')).toBeNull()
+    expect(document.querySelector('.history-page').getAttribute('aria-busy')).toBeNull()
+  })
+
   it('keeps the default reader path when no fixture envelope is injected', () => {
     render(
       <MemoryRouter initialEntries={['/history']}>

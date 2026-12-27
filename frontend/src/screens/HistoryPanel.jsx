@@ -739,7 +739,10 @@ function HistoryPanel({ connectedAddress, historyRead }) {
   }, [nonce])
 
   useEffect(() => {
-    if (tab !== 'base') return
+    if (tab !== 'base') {
+      setBaseLoading(false)
+      return
+    }
     const account = readBaseOwner(connectedAddress)?.kernelAddress || null
     setBaseAccount(account)
     if (!account) {
