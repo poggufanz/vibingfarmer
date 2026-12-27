@@ -1335,7 +1335,7 @@ const App = () => {
   // connect. If no wallet is selected yet, the catch leaves the app logged-out. Mount-only.
   useE(() => {
     window.triggerTestAlert = () => {
-      handleAgentEvent({
+      handleAgentEventRef.current?.({
         kind: 'risk_alert',
         severity: 'high',
         reason: 'drawdown_exceeded',
@@ -1495,6 +1495,11 @@ const App = () => {
   )
   const [agentSettings, setAgentSettings] = useS(loadAgentSettings)
   const [agentData, setAgentData] = useS({ positions: {}, alerts: [], lastUpdated: null })
+  const agentSettingsRef = useR(agentSettings)
+  agentSettingsRef.current = agentSettings
+  const agentDataRef = useR(agentData)
+  agentDataRef.current = agentData
+  const handleAgentEventRef = useR(null)
   // vf-autofarm KeeperPanel state — populated by the SAME 15s poll that already fetches
   // keeper events below (keeperLedgerRef), never a second interval.
   const [keeperActivity, setKeeperActivity] = useS([]) // newest-first, capped — feeds KeeperPanel
@@ -1737,7 +1742,7 @@ const App = () => {
               // not from whenever this poll happened to first see a historical event.
               closedAt: ev.closedAt,
             }
-            handleAgentEvent(item)
+            handleAgentEventRef.current?.(item)
             newActivity.push(item)
           } else if (ev.type === 'rebalance') {
             const item = {
@@ -1753,7 +1758,7 @@ const App = () => {
               timestamp: Date.now(),
               closedAt: ev.closedAt, // Task 10 C1-FIX -- see the compound branch's comment above.
             }
-            handleAgentEvent(item)
+            handleAgentEventRef.current?.(item)
             newActivity.push(item)
           } else if (
             ev.type === 'derisk' ||
@@ -1771,7 +1776,7 @@ const App = () => {
             // miss) would otherwise become fully invisible. Routed into the SAME generic alert-bell
             // path upgrade_scheduled/upgrade_executed/upgrade_cancelled already use below, rather
             // than a second, now-readerless log.
-            handleAgentEvent({
+            handleAgentEventRef.current?.({
               id: `${ev.type}:${ev.ledger}`,
               kind: `vault_${ev.type}`,
               vaultName: 'Autofarm vault',
@@ -1820,19 +1825,21 @@ const App = () => {
         if (alive && isCurrent()) setLifeboatState(null)
       }
       // Council monitor — check market drift setiap 15s tick.
+      const currentSettings = agentSettingsRef.current
+      const currentPositions = agentDataRef.current.positions
       if (
         alive &&
         isCurrent() &&
-        agentSettings.riskMonitoring &&
-        Object.keys(agentData.positions).length
+        currentSettings.riskMonitoring &&
+        Object.keys(currentPositions).length
       ) {
         try {
           const apyByVault = {}
-          for (const addr of Object.keys(agentData.positions)) {
+          for (const addr of Object.keys(currentPositions)) {
             const meta = VAULT_CATALOG.find((v) => v.addr.toLowerCase() === addr.toLowerCase())
             if (meta?.apy) apyByVault[addr] = meta.apy
           }
-          await runCouncilMonitorCheck(agentSettings, apyByVault)
+          await runCouncilMonitorCheck(currentSettings, apyByVault)
         } catch (e) {
           console.warn('[council] monitor check failed:', e)
         }
@@ -1931,7 +1938,7 @@ const App = () => {
     // Alert kinds — dedupe by kind+vault, newest first, cap at 8
     const key = `${ev.kind}:${ev.vaultAddress || ev.vaultName || ''}`
     const id = `${key}:${ev.timestamp || Date.now()}`
-    const isNew = !agentData.alerts.some(
+    const isNew = !agentDataRef.current.alerts.some(
       (a) => `${a.kind}:${a.vaultAddress || a.vaultName || ''}` === key
     )
     setAgentData((d) => ({
@@ -1942,7 +1949,7 @@ const App = () => {
       ].slice(0, 8),
     }))
     if (isNew) {
-      sendPushNotification(ev, agentSettings)
+      sendPushNotification(ev, agentSettingsRef.current)
     }
     const detail =
       ev.kind === 'rebalance_proposal'
@@ -1972,6 +1979,7 @@ const App = () => {
       detail,
     })
   }
+  handleAgentEventRef.current = handleAgentEvent
 
   // Start when positions exist (cached from a previous deposit) OR stage is 'done' (just finished
   // a strategy). Stops on disable / disconnect. Page refresh resets stage → 'strategy' but the
@@ -2005,7 +2013,7 @@ const App = () => {
       supportedProtocols: ['aave-v3', 'morpho-blue', 'spark', 'fluid'],
       thresholds: { ...agentSettings, autoHarvest: false },
     })
-    const unsub = onAgentEvent(handleAgentEvent)
+    const unsub = onAgentEvent((ev) => handleAgentEventRef.current?.(ev))
     addLog({ event: 'OrchestratorPlanned', meta: 'Background monitoring started.' })
 
     // ── Autonomous monitor loop — NEVER-STOP spine + TradingAgents council ──
