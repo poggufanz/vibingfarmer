@@ -237,10 +237,121 @@ describe('runFarmFlow browser journal boundaries', () => {
         values.set(key, value)
       },
     })
-    const params = farmParams({ local })
+    const events = []
+    const params = farmParams({ local, onEvent: (name, data) => events.push({ name, data }) })
     await expect(runFarmFlow(params)).rejects.toMatchObject({ code: 'journal_unavailable' })
     expect(params.deps.postFarm).toHaveBeenCalledTimes(1)
     expect(params.deps.burn).not.toHaveBeenCalled()
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        name: 'farm-failed',
+        data: expect.objectContaining({
+          stage: 'intent',
+          reasonCode: 'intent_unavailable',
+          jobId: JOB_ID,
+        }),
+      })
+    )
+  })
+
+  test('emits farm-failed when the burn-start checkpoint write fails', async () => {
+    let writes = 0
+    const local = makeStorage({
+      write(values, key, value) {
+        writes += 1
+        if (writes === 3) return
+        values.set(key, value)
+      },
+    })
+    const events = []
+    const params = farmParams({ local, onEvent: (name, data) => events.push({ name, data }) })
+    await expect(runFarmFlow(params)).rejects.toMatchObject({ code: 'journal_unavailable' })
+    expect(params.deps.burn).not.toHaveBeenCalled()
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        name: 'farm-failed',
+        data: expect.objectContaining({
+          stage: 'burn',
+          reasonCode: 'burn_submission_unknown',
+          jobId: JOB_ID,
+        }),
+      })
+    )
+  })
+
+  test('emits farm-failed for a malformed burn confirmation hash', async () => {
+    const local = makeStorage()
+    const events = []
+    const params = farmParams({
+      local,
+      onEvent: (name, data) => events.push({ name, data }),
+      deps: { burn: vi.fn(async () => ({ approveHash: 'a', burnHash: 'not-a-hash' })) },
+    })
+    await expect(runFarmFlow(params)).rejects.toThrow(/burn confirmation is malformed/i)
+    expect(record(local)).toMatchObject({ state: 'burn_submitting' })
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        name: 'farm-failed',
+        data: expect.objectContaining({
+          stage: 'burn',
+          reasonCode: 'burn_submission_unknown',
+          jobId: JOB_ID,
+        }),
+      })
+    )
+  })
+
+  test('emits farm-failed for a malformed poll status and incomplete done evidence', async () => {
+    const forgedChild = { ...completeChild(), allocationId: `${RUN_ID}:bridge:moonwell` }
+    for (const [response, pattern] of [
+      [status({ jobId: OTHER_JOB_ID }), /identity changed/i],
+      [status({ allocations: [forgedChild] }), /allocation evidence/i],
+    ]) {
+      const local = makeStorage()
+      const events = []
+      const params = farmParams({
+        local,
+        onEvent: (name, data) => events.push({ name, data }),
+        deps: { pollFarmStatus: vi.fn(async () => response) },
+      })
+      await expect(runFarmFlow(params)).rejects.toThrow(pattern)
+      expect(record(local)).toMatchObject({ state: 'settling' })
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          name: 'farm-failed',
+          data: expect.objectContaining({
+            stage: 'status',
+            reasonCode: 'status_unavailable',
+            jobId: JOB_ID,
+          }),
+        })
+      )
+    }
+  })
+
+  test('emits farm-failed when the terminal status journal write fails', async () => {
+    let writes = 0
+    const local = makeStorage({
+      write(values, key, value) {
+        writes += 1
+        if (writes === 7) return
+        values.set(key, value)
+      },
+    })
+    const events = []
+    const params = farmParams({ local, onEvent: (name, data) => events.push({ name, data }) })
+    await expect(runFarmFlow(params)).rejects.toMatchObject({ code: 'journal_unavailable' })
+    expect(record(local)).toMatchObject({ state: 'settling' })
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        name: 'farm-failed',
+        data: expect.objectContaining({
+          stage: 'status',
+          reasonCode: 'status_unavailable',
+          jobId: JOB_ID,
+        }),
+      })
+    )
   })
 
   test('keeps one confirmed burn durable and never attaches when its checkpoint write fails', async () => {
