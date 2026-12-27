@@ -832,10 +832,15 @@ function createRelayStore({ load, save, newToken = randomUUID }) {
 let tempCounter = 0;
 
 function readAll(path) {
-  if (!existsSync(path)) return {};
+  const rows = Object.create(null);
+  if (!existsSync(path)) return rows;
   const raw = readFileSync(path, 'utf8').trim();
-  if (!raw) return {};
-  return JSON.parse(raw);
+  if (!raw) return rows;
+  const parsed = JSON.parse(raw);
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    for (const key of Object.keys(parsed)) rows[key] = parsed[key];
+  }
+  return rows;
 }
 
 function writeAllAtomic(path, data) {
@@ -912,6 +917,6 @@ export function createFileStore(path) {
 
 /** In-memory store for tests — same CAS contract as createFileStore, no disk I/O. */
 export function createMemoryStore() {
-  const data = {};
+  const data = Object.create(null);
   return createRelayStore({ load: () => data, save: () => {} });
 }

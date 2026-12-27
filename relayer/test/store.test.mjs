@@ -223,6 +223,19 @@ function defineRelayStoreContract(label, makeHandle) {
 
     // Regression caught: duplicate retries bumped timestamps/reset evidence, breaking
     // "exact retry is idempotent" (invariant 5).
+    it('treats object-prototype names as ordinary execution ids', () => {
+      for (const execId of ['__proto__', 'constructor', 'toString']) {
+        const h = makeHandle();
+        expect(h.store.get(execId)).toBeNull();
+        expect(h.store.statusOf(execId)).toBeNull();
+        const record = h.store.enqueue(forwardIntent(execId));
+        expect(record.execId).toBe(execId);
+        expect(h.reopen().get(execId)).toEqual(pendingRecord(execId));
+        expect(h.store.enqueue(forwardIntent(execId))).toEqual(record);
+        expect(h.store.statusOf(execId)).toMatchObject({ execId, state: 'attestation_pending' });
+      }
+    });
+
     it('exact enqueue retry returns the existing row with timestamps and evidence unchanged', () => {
       const h = makeHandle();
       const first = enqueuePending(h.store);
