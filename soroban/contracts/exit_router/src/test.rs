@@ -204,6 +204,9 @@ fn sweep_without_owner_auth_fails() {
 
     let res = ExitRouterClient::new(&f.env, &router).try_sweep(&f.owner, &agents, &stranger);
     assert!(res.is_err());
+    // Removing the router's own owner.require_auth would let the nested agent auth failure be
+    // swallowed into NothingSwept; the top-level auth failure must surface before the sweep loop.
+    assert!(!matches!(res, Err(Ok(crate::ExitError::NothingSwept))));
 }
 
 /// The client trait is a hand-copy of agent_account's public ABI — if that signature ever drifts,
