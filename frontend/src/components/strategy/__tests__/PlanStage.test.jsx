@@ -2124,6 +2124,30 @@ describe('the plan so far aside', () => {
     expect(screen.queryByText(/Yield unavailable/)).toBeNull()
   })
 
+  it('omits the Stellar vault row from the aside when the plan is bridge-only', async () => {
+    const onGenerate = vi.fn().mockResolvedValue({
+      source: 'deepseek',
+      sourceState: 'live-ai',
+      stellarUnits: '0',
+      baseAllocations: [
+        { address: '0xAAA', proxyTarget: 'aave-v3', units: '100000000', chain: 'base' },
+      ],
+    })
+    const readyBase = {
+      connected: true,
+      healthy: true,
+      mandateView: { status: 'ready', ready: true, primaryCopy: 'Ready copy.' },
+      action: null,
+    }
+    renderPlanStage({ base: readyBase, onGenerate })
+    await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
+    await screen.findByRole('button', { name: 'Accept plan' })
+    const aside = screen.getByRole('complementary', { name: /the plan so far/i })
+    expect(within(aside).queryByText('Planned for Autofarm Vault → Blend Capital v2')).toBeNull()
+    expect(within(aside).getByText('Planned for Base Sepolia')).toBeTruthy()
+    expect(within(aside).queryByText('0 USDC')).toBeNull()
+  })
+
   it('labels every reviewed amount Planned before grant and exposes no movement semantics', async () => {
     const onGenerate = vi.fn().mockResolvedValue({
       source: 'deepseek',
