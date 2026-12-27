@@ -487,3 +487,18 @@ test('deploy-seed accepts a preexisting live asset contract when deploy reports 
     cleanup(fixture)
   }
 })
+
+test('redeploy rejects unknown phase and invalid --from values instead of exiting 0', () => {
+  for (const args of [['bogus'], ['--from=typo'], ['--from=']]) {
+    const fixture = makeFixture()
+    try {
+      const result = runBash(fixture, 'scripts/redeploy-testnet.sh', args, {})
+      assert.notEqual(result.status, 0, `${args.join(' ')} must fail`)
+      assert.match(`${result.stdout}\n${result.stderr}`, /unknown (?:--from phase|phase)/i)
+      assert.equal(readLog(fixture), '')
+      assert.deepEqual(readDeployments(fixture), baseDeployments())
+    } finally {
+      cleanup(fixture)
+    }
+  }
+})
