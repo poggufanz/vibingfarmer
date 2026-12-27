@@ -7,12 +7,12 @@
     "productionPublish": false
   },
   "freeze": {
-    "active": true,
+    "active": false,
     "activatedOn": "2026-08-11",
+    "liftedOn": "2026-12-27",
+    "liftedReason": "Owner approved lifting the v1.16.0-beta feature freeze after d13cfa17 to open planned feature work (#36-#40).",
     "baselineSha": "4f53b52cfde9c7831a7f818c8443a1d58309b45a",
-    "forbiddenCommitTypes": [
-      "feat"
-    ]
+    "forbiddenCommitTypes": ["feat"]
   },
   "claims": [
     {
