@@ -230,14 +230,7 @@ function factForPrimitive(view) {
   }
 }
 
-function fallbackHistoryRead({
-  data,
-  baseRows,
-  baseLoading,
-  baseFailed,
-  baseAccount,
-  unified,
-}) {
+function fallbackHistoryRead({ data, baseRows, baseLoading, baseFailed, baseAccount, unified }) {
   const localRows = Array.isArray(data.transactions) ? data.transactions : []
   const strategyRows = Array.isArray(data.strategies) ? data.strategies : []
   const reasoningRows = Array.isArray(data.reasoning) ? data.reasoning : []

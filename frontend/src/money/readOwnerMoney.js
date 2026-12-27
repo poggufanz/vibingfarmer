@@ -570,7 +570,9 @@ export async function readOwnerMoney({
     ...new Set(
       rows.flatMap((row) =>
         (Array.isArray(row?.baseChildren) ? row.baseChildren : [])
-          .filter((c) => c && typeof c === 'object' && TERMINAL_BASE_STATUSES.has(c.executionStatus))
+          .filter(
+            (c) => c && typeof c === 'object' && TERMINAL_BASE_STATUSES.has(c.executionStatus)
+          )
           .map((c) => c.kernelAddress)
       )
     ),

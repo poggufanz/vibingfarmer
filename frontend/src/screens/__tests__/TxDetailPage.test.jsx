@@ -110,7 +110,9 @@ describe('TxDetailPage', () => {
       'Unavailable'
     )
     expect(document.querySelector('[data-fact-field="checkedAt"]').textContent).toBe('Unavailable')
-    expect(document.querySelector('[data-fact-field="staleAfterMs"]').textContent).toBe('Unavailable')
+    expect(document.querySelector('[data-fact-field="staleAfterMs"]').textContent).toBe(
+      'Unavailable'
+    )
   })
 
   it('converts a production scalar amountUsdc to exact canonical USDC at the detail boundary', () => {

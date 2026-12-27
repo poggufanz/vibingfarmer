@@ -295,9 +295,7 @@ export function StrategyReceipt({ receipt, runId, onViewMoney, onMakeAnotherDepo
   // attestation is separate and counts its own confirmation") -- only rendered when a real
   // allocation actually carries attestation evidence (dispatchSummary.js's safeEvidence() only
   // copies this key through when the raw branch result had one).
-  const attestedAllocation = runMatches
-    ? allocations.find((a) => a.evidence?.attestation)
-    : null
+  const attestedAllocation = runMatches ? allocations.find((a) => a.evidence?.attestation) : null
   const attestationStatus =
     typeof attestedAllocation?.evidence?.attestation === 'string'
       ? attestedAllocation.evidence.attestation

@@ -443,32 +443,35 @@ describe('readOwnerMoney', () => {
     ['non-integer decimals', { token: 'USDC', units: '400000', decimals: 6.5 }],
     ['negative decimals', { token: 'USDC', units: '400000', decimals: -1 }],
     ['negative units', { token: 'USDC', units: '-400000', decimals: 6 }],
-  ])('rejects a relayer-attested Base amount with %s without rejecting the whole owner read', async (_label, amount) => {
-    const rows = [
-      agentRow({
-        address: 'CBADAMOUNT',
-        association: 'known',
-        baseChildren: [
-          baseChild({
-            executionStatus: 'burn-confirmed',
-            amount,
-          }),
-        ],
-      }),
-    ]
-    const result = await readOwnerMoney({
-      owner: OWNER,
-      discovery: discoveryOf(rows),
-      stellar: stellarDeps(),
-      base: baseDeps(),
-      now: NOW,
-    })
-    const a = result.agents[0]
-    expect(a.amount).toBeNull()
-    expect(a.problems).toContain('base-reported-amount-rejected')
-    expect(result.baseSubtotalUnits).toBe(0n)
-    expect(result.baseGroups[0].amount).toBeNull()
-  })
+  ])(
+    'rejects a relayer-attested Base amount with %s without rejecting the whole owner read',
+    async (_label, amount) => {
+      const rows = [
+        agentRow({
+          address: 'CBADAMOUNT',
+          association: 'known',
+          baseChildren: [
+            baseChild({
+              executionStatus: 'burn-confirmed',
+              amount,
+            }),
+          ],
+        }),
+      ]
+      const result = await readOwnerMoney({
+        owner: OWNER,
+        discovery: discoveryOf(rows),
+        stellar: stellarDeps(),
+        base: baseDeps(),
+        now: NOW,
+      })
+      const a = result.agents[0]
+      expect(a.amount).toBeNull()
+      expect(a.problems).toContain('base-reported-amount-rejected')
+      expect(result.baseSubtotalUnits).toBe(0n)
+      expect(result.baseGroups[0].amount).toBeNull()
+    }
+  )
 
   it('guards non-array baseChildren and null entries without rejecting the whole owner read', async () => {
     const rows = [

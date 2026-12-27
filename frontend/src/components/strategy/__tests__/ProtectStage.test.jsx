@@ -1288,9 +1288,7 @@ describe('ProtectStage — permission presentation stays source-backed', () => {
   it.each([null, {}])(
     'does not crash when a fresh decision carries non-array reviewedAgentInits (%s)',
     async (reviewedAgentInits) => {
-      const onRetryPreflight = vi
-        .fn()
-        .mockResolvedValue(freshDecisionRaw({ reviewedAgentInits }))
+      const onRetryPreflight = vi.fn().mockResolvedValue(freshDecisionRaw({ reviewedAgentInits }))
       render(<ProtectStage {...baseProps({ onRetryPreflight })} />)
       fireEvent.click(screen.getByRole('button', { name: 'Check my permission' }))
       await screen.findByRole('button', { name: 'Check again' })
@@ -1303,7 +1301,9 @@ describe('ProtectStage — permission presentation stays source-backed', () => {
   it('renders a malformed fresh decision as unavailable instead of projecting an available grant', async () => {
     const onRetryPreflight = vi.fn().mockResolvedValue(
       freshDecisionRaw({
-        reviewedAgentInits: [reviewedAgentInit({ cap: { token: TOKEN_ADDR, units: 'bad', decimals: 7 } })],
+        reviewedAgentInits: [
+          reviewedAgentInit({ cap: { token: TOKEN_ADDR, units: 'bad', decimals: 7 } }),
+        ],
       })
     )
     render(<ProtectStage {...baseProps({ onRetryPreflight })} />)

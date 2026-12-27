@@ -61,9 +61,8 @@ describe('background agent worker routing', () => {
     }
     vi.stubGlobal('Worker', FakeWorker)
     try {
-      const { startBackgroundAgent, stopBackgroundAgent, onAgentEvent } = await import(
-        '../agentController.js'
-      )
+      const { startBackgroundAgent, stopBackgroundAgent, onAgentEvent } =
+        await import('../agentController.js')
       const events = []
       const off = onAgentEvent((event) => events.push(event))
       startBackgroundAgent({ userAddress: USER, activeVaults: [], thresholds: {} })
