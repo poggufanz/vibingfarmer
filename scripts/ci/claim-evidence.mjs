@@ -298,11 +298,32 @@ function validateEvidenceMatrixInternal(
   if (!isPlainObject(matrix.freeze)) {
     fail("matrix.freeze must be an object", true);
   } else {
-    if (matrix.freeze.active !== true) fail("freeze.active must be true");
+    if (typeof matrix.freeze.active !== "boolean") {
+      fail("freeze.active must be a boolean", true);
+    }
     if (!nonEmptyString(matrix.freeze.activatedOn)) {
       fail("freeze.activatedOn must be a non-empty date", true);
     } else if (!Number.isFinite(Date.parse(matrix.freeze.activatedOn))) {
       fail("freeze.activatedOn must be a valid date", true);
+    }
+    if (matrix.freeze.active === false) {
+      if (!nonEmptyString(matrix.freeze.liftedOn)) {
+        fail(
+          "freeze.liftedOn must be a non-empty date when freeze is inactive",
+          true,
+        );
+      } else if (!Number.isFinite(Date.parse(matrix.freeze.liftedOn))) {
+        fail(
+          "freeze.liftedOn must be a valid date when freeze is inactive",
+          true,
+        );
+      }
+      if (!nonEmptyString(matrix.freeze.liftedReason)) {
+        fail(
+          "freeze.liftedReason must be a non-empty string when freeze is inactive",
+          true,
+        );
+      }
     }
     if (!Array.isArray(matrix.freeze.forbiddenCommitTypes)) {
       fail("freeze.forbiddenCommitTypes must be an array", true);
@@ -455,13 +476,18 @@ export function evaluateFeatureFreeze(freeze, subjects) {
   if (!isPlainObject(freeze)) {
     return { ok: false, failures: ["freeze must be an object"] };
   }
-  if (freeze.active !== true) failures.push("freeze.active must be true");
+  if (typeof freeze.active !== "boolean") {
+    failures.push("freeze.active must be a boolean");
+  }
   if (!Array.isArray(freeze.forbiddenCommitTypes)) {
     failures.push("freeze.forbiddenCommitTypes must be an array");
   }
   if (!Array.isArray(subjects)) {
     failures.push("freeze subjects must be an array");
     return { ok: false, failures };
+  }
+  if (freeze.active === false) {
+    return { ok: failures.length === 0, failures };
   }
   const forbidden = Array.isArray(freeze.forbiddenCommitTypes)
     ? freeze.forbiddenCommitTypes

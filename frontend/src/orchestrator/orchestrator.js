@@ -655,7 +655,6 @@ export class OrchestratorAgent {
   /**
    * @param {object} config
    * @param {string} config.user - user G... address
-   * @param {string|null} config.veniceAuth - base64 SIWE header for Venice x402
    * @param {string|null} config.devApiKey - DeepSeek API key for dev mode
    * @param {string} config.sessionId
    * @param {function} config.onEvent - (eventName, data) => void
@@ -669,7 +668,6 @@ export class OrchestratorAgent {
    */
   constructor({
     user,
-    veniceAuth,
     devApiKey,
     sessionId,
     onEvent,
@@ -679,7 +677,6 @@ export class OrchestratorAgent {
     signal,
   }) {
     this.user = user
-    this.veniceAuth = veniceAuth || null
     this.devApiKey = devApiKey || null
     this.activeAccount = activeAccount
     this.getCurrentActiveAccount = getCurrentActiveAccount
