@@ -300,6 +300,18 @@ describe('/submit', () => {
 })
 
 describe('/scan', () => {
+  it('preserves resolved protocol and fixture attribution for known vault facts', async () => {
+    const res = mockRes()
+    await vfRouter(mk('POST', '/scan', { target: VAULT, protocol: 'hyperfarm' }, scanKey), res)
+    expect(res.statusCode).toBe(200)
+    const out = JSON.parse(res.body)
+    expect(out.eligibility).toMatchObject({
+      protocol: 'hyperfarm',
+      isFixture: true,
+      eligible: false,
+    })
+  })
+
   it('classifies targets and flags the known vault', async () => {
     let res = mockRes()
     await vfRouter(mk('POST', '/scan', { target: VAULT }, scanKey), res)

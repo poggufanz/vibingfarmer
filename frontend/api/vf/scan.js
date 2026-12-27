@@ -60,8 +60,8 @@ export default async function handler(req, res, deps = {}) {
       out.eligibility = testnetPoolVerdict(evaluateTestnetPool(readResult), protocol)
     } else {
       try {
-        const { facts } = resolveVaultFacts(protocol)
-        out.eligibility = evaluate({ vault: target, amount: 10000000n, facts }, nowMs)
+        const resolved = resolveVaultFacts(protocol)
+        out.eligibility = evaluate({ ...resolved, vault: target, amount: 10000000n }, nowMs)
       } catch (err) {
         out.eligibility = {
           protocol,
