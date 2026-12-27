@@ -487,6 +487,32 @@ export function friendlyOwnerActionError(err) {
  */
 export function ownerActionOutcome(r) {
   const agentAddress = r?.agentAddress ?? null
+  if (r?.outcome === 'confirmed-success') {
+    return {
+      agentAddress,
+      outcome: 'confirmed-success',
+      amount: r.amount ?? null,
+      hash: r.hash ?? r.txHash ?? null,
+    }
+  }
+  if (r?.outcome === 'confirmed-failed') {
+    return {
+      agentAddress,
+      outcome: 'confirmed-failed',
+      message: r.message ?? 'Action failed.',
+    }
+  }
+  if (r?.outcome === 'not-submitted' || r?.outcome === 'unknown') {
+    return {
+      agentAddress,
+      outcome: r.outcome,
+      message:
+        r.message ??
+        (r.outcome === 'unknown'
+          ? 'No result was reported for this agent.'
+          : 'Action was not submitted.'),
+    }
+  }
   if (r?.ok === true || r?.status === 'SUCCESS') {
     return {
       agentAddress,
