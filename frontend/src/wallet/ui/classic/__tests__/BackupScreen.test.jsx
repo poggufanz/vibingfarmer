@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { cleanup, render, screen, fireEvent } from '@testing-library/react'
 import BackupScreen from '../BackupScreen.jsx'
+
+afterEach(cleanup)
 
 describe('BackupScreen', () => {
   it('reveals the phrase and only confirms with correct words', () => {
@@ -34,11 +36,28 @@ describe('BackupScreen', () => {
     fireEvent.click(continueBtn)
     // step 3: wrong word blocks confirm
     fireEvent.change(screen.getByLabelText(/word #2/i), { target: { value: 'wrong' } })
-    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    fireEvent.click(screen.getByRole('button', { name: /confirm & finish/i }))
     expect(onConfirm).not.toHaveBeenCalled() // wrong word blocks
     // correct word confirms
     fireEvent.change(screen.getByLabelText(/word #2/i), { target: { value: 'bravo' } })
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
     expect(onConfirm).toHaveBeenCalledWith([{ index: 1, word: 'bravo' }])
+  })
+
+  it('does not confirm when no verification indices are provided', () => {
+    const onConfirm = vi.fn()
+    render(
+      <BackupScreen
+        mnemonic="alpha bravo charlie delta"
+        indices={[]}
+        onConfirm={onConfirm}
+        onSkip={() => {}}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: /reveal/i }))
+    fireEvent.click(screen.getByRole('checkbox', { hidden: true }))
+    fireEvent.click(screen.getByRole('button', { name: /continue to verification/i }))
+    fireEvent.click(screen.getByRole('button', { name: /confirm & finish/i }))
+    expect(onConfirm).not.toHaveBeenCalled()
   })
 })

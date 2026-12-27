@@ -6,6 +6,7 @@ export function pickConfirmIndices(total = 24, n = 3, rng = Math.random) {
 }
 
 export function checkConfirm(mnemonic, answers) {
+  if (!Array.isArray(answers) || answers.length === 0) return false
   const words = mnemonic.trim().split(/\s+/)
   return answers.every((a) => words[a.index]?.toLowerCase() === String(a.word).trim().toLowerCase())
 }
