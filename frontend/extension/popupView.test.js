@@ -2,7 +2,7 @@
 // Task 2: the popup result is a pure projection of the existing ceremony payload. These tests
 // intentionally import no controller, signer, relay, storage, or reader.
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import React from 'react'
 import {
@@ -162,7 +162,7 @@ describe('popup result truth', () => {
 
 describe('popup result components — shared shell and truthful controls', () => {
   it('renders pending copy with the shared network/account trust anchors and a keyboard-reachable Cancel', () => {
-    const onBack = () => {}
+    const onBack = vi.fn()
     render(
       React.createElement(PopupSigningPending, {
         account: ACCOUNT,
@@ -173,11 +173,12 @@ describe('popup result components — shared shell and truthful controls', () =>
     expect(screen.getAllByText('Stellar testnet').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByTestId('wallet-account-chip').textContent).toContain('Passkey')
     expect(screen.getByRole('status').textContent).toMatch(/waiting for face id/i)
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onBack).toHaveBeenCalledOnce()
   })
 
   it('renders a confirmed hash link and calls Done without adding a second status reader', () => {
-    const onDone = () => {}
+    const onDone = vi.fn()
     render(
       React.createElement(PopupResult, {
         account: ACCOUNT,
@@ -195,6 +196,7 @@ describe('popup result components — shared shell and truthful controls', () =>
       'https://stellar.expert/explorer/testnet/tx/abc'
     )
     fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    expect(onDone).toHaveBeenCalledOnce()
   })
 
   it('renders pending as submitted copy without shares or a link when the hash is absent', () => {
