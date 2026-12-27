@@ -675,15 +675,19 @@ export function createMandateStoresV3({
       workRows.delete(record.mandateId);
       return { mandate: publicMandateV3(record), work: null };
     },
-    listRecoverable({ nowSeconds: atValue } = {}) {
+    listRecoverable({ nowSeconds: atValue, limit = 100 } = {}) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
+        throw new Error('mandate activation recovery limit is invalid');
+      }
       const at = effectiveNow(atValue);
       const recoverable = [];
       for (const record of records.values()) {
+        if (recoverable.length >= limit) break;
         if (expireRecord(record, at) || record.status !== 'pending_activation') continue;
         const work = workRows.get(record.mandateId);
         if (work?.status === 'pending') recoverable.push(publicActivationWork(work));
       }
-      return recoverable;
+      return recoverable.slice(0, limit);
     },
     reconcileExpired({ nowSeconds: atValue } = {}) {
       const at = effectiveNow(atValue);

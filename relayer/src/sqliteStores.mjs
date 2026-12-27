@@ -3333,7 +3333,10 @@ export function createSqliteStores(path, {
         };
       });
     },
-    listRecoverable({ nowSeconds: atValue } = {}) {
+    listRecoverable({ nowSeconds: atValue, limit = 100 } = {}) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1_000) {
+        throw new Error('mandate activation recovery limit is invalid');
+      }
       const at = safeNow(atValue);
       return transaction(() => {
         cleanupAllExpiredLocked(at);
@@ -3344,7 +3347,8 @@ export function createSqliteStores(path, {
             AND mandate.status = 'pending_activation'
             AND mandate.valid_until_seconds > ?
           ORDER BY work.created_at, work.mandate_id
-        `).all(at).map(activationWork);
+          LIMIT ?
+        `).all(at, limit).map(activationWork);
       });
     },
     reconcileExpired({ nowSeconds: atValue } = {}) {

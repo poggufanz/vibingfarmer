@@ -1918,6 +1918,35 @@ describe.each(implementations)('$name mandate activation lifecycle parity', ({ o
     },
   );
 
+  it('bounds listRecoverable by the requested limit', () => {
+    const clock = { value: NOW_SECONDS };
+    const { stores, close } = open(clock);
+    try {
+      const ids = [1, 2, 3].map((n) => n.toString(16).padStart(32, '0'));
+      for (const mandateId of ids) {
+        stores.mandateActivations.enqueue({ record: record({ mandateId }) });
+      }
+      expect(stores.mandateActivations.listRecoverable({
+        nowSeconds: clock.value,
+        limit: 2,
+      }).map((work) => work.mandateId)).toEqual(ids.slice(0, 2));
+      expect(stores.mandateActivations.listRecoverable({
+        nowSeconds: clock.value,
+        limit: 1,
+      })).toHaveLength(1);
+      expect(() => stores.mandateActivations.listRecoverable({
+        nowSeconds: clock.value,
+        limit: 0,
+      })).toThrow(/limit/i);
+      expect(() => stores.mandateActivations.listRecoverable({
+        nowSeconds: clock.value,
+        limit: 1001,
+      })).toThrow(/limit/i);
+    } finally {
+      close();
+    }
+  });
+
   it('never returns terminal or currently leased work as recoverable', () => {
     const clock = { value: NOW_SECONDS };
     const { stores, close } = open(clock);
