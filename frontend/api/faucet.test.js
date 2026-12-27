@@ -335,7 +335,12 @@ describe('faucet handler durable gating', () => {
       method: 'POST',
       headers: { origin: 'http://localhost:5173', 'cf-connecting-ip': ip },
       body,
-      env: { VF_DB: db, ALLOWED_ORIGIN: 'http://localhost:5173' },
+      env: {
+        VF_DB: db,
+        ALLOWED_ORIGIN: 'http://localhost:5173',
+        VF_FAUCET_SECRET: process.env.VF_FAUCET_SECRET || '',
+        SOROBAN_TOKEN_ADDRESS: process.env.SOROBAN_TOKEN_ADDRESS || '',
+      },
     }
   }
 

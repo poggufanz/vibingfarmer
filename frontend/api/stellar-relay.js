@@ -20,7 +20,7 @@
 //   { action: 'wallet' }            → { address }           (relayer pubkey — fund it)
 //   { action: 'submit', xdr }       → { hash, status }      (fee-bump + submit + poll)
 
-import { applyCors } from './_guard.js'
+import { applyCors, runtimeEnv, runtimeValue } from './_guard.js'
 import { durableRateLimit, RATE_LIMIT_UPSERT_SQL } from './durableRateLimit.js'
 import { StrKey } from '@stellar/stellar-sdk'
 import {
@@ -34,9 +34,9 @@ import {
   OwnerWithdrawAuthorizationError,
 } from './stellar-relay-auth.js'
 
-const RELAYER_SECRET = () => process.env.STELLAR_RELAYER_SECRET || ''
-const AGENT_ALLOWLIST = () => process.env.SOROBAN_AGENT_ALLOWLIST || ''
-const TOKEN_MESSENGER = () => process.env.SOROBAN_TOKEN_MESSENGER_ADDRESS || ''
+const RELAYER_SECRET = (req) => runtimeValue(req, 'STELLAR_RELAYER_SECRET', '')
+const AGENT_ALLOWLIST = (req) => runtimeValue(req, 'SOROBAN_AGENT_ALLOWLIST', '')
+const TOKEN_MESSENGER = (req) => runtimeValue(req, 'SOROBAN_TOKEN_MESSENGER_ADDRESS', '')
 
 // Fee-bump base fee = inner fee + this margin (stroops). 0.1 XLM is generous on testnet and
 // safely clears the SDK's "fee-bump fee >= inner fee" floor for our single-op deposit txs.
@@ -940,7 +940,7 @@ export default async function handler(req, res) {
   }
   res.setHeader('Content-Type', 'application/json')
 
-  const secret = RELAYER_SECRET()
+  const secret = RELAYER_SECRET(req)
   if (!secret) {
     res.statusCode = 503
     res.setHeader('Retry-After', '60')
@@ -948,7 +948,7 @@ export default async function handler(req, res) {
   }
 
   try {
-    const relayConfig = loadStellarRelayConfig(process.env)
+    const relayConfig = loadStellarRelayConfig(runtimeEnv(req))
     const body = await readBody(req)
     // Dynamic import so a missing package never breaks the vite.config load.
     const mod = await import('@stellar/stellar-sdk')
@@ -963,7 +963,8 @@ export default async function handler(req, res) {
 
     const relayerKeypair = mod.Keypair.fromSecret(secret)
     if (
-      (process.env.NODE_ENV === 'production' || process.env.NODE_ENV === 'staging') &&
+      (runtimeValue(req, 'NODE_ENV') === 'production' ||
+        runtimeValue(req, 'NODE_ENV') === 'staging') &&
       relayerKeypair.publicKey() !== STELLAR_RELAY_FACTS.relayerPublic
     ) {
       throw new RelayError('relayer secret disagrees with tracked deployment identity')
@@ -1015,7 +1016,7 @@ export default async function handler(req, res) {
           expectedNetworkPassphrase: relayConfig.passphrase,
           vaultAddr: relayConfig.vaultAddress,
           tokenAddr: relayConfig.tokenAddress,
-          agentAllowlist: AGENT_ALLOWLIST(),
+          agentAllowlist: AGENT_ALLOWLIST(req),
           accountWasmHash: relayConfig.accountWasmHash,
           routerAddrs: relayConfig.routerAddresses,
           exitRouterAddr: relayConfig.exitRouterAddress,
@@ -1023,7 +1024,7 @@ export default async function handler(req, res) {
           getWasmHash,
           readAgentScope,
           readAccountAuthorization,
-          messengerAddr: TOKEN_MESSENGER(),
+          messengerAddr: TOKEN_MESSENGER(req),
           sdk,
           rpcServer,
           beforeSubmit: () => checkSponsorGlobalLimit(req, res),

@@ -130,7 +130,12 @@ function request(db, body, { ip = '198.51.100.41', rawBody = null } = {}) {
   const req = {
     method: 'POST',
     headers: { origin: 'https://relay.test', 'cf-connecting-ip': ip },
-    env: { VF_DB: db, ALLOWED_ORIGIN: 'https://relay.test', NODE_ENV: 'test' },
+    env: {
+      VF_DB: db,
+      ALLOWED_ORIGIN: 'https://relay.test',
+      NODE_ENV: 'test',
+      STELLAR_RELAYER_SECRET: process.env.STELLAR_RELAYER_SECRET || '',
+    },
   }
   if (rawBody !== null) {
     req.body = undefined

@@ -122,6 +122,39 @@ describe('/api/onramp-session handler', () => {
     expect(res.statusCode).toBe(502)
   })
 
+  it('reads Transak config from req.env and ignores stale process.env values', async () => {
+    process.env.TRANSAK_API_KEY = 'stale-key'
+    process.env.TRANSAK_ACCESS_TOKEN = 'stale-token'
+    let sentBody
+    global.fetch = vi.fn(async (_url, opts) => {
+      sentBody = JSON.parse(opts.body)
+      expect(opts.headers['access-token']).toBe('fresh-token')
+      return {
+        ok: true,
+        json: async () => ({ response: { widgetUrl: 'https://widget.example' } }),
+      }
+    })
+    const res = mockRes()
+    const req = {
+      method: 'POST',
+      headers: {
+        origin: 'http://localhost:5173',
+        'cf-connecting-ip': '203.0.113.10',
+      },
+      body: { address: STELLAR_ADDR },
+      env: {
+        ALLOWED_ORIGIN: 'http://localhost:5173',
+        TRANSAK_API_KEY: 'fresh-key',
+        TRANSAK_ACCESS_TOKEN: 'fresh-token',
+        TRANSAK_REFERRER_DOMAIN: 'fresh.example',
+      },
+    }
+    await handler(req, res)
+    expect(res.statusCode).toBe(200)
+    expect(sentBody.widgetParams.apiKey).toBe('fresh-key')
+    expect(sentBody.widgetParams.referrerDomain).toBe('fresh.example')
+  })
+
   it('501s for the documented-but-unwired coinbase-base fallback provider', async () => {
     process.env.TRANSAK_API_KEY = 'k'
     process.env.TRANSAK_ACCESS_TOKEN = 't'

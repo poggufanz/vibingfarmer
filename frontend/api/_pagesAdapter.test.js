@@ -195,6 +195,47 @@ describe('Cloudflare Pages Node-style adapter', () => {
     expect(seen).toBeUndefined()
   })
 
+  it('never copies request env strings into process.env or leaks them across requests', async () => {
+    delete process.env.VF_TEST_SECRET
+    const seen = []
+    const handler = (req, res) => {
+      seen.push(req.env.VF_TEST_SECRET ?? null)
+      res.end('{}')
+    }
+    await invoke(handler, { method: 'GET', env: { VF_TEST_SECRET: 'first-secret' } })
+    expect(process.env.VF_TEST_SECRET).toBeUndefined()
+    const rejected = await invoke(handler, {
+      method: 'POST',
+      body: '{bad',
+      env: { VF_TEST_SECRET: 'rejected-secret' },
+    })
+    expect(rejected.status).toBe(400)
+    expect(process.env.VF_TEST_SECRET).toBeUndefined()
+    await invoke(handler, { method: 'GET', env: {} })
+    expect(process.env.VF_TEST_SECRET).toBeUndefined()
+    expect(seen).toEqual(['first-secret', null])
+  })
+
+  it('keeps concurrent Pages requests isolated by their own req.env', async () => {
+    delete process.env.VF_TEST_SECRET
+    const handler = (req, res) => {
+      setTimeout(() => res.end(req.env.VF_TEST_SECRET || 'missing'), req.env.DELAY_MS || 0)
+    }
+    const request = () => new Request('https://app.example/api/test', { method: 'GET' })
+    const run = (secret, delay, env) =>
+      toPagesFunction(handler)({
+        request: request(secret, delay),
+        env: { ...env, VF_TEST_SECRET: secret, DELAY_MS: delay },
+      }).then((r) => r.text())
+    const [one, two] = await Promise.all([
+      run('one', 10, { VF_TEST_SECRET: 'one' }),
+      run('two', 0, { VF_TEST_SECRET: 'two' }),
+    ])
+    expect(one).toBe('one')
+    expect(two).toBe('two')
+    expect(process.env.VF_TEST_SECRET).toBeUndefined()
+  })
+
   it('returns a generic JSON error when the handler throws', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
     const response = await invoke(

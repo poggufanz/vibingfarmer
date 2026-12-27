@@ -16,11 +16,11 @@ function hasPagesEnv(req) {
   return req?.env !== undefined && req?.env !== null && typeof req.env === 'object'
 }
 
-function runtimeEnv(req) {
+export function runtimeEnv(req) {
   return hasPagesEnv(req) ? req.env : process.env
 }
 
-function runtimeValue(req, key, fallback = '') {
+export function runtimeValue(req, key, fallback = '') {
   const env = runtimeEnv(req)
   if (Object.prototype.hasOwnProperty.call(env, key)) return env[key]
   return fallback

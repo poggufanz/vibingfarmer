@@ -1,6 +1,7 @@
 // AI allocation strategy. LLM (DeepSeek, server key) with a deterministic equal-split
 // fallback — the strategist NEVER blocks the flow (mirrors src/strategist.js philosophy).
 import { z } from 'zod'
+import { runtimeValue } from '../_guard.js'
 import { storeFrom } from './_db.js'
 import { requireVfKey } from './_vfauth.js'
 
@@ -80,12 +81,12 @@ export default async function handler(req, res) {
   const parsed = InputSchema.safeParse(req.body ?? {})
   if (!parsed.success) return json(res, 400, { error: 'Invalid strategy request' })
   const { amountUsd, riskLevel, vaultCount } = parsed.data
-  const protocols = (process.env.VF_VAULT_CATALOG || 'blend-usdc')
+  const protocols = runtimeValue(req, 'VF_VAULT_CATALOG', 'blend-usdc')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
 
-  const apiKey = process.env.DEEPSEEK_API_KEY
+  const apiKey = runtimeValue(req, 'DEEPSEEK_API_KEY')
   if (apiKey) {
     try {
       const upstream = await fetch(DEEPSEEK_URL, {

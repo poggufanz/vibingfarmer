@@ -71,15 +71,6 @@ export function toPagesFunction(handler) {
   return async function onRequest(context) {
     const { request, env = {} } = context
 
-    // Preserve compatibility for legacy handlers that still read string vars from process.env,
-    // but never copy object bindings such as VF_DB. Cross-chain and Agent Index code reads the
-    // request-local req.env object, so a prior Pages request cannot leak its configuration.
-    if (typeof process !== 'undefined' && process.env) {
-      for (const [key, value] of Object.entries(env)) {
-        if (typeof value === 'string') process.env[key] = value
-      }
-    }
-
     const headers = {}
     request.headers.forEach((value, key) => {
       headers[key.toLowerCase()] = value

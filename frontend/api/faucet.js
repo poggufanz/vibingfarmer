@@ -7,14 +7,14 @@
 //
 //   { action: 'dispense', to: '<C-address>', amount? } → { hash, status }
 
-import { applyCors } from './_guard.js'
+import { applyCors, runtimeValue } from './_guard.js'
 import { durableRateLimit } from './durableRateLimit.js'
 
-const PASSPHRASE = () =>
-  process.env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015'
-const RPC_URL = () => process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org'
-const FAUCET_SECRET = () => process.env.VF_FAUCET_SECRET || ''
-const TOKEN_ADDR = () => process.env.SOROBAN_TOKEN_ADDRESS || ''
+const PASSPHRASE = (req) =>
+  runtimeValue(req, 'STELLAR_NETWORK_PASSPHRASE', 'Test SDF Network ; September 2015')
+const RPC_URL = (req) => runtimeValue(req, 'SOROBAN_RPC_URL', 'https://soroban-testnet.stellar.org')
+const FAUCET_SECRET = (req) => runtimeValue(req, 'VF_FAUCET_SECRET', '')
+const TOKEN_ADDR = (req) => runtimeValue(req, 'SOROBAN_TOKEN_ADDRESS', '')
 
 // 7-decimal token (SOROBAN_DECIMALS = 7). Cap a single dispense at 100 tokens.
 export const CAP_BASE_UNITS = 100n * 10n ** 7n
@@ -330,7 +330,7 @@ export default async function handler(req, res) {
   }
   res.setHeader('Content-Type', 'application/json')
 
-  const secret = FAUCET_SECRET()
+  const secret = FAUCET_SECRET(req)
   if (!secret) {
     res.statusCode = 503
     res.setHeader('Retry-After', '60')
@@ -340,7 +340,7 @@ export default async function handler(req, res) {
     const body = await readBody(req)
     if (body.action !== 'dispense') return bad(res, 'Unknown action')
     if (typeof body.to !== 'string' || !body.to) return bad(res, 'Invalid recipient')
-    const token = TOKEN_ADDR()
+    const token = TOKEN_ADDR(req)
     if (!token) {
       res.statusCode = 503
       res.setHeader('Retry-After', '60')
@@ -364,13 +364,13 @@ export default async function handler(req, res) {
       BASE_FEE: mod.BASE_FEE,
       rpc: mod.rpc,
     }
-    const rpcServer = new mod.rpc.Server(RPC_URL())
+    const rpcServer = new mod.rpc.Server(RPC_URL(req))
     const out = await dispenseToken({
       secret,
       token,
       to: body.to,
       amount: body.amount,
-      passphrase: PASSPHRASE(),
+      passphrase: PASSPHRASE(req),
       sdk,
       rpcServer,
     })

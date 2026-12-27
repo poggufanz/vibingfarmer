@@ -1,7 +1,7 @@
 // Server-side AI proxy. Keeps DEEPSEEK_API_KEY off the client bundle.
 // Used by both the Vite dev/preview middleware and serverless deploys
 // (Vercel-style default export: handler(req, res)).
-import { applyCors, rateLimit } from './_guard.js'
+import { applyCors, rateLimit, runtimeValue } from './_guard.js'
 
 const DEEPSEEK_URL = 'https://api.deepseek.com/v1/chat/completions'
 
@@ -25,7 +25,7 @@ export default async function handler(req, res) {
   if (!applyCors(req, res)) return
   if (!rateLimit(req, res, { max: 30, windowMs: 60_000, bucket: 'ai' })) return
 
-  const key = process.env.DEEPSEEK_API_KEY
+  const key = runtimeValue(req, 'DEEPSEEK_API_KEY')
   if (!key) {
     res.statusCode = 503
     return res.end(JSON.stringify({ error: 'AI proxy not configured' }))

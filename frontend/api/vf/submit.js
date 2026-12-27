@@ -1,6 +1,7 @@
 // Key-authed gasless relay. Reuses the reviewed relay core (fee-bump + deposit-only
 // assertVaultDeposit guard live inside feeBumpAndSubmit). Non-custodial: the XDR is
 // already signed on-device; the server only pays the fee.
+import { runtimeEnv, runtimeValue } from '../_guard.js'
 import { storeFrom } from './_db.js'
 import { requireVfKey } from './_vfauth.js'
 import {
@@ -16,31 +17,30 @@ const json = (res, status, obj) => {
   res.end(JSON.stringify(obj))
 }
 
-async function liveRelay({ xdr, secret }) {
+async function liveRelay({ xdr, secret, env = process.env }) {
   const sdk = await import('@stellar/stellar-sdk')
-  const rpcServer = new sdk.rpc.Server(
-    process.env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org'
-  )
+  const rpcServer = new sdk.rpc.Server(env.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org')
   return feeBumpAndSubmit({
     xdr,
     secret,
-    passphrase: process.env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
-    vaultAddr: process.env.SOROBAN_VAULT_ADDRESS || '',
+    passphrase: env.STELLAR_NETWORK_PASSPHRASE || 'Test SDF Network ; September 2015',
+    vaultAddr: env.SOROBAN_VAULT_ADDRESS || '',
     sdk,
     rpcServer,
   })
 }
 
 /** Live handler with one narrow relay seam so the routed contract is testable with the real core. */
-export async function handleSubmit(req, res, { relay = liveRelay } = {}) {
+export async function handleSubmit(req, res, { relay } = {}) {
   const ctx = await requireVfKey(req, res, storeFrom(req), { scope: 'submit' })
   if (!ctx) return
   const xdr = req.body?.xdr
   if (typeof xdr !== 'string' || !xdr) return json(res, 400, { error: 'Missing xdr' })
-  const secret = process.env.STELLAR_RELAYER_SECRET || ''
+  const secret = runtimeValue(req, 'STELLAR_RELAYER_SECRET', '')
   if (!secret) return json(res, 503, { configured: false, error: 'Relay not configured' })
+  const activeRelay = relay ?? ((args) => liveRelay({ ...args, env: runtimeEnv(req) }))
   try {
-    const response = relayResultHttpResponse(await relay({ xdr, secret }))
+    const response = relayResultHttpResponse(await activeRelay({ xdr, secret }))
     json(res, response.status, response.body)
   } catch (error) {
     if (error instanceof RelaySubmissionUnknownError || error?.code === 'VF_SUBMISSION_UNKNOWN') {
