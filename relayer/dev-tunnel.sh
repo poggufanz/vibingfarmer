@@ -7,6 +7,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 node --env-file=.dev.vars src/main.mjs &
 RELAYER_PID=$!
-trap 'kill $RELAYER_PID 2>/dev/null' EXIT
+cleanup() {
+  local status=$?
+  kill "$RELAYER_PID" 2>/dev/null || true
+  wait "$RELAYER_PID" 2>/dev/null || true
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 sleep 1
-exec "$HOME/.local/bin/cloudflared" tunnel --url http://localhost:${RELAYER_PORT:-8788}
+"$HOME/.local/bin/cloudflared" tunnel --url "http://localhost:${RELAYER_PORT:-8788}"
