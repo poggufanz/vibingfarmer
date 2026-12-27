@@ -19,7 +19,7 @@ function mockReq(body, { origin = 'http://localhost:5173', method = 'POST' } = {
   return { method, headers: { origin, 'x-real-ip': '1.2.3.4' }, body }
 }
 
-const STELLAR_ADDR = 'GABC2W2NLWMOSVBUCDPI3TZAAWZFI5AV2GPQVKKD5FMDVJXENRJDBQVQ'
+const STELLAR_ADDR = 'GATALTGTWIOT6BUDBCZM3Q4OQ4BO2COLOAZ7IYSKPLC2PMSOPPGF5V56'
 
 beforeEach(() => {
   vi.restoreAllMocks()
@@ -85,6 +85,19 @@ describe('/api/onramp-session handler', () => {
     const res = mockRes()
     await handler(mockReq({ address: '0xNotStellar' }), res)
     expect(res.statusCode).toBe(400)
+  })
+
+  it('rejects a 56-char G address with an invalid StrKey checksum before calling Transak', async () => {
+    process.env.TRANSAK_API_KEY = 'k'
+    process.env.TRANSAK_ACCESS_TOKEN = 't'
+    global.fetch = vi.fn(async () => {
+      throw new Error('fetch must not be called')
+    })
+    const res = mockRes()
+    await handler(mockReq({ address: `G${'A'.repeat(55)}` }), res)
+    expect(res.statusCode).toBe(400)
+    expect(JSON.parse(res.body)).toMatchObject({ error: 'Invalid Stellar address' })
+    expect(global.fetch).not.toHaveBeenCalled()
   })
 
   it('calls the Transak session API and returns { widgetUrl } on success', async () => {

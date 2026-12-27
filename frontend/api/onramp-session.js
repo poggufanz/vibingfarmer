@@ -9,6 +9,7 @@
 //   { provider: 'coinbase-base', address, amount? }          → 501 (documented fallback,
 //     deliberately not wired yet — see the branch below for why)
 
+import { StrKey } from '@stellar/stellar-sdk'
 import { applyCors, rateLimit, runtimeEnv } from './_guard.js'
 
 // VERIFY: confirm these are still the current Session API hosts for both STAGING and
@@ -19,7 +20,7 @@ const SESSION_API_URL = {
 }
 
 function isStellarAddress(addr) {
-  return typeof addr === 'string' && /^G[A-Z2-7]{55}$/.test(addr)
+  return typeof addr === 'string' && StrKey.isValidEd25519PublicKey(addr)
 }
 
 function bad(res, msg) {
