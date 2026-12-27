@@ -1017,6 +1017,28 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
   })
 })
 
+describe('WithdrawDialog — action error feedback', () => {
+  it('shows the friendly error and safely swallows a rejected confirm callback', () => {
+    const onConfirmFull = vi.fn(() => Promise.reject(new Error('rejected')))
+    render(
+      <WithdrawDialog
+        open
+        agents={[positionAgent('CAGENT1', 10_0000000n)]}
+        discovery={discoveryWith([activeRow('CAGENT1')])}
+        account={gAccount}
+        error="You rejected the transaction in your wallet."
+        onClose={() => {}}
+        onConfirmFull={onConfirmFull}
+      />
+    )
+    expect(screen.getByRole('alert').textContent).toContain(
+      'You rejected the transaction in your wallet.'
+    )
+    fireEvent.click(screen.getByRole('button', { name: /exit all/i }))
+    expect(onConfirmFull).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('WithdrawDialog — accessibility', () => {
   it('has no axe violations in the full-exit state', async () => {
     const discovery = discoveryWith([activeRow('CAGENT1')])

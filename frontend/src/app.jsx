@@ -2549,6 +2549,7 @@ const App = () => {
   // positionsAgents needs it before this block runs) -- see that declaration's own comment.
   const [moneyRead, setMoneyRead] = useS(null) // readOwnerMoney-derived MoneySnapshot (buildMoneySnapshot)
   const [moneyActionPending, setMoneyActionPending] = useS(false)
+  const [moneyActionError, setMoneyActionError] = useS(null)
   const [moneyWithdrawOpen, setMoneyWithdrawOpen] = useS(false)
   // Settings modal (option B): open-state-driven overlay beside WithdrawDialog et al, so the
   // TopBar account-panel Settings row pops SettingsPage above the active route without moving
@@ -2572,6 +2573,10 @@ const App = () => {
   // read receives this owner controller directly and is stopped immediately on switch/disconnect.
   const moneyOwnerAbortRef = useR(null)
   const moneyMountedEpochRef = useR(null)
+
+  useE(() => {
+    if (moneyWithdrawOpen || moneyStopAccessAddress) setMoneyActionError(null)
+  }, [moneyWithdrawOpen, moneyStopAccessAddress])
 
   useE(() => {
     const mountedEpoch = { active: true }
@@ -2626,6 +2631,7 @@ const App = () => {
       setMoneyRead(null)
       setMoneyModel(buildMyMoneyModel({ owner: null }))
       setMoneyActionPending(false)
+      setMoneyActionError(null)
       setMoneyWithdrawOpen(false)
       setMoneyStopAccessAddress(null)
       moneyGrantRevokeRef.current = null
@@ -3054,7 +3060,9 @@ const App = () => {
     if (!plan?.ok || !realAddress) return
     const actionContext = captureMoneyActionContext()
     const readMoneyForAction = createMoneyActionReader(actionContext)
+    const action = { kind: 'full-exit', targets: plan.targets }
     setMoneyActionPending(true)
+    setMoneyActionError(null)
     try {
       const addresses = plan.targets.map((t) => t.address)
       const swept = await sweepAgents({
@@ -3073,7 +3081,6 @@ const App = () => {
         error: swept.errors[i],
       }))
       const beforeRevision = moneyRevisionRef.current
-      const action = { kind: 'full-exit', targets: plan.targets }
       const reconciled = await reconcileOwnerAction({
         action,
         result: perAgent,
@@ -3090,6 +3097,29 @@ const App = () => {
           action,
           outcomes: reconciled.outcomes,
         })
+    } catch (err) {
+      if (!isMoneyActionContextCurrent(actionContext)) return
+      if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
+      setMoneyActionError(friendlyOwnerActionError(err))
+      try {
+        const beforeRevision = moneyRevisionRef.current
+        const reconciled = await reconcileOwnerAction({
+          action,
+          result: action.targets.map((target) => ({ agentAddress: target.address, error: err })),
+          readOwnerMoney: readMoneyForAction,
+          beforeRevision,
+        })
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        moneyRevisionRef.current = reconciled.revision
+        await refreshMoneyAfterAction(actionContext, reconciled.fresh)
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        openMoneyRecoveryFromOutcomes(actionContext, {
+          action,
+          outcomes: reconciled.outcomes,
+        })
+      } catch {
+        // Keep the friendly action error visible on the open dialog.
+      }
     } finally {
       if (isMoneyActionContextCurrent(actionContext)) setMoneyActionPending(false)
     }
@@ -3100,6 +3130,7 @@ const App = () => {
     const actionContext = captureMoneyActionContext()
     const readMoneyForAction = createMoneyActionReader(actionContext)
     setMoneyActionPending(true)
+    setMoneyActionError(null)
     const action = { kind: 'partial-exit', agentAddress: plan.agentAddress }
     try {
       await ensureExitSigner({
@@ -3146,6 +3177,7 @@ const App = () => {
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
       if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
+      setMoneyActionError(friendlyOwnerActionError(err))
       applyPartialWithdrawalOutcome(actionContext.owner, {
         agent: plan.agentAddress,
         error: err,
@@ -3175,6 +3207,7 @@ const App = () => {
     const actionContext = captureMoneyActionContext()
     const readMoneyForAction = createMoneyActionReader(actionContext)
     setMoneyActionPending(true)
+    setMoneyActionError(null)
     const action = { kind: 'revoke', agentAddress: plan.agentAddress }
     try {
       const result = await revokeAgentOnChain({
@@ -3206,6 +3239,29 @@ const App = () => {
           action,
           outcomes: reconciled.outcomes,
         })
+    } catch (err) {
+      if (!isMoneyActionContextCurrent(actionContext)) return
+      if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
+      setMoneyActionError(friendlyOwnerActionError(err))
+      try {
+        const beforeRevision = moneyRevisionRef.current
+        const reconciled = await reconcileOwnerAction({
+          action,
+          result: { agentAddress: plan.agentAddress, error: err },
+          readOwnerMoney: readMoneyForAction,
+          beforeRevision,
+        })
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        moneyRevisionRef.current = reconciled.revision
+        await refreshMoneyAfterAction(actionContext, reconciled.fresh)
+        if (!isMoneyActionContextCurrent(actionContext)) return
+        openMoneyRecoveryFromOutcomes(actionContext, {
+          action,
+          outcomes: reconciled.outcomes,
+        })
+      } catch {
+        // Keep the friendly action error visible on the open dialog.
+      }
     } finally {
       if (isMoneyActionContextCurrent(actionContext)) setMoneyActionPending(false)
     }
@@ -4986,12 +5042,16 @@ const App = () => {
         />
         <WithdrawDialog
           open={moneyWithdrawOpen}
-          onClose={() => setMoneyWithdrawOpen(false)}
+          onClose={() => {
+            setMoneyWithdrawOpen(false)
+            setMoneyActionError(null)
+          }}
           agents={moneyRead?.agents ?? []}
           discovery={moneyDiscovery}
           account={moneyAccountValue}
           basePlan={moneyBasePlan}
           pending={moneyActionPending}
+          error={moneyActionError}
           onConfirmFull={handleConfirmFullExit}
           onConfirmPartial={handleConfirmPartialExit}
           onConfirmBase={handleConfirmBaseWithdraw}
@@ -5009,12 +5069,16 @@ const App = () => {
         </Dialog>
         <StopAccessDialog
           open={Boolean(moneyStopAccessAddress)}
-          onClose={() => setMoneyStopAccessAddress(null)}
+          onClose={() => {
+            setMoneyStopAccessAddress(null)
+            setMoneyActionError(null)
+          }}
           agent={moneyStopAccessAgent}
           shareRead={moneyStopAccessAgent?.vaultShares}
           idleBalanceRead={moneyStopAccessAgent?.idleToken}
           account={moneyAccountValue}
           pending={moneyActionPending}
+          error={moneyActionError}
           onConfirmRevoke={handleConfirmRevoke}
           onGoToWithdraw={() => {
             setMoneyStopAccessAddress(null)
