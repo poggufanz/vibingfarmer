@@ -7,14 +7,20 @@ import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const repoRoot = path.resolve(here, '..', '..')
-const configPath = path.join(repoRoot, 'frontend', 'eslint.backend.config.mjs')
+const configPath = path.join(repoRoot, 'eslint.backend.config.mjs')
+const legacyConfigPath = path.join(repoRoot, 'frontend', 'eslint.backend.config.mjs')
 const runnerPath = path.join(here, 'lint-backend.mjs')
 
 test('backend ESLint config targets relayer, keeper, and scripts with real-error rules only', async () => {
-  assert.equal(existsSync(configPath), true, 'backend ESLint config must exist')
+  assert.equal(existsSync(configPath), true, 'backend ESLint config must live at repo root')
+  assert.equal(
+    existsSync(legacyConfigPath),
+    false,
+    'backend ESLint config must not live under frontend/'
+  )
   assert.equal(existsSync(runnerPath), true, 'backend ESLint runner must exist')
-  const frontendRequire = createRequire(path.join(repoRoot, 'frontend', 'package.json'))
-  const { ESLint } = frontendRequire('eslint')
+  const rootRequire = createRequire(path.join(repoRoot, 'package.json'))
+  const { ESLint } = rootRequire('eslint')
   const eslint = new ESLint({ cwd: repoRoot, overrideConfigFile: configPath })
 
   const [errorResult] = await eslint.lintText('const value = 1\nexport default value\n', {
@@ -45,4 +51,9 @@ test('package scripts expose the backend ESLint runner without reformatting code
   }
   const frontend = JSON.parse(readFileSync(path.join(repoRoot, 'frontend', 'package.json'), 'utf8'))
   assert.equal(frontend.scripts['lint:backend'], 'node ../scripts/ci/lint-backend.mjs')
+  const root = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'))
+  assert.equal(root.scripts['lint:backend'], 'node scripts/ci/lint-backend.mjs')
+  assert.equal(root.devDependencies.eslint, '9.39.4')
+  assert.equal(root.devDependencies['@eslint/js'], '9.39.4')
+  assert.equal(root.devDependencies.globals, '17.6.0')
 })

@@ -242,9 +242,11 @@ npm run pages:dev              # build + wrangler pages dev (Functions locally)
 ### Contributor quick checks and opt-in hooks
 
 Run the same fast checks locally before pushing (lint, formatting, brand assets, backend ESLint,
-and CI tooling tests):
+and CI tooling tests). Install the standalone repo-root backend lint tooling once:
 
 ```bash
+npm ci
+cd frontend && npm ci && cd ..
 bash scripts/quick-checks.sh
 ```
 

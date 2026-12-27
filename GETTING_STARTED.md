@@ -182,8 +182,9 @@ Every gate other than the accepted frontend 7-in-5 signature must exit 0. Stop v
 other nonzero result.
 
 For the fast local equivalent of the CI lint/static gates (including backend ESLint and the CI
-tooling tests), run `bash scripts/quick-checks.sh`. A `.githooks/pre-commit` hook is opt-in; enable
-it manually with `git config core.hooksPath .githooks` — it is never configured automatically.
+tooling tests), install the repo-root lint tooling with `npm ci` (plus `npm ci` in `frontend/`), then
+run `bash scripts/quick-checks.sh`. A `.githooks/pre-commit` hook is opt-in; enable it manually with
+`git config core.hooksPath .githooks` — it is never configured automatically.
 
 `npm run lint:ci` is what CI actually gates on — ESLint checked against the warning-fingerprint
 baseline in `frontend/scripts/eslint-warning-baseline.json` (new warnings fail, fewer warnings

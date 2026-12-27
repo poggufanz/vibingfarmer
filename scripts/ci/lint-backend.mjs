@@ -1,13 +1,24 @@
 #!/usr/bin/env node
-// Lint the Node-side packages (relayer, keeper, root scripts) with the frontend's installed
-// ESLint dependency. No reformatting is performed; errors fail, warnings are not configured.
+// Lint the Node-side packages (relayer, keeper, root scripts) with the repo-root standalone
+// ESLint toolchain. No reformatting is performed; errors fail, warnings are not configured.
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-const frontendRequire = createRequire(path.join(repoRoot, 'frontend', 'package.json'))
-const { ESLint } = frontendRequire('eslint')
+let ESLint
+try {
+  const rootRequire = createRequire(path.join(repoRoot, 'package.json'))
+  ;({ ESLint } = rootRequire('eslint'))
+} catch (error) {
+  if (error?.code === 'MODULE_NOT_FOUND' || /Cannot find module/.test(String(error))) {
+    console.error(
+      'lint-backend: install repo-root dev dependencies first: npm ci (at repository root)'
+    )
+    process.exit(2)
+  }
+  throw error
+}
 
 const explicitTargets = process.argv.slice(2)
 const cwdName = path.basename(process.cwd())
@@ -18,10 +29,21 @@ const targets =
       ? [cwdName]
       : ['relayer', 'keeper', 'scripts']
 
-const eslint = new ESLint({
-  cwd: repoRoot,
-  overrideConfigFile: path.join(repoRoot, 'frontend', 'eslint.backend.config.mjs'),
-})
+let eslint
+try {
+  eslint = new ESLint({
+    cwd: repoRoot,
+    overrideConfigFile: path.join(repoRoot, 'eslint.backend.config.mjs'),
+  })
+} catch (error) {
+  if (error?.code === 'ERR_MODULE_NOT_FOUND' || /Cannot find module/.test(String(error))) {
+    console.error(
+      'lint-backend: install repo-root dev dependencies first: npm ci (at repository root)'
+    )
+    process.exit(2)
+  }
+  throw error
+}
 
 const results = await eslint.lintFiles(targets)
 const errorCount = results.reduce((total, result) => total + result.errorCount, 0)

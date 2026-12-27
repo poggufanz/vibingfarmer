@@ -55,8 +55,13 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
       - run: npm ci
+      - name: Install repo-root backend lint tooling
+        working-directory: .
+        run: npm ci
       # Several suites (sweep320.js and the ceremony/approval guards that call it) measure real
       # layout in a real Chromium. Without this the launcher falls through to the runner's
       # google-chrome-stable -- a different build from the package-lock-pinned one every
