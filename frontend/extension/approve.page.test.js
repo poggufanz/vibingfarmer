@@ -122,4 +122,27 @@ describe('approve page initialization resilience', () => {
     expect(window.close).toHaveBeenCalled()
   })
 
+  it('re-renders the password prompt when a classic wallet locks before Confirm', async () => {
+    await loadApprovePage()
+    await vi.waitFor(() => {
+      expect(document.getElementById('approve').onclick).toBeTypeOf('function')
+    })
+    expect(document.getElementById('pw')).toBeNull()
+
+    mocks.isUnlocked.mockResolvedValue(false)
+    document.getElementById('approve').click()
+    await vi.waitFor(() => {
+      expect(document.getElementById('pw')).toBeTruthy()
+    })
+    expect(mocks.unlockWallet).not.toHaveBeenCalled()
+    expect(document.getElementById('status').textContent).not.toMatch(/Wrong password/i)
+
+    const pw = document.getElementById('pw')
+    pw.value = 'correct horse'
+    mocks.unlockWallet.mockRejectedValueOnce(new Error('bad password'))
+    document.getElementById('approve').click()
+    await vi.waitFor(() => {
+      expect(mocks.unlockWallet).toHaveBeenCalledWith(ADDRESS, 'correct horse')
+    })
+  })
 })

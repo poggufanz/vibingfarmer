@@ -248,11 +248,30 @@ if (typeof window !== 'undefined' && globalThis.chrome?.storage?.session) {
             )
           )
           if (kind === 'classic' && !(await isUnlocked(address))) {
+            let pw = document.getElementById('pw')
+            if (!pw) {
+              const lockedView = buildApprovalView(
+                { method: req.method, params: req.params, origin: req.requester?.origin },
+                {
+                  address,
+                  summary,
+                  kind,
+                  unlocked: false,
+                  submissionState: SUBMISSION_STATE.WAITING_PASSWORD,
+                }
+              )
+              render(lockedView)
+              wireAcknowledgmentGate(lockedView, {
+                approveBtn: document.getElementById('approve'),
+                detailsEl: document.getElementById('raw-details'),
+              })
+              setStatus(submissionStatusText(SUBMISSION_STATE.WAITING_PASSWORD))
+              return
+            }
             try {
-              await unlockWallet(address, document.getElementById('pw')?.value ?? '')
+              await unlockWallet(address, pw.value ?? '')
             } catch {
-              const pw = document.getElementById('pw')
-              if (pw) pw.value = ''
+              pw.value = ''
               setStatus(
                 submissionStatusText(SUBMISSION_STATE.WAITING_PASSWORD, {
                   detail: 'Wrong password.',
