@@ -536,7 +536,6 @@ describe('HistoryPanel unified activity tab', () => {
   })
 })
 
-
 describe('HistoryPanel absolute timestamps', () => {
   beforeEach(() => {
     cleanup()

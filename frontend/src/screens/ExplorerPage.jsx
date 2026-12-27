@@ -542,8 +542,7 @@ export default function ExplorerPage({ explorerRead } = {}) {
   )
   const attestationLoading = effectiveAttestationState === 'loading'
   const totalAttestationCount =
-    (hasInjectedRead ? displayedStrategies.length : attestationCount) +
-    onchainAttestations.length
+    (hasInjectedRead ? displayedStrategies.length : attestationCount) + onchainAttestations.length
   const displayedAttestationCount = hasInjectedRead
     ? attestationUnavailable && totalAttestationCount === 0
       ? 'Not available'

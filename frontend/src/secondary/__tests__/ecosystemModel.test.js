@@ -126,5 +126,4 @@ describe('createEcosystemModel', () => {
     expect(Object.isFrozen(model.cards[0])).toBe(true)
     expect(Object.isFrozen(model.cards[0].nested)).toBe(true)
   })
-
 })

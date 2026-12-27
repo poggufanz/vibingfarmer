@@ -139,9 +139,7 @@ describe('ReplayPage', () => {
     renderReplay(readFor('current', { ground: GROUND, mc: mcWithoutProvenance }))
 
     expect(screen.getByText('Outcome Range')).toBeTruthy()
-    expect(
-      screen.getByText(/Swapping 100,000 USDC for WETH at block 16,800,000/)
-    ).toBeTruthy()
+    expect(screen.getByText(/Swapping 100,000 USDC for WETH at block 16,800,000/)).toBeTruthy()
     expect(screen.getByText('Assumptions')).toBeTruthy()
     expect(screen.getByText('#16,800,000')).toBeTruthy()
     expect(screen.getAllByText('2023-03-11').length).toBeGreaterThan(0)

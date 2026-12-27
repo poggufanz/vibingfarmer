@@ -28,11 +28,7 @@ import { normalizeBaseChildren } from './baseChildPositions.js'
 import { SOROBAN_DECIMALS, SOROBAN_BLEND_POOL_ADDRESS } from '../stellar/config.js'
 import { BASE_USDC_DECIMALS } from '../base/config.js'
 import { BASE_POOL_CATALOG } from '../config.js'
-import {
-  custodyForAgent,
-  custodyBreakdownForAgent,
-  normalizeCustodyLocation,
-} from './custody.js'
+import { custodyForAgent, custodyBreakdownForAgent, normalizeCustodyLocation } from './custody.js'
 import { mapSettledWithConcurrency } from '../async/mapSettledWithConcurrency.js'
 
 const TOKEN = 'USDC'

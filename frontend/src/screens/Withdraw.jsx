@@ -834,6 +834,12 @@ export default function Withdraw({
               exited right now. Its funds are still on Base, untouched. Try again later.
             </div>
           )}
+          {status === 'done' && partialSkipped == null && (
+            <div className="pc-base-withdraw-callout" role="status">
+              The unwind finished, but the pool results could not be read. Check your Stellar
+              balance before trying again.
+            </div>
+          )}
           {status === 'done' && partialSkipped === 0n && (
             <div className="pc-base-withdraw-callout pc-base-withdraw-callout--ok" role="status">
               Receipt and reconciliation confirm the Base unwind. {settledDisplay} arrived in your

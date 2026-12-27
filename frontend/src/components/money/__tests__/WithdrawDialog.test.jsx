@@ -690,9 +690,9 @@ describe('WithdrawDialog — Base full unwind: honest known set + knownPool exit
       />
     )
     fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
-    expect(screen.getByRole('tab', { name: /base full unwind/i }).getAttribute('aria-selected')).toBe(
-      'true'
-    )
+    expect(
+      screen.getByRole('tab', { name: /base full unwind/i }).getAttribute('aria-selected')
+    ).toBe('true')
 
     rerender(<WithdrawDialog {...props} basePlan={{ available: true, positions: [] }} />)
 

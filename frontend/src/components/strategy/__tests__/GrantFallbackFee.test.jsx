@@ -34,9 +34,7 @@ describe('GrantFallbackFee', () => {
         estimate={estimate}
       />
     )
-    await waitFor(() =>
-      expect(screen.getByText(/you pay the network fee yourself/i)).toBeTruthy()
-    )
+    await waitFor(() => expect(screen.getByText(/you pay the network fee yourself/i)).toBeTruthy())
     expect(estimate).toHaveBeenCalledWith(
       expect.objectContaining({ budgets: [{ token: 'CTOKEN', units: '1000000000' }] })
     )

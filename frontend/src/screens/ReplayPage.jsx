@@ -427,8 +427,8 @@ function OutcomePlate({ ground, mc }) {
         </h2>
         {runs && <span className="rp-count">{runs} simulated reactions</span>}
         <p className="rp-plate__lede">
-          Swapping {amount} for WETH at block {signalBlock}. Each leg shows what the same swap
-          would have returned at a different reaction delay.
+          Swapping {amount} for WETH at block {signalBlock}. Each leg shows what the same swap would
+          have returned at a different reaction delay.
         </p>
       </div>
       <Verdict agent={agent} median={band[1]} />

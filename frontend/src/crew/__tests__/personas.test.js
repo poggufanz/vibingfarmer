@@ -215,5 +215,4 @@ describe('assignCrewPersona', () => {
       })
     ).toEqual({ state: 'pending', reason: 'missing-legacy-identity' })
   })
-
 })

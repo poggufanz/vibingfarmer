@@ -14,7 +14,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import * as axeMatchers from 'vitest-axe/matchers'
-import { StartStage, depositLanePhase, bridgeLanePhase, foldRecoveryReceipt } from '../StartStage.jsx'
+import {
+  StartStage,
+  depositLanePhase,
+  bridgeLanePhase,
+  foldRecoveryReceipt,
+} from '../StartStage.jsx'
 import { SOROBAN_TOKEN_ADDRESS } from '../../../stellar/config.js'
 import { STELLAR_USDC_SAC } from '../../../stellar/cctpBurn.js'
 
