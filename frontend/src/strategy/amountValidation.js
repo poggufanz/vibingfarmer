@@ -135,6 +135,15 @@ export function validateExecutionAllocations({ plan, vaultTotalShares }) {
   }
 
   const agents = plan?.agents || []
+  if (!Array.isArray(plan?.agents) || agents.length === 0) {
+    return {
+      ok: false,
+      code: 'NO_AGENTS',
+      field: 'agents',
+      message: 'The plan has no crew members to execute.',
+      units: 0n,
+    }
+  }
 
   for (const agent of agents) {
     const units = toBigIntUnits(agent.allocation?.units)
@@ -181,6 +190,16 @@ export function validateExecutionAllocations({ plan, vaultTotalShares }) {
   const depositTotal = agents
     .filter((a) => a.kind === 'deposit')
     .reduce((s, a) => s + toBigIntUnits(a.allocation?.units), 0n)
+  const total = agents.reduce((s, a) => s + toBigIntUnits(a.allocation?.units), 0n)
+  if (total <= 0n) {
+    return {
+      ok: false,
+      code: 'NON_POSITIVE_TOTAL',
+      field: 'agents',
+      message: 'The plan must allocate a positive total to execute.',
+      units: depositTotal,
+    }
+  }
 
   return { ok: true, code: 'OK', field: null, message: null, units: depositTotal }
 }
