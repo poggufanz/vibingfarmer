@@ -535,3 +535,38 @@ describe('HistoryPanel unified activity tab', () => {
     })
   })
 })
+
+describe('HistoryPanel pagination bounds', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('clamps the page when refreshed rows shrink below the current page', () => {
+    const rows = (count) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...localRow,
+        id: `row-${index}`,
+        txHash: `HASH${String(index).padStart(4, '0')}abcdef1234567890`,
+      }))
+    const { rerender } = renderHistory(readResult('current', { transactions: rows(25) }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.getByText('Page 3 of 3')).toBeTruthy()
+
+    rerender(
+      <MemoryRouter initialEntries={['/history']}>
+        <HistoryPanel
+          connectedAddress="GOWNER"
+          historyRead={readResult('current', { transactions: rows(15) })}
+        />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByText('Page 2 of 2')).toBeTruthy()
+    expect(screen.queryByText('No transactions yet')).toBeNull()
+    expect(
+      document.querySelectorAll(
+        '.tx-table[aria-label="Recorded local transactions"] .tx-row-button'
+      )
+    ).toHaveLength(5)
+  })
+})
