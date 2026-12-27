@@ -3659,6 +3659,85 @@ describe('v3 mandate route authorization and execution gates', () => {
     },
   );
 
+  it('classifies attach conflicts by typed code: incomplete duplicate is 409, storage prose stays 503', async () => {
+    const stores = createSqliteStores(
+      join(mkdtempSync(join(tmpdir(), 'vf-task11-route-attach-classify-')), 'relayer.db'),
+      { sessionKeyCipher: routeCipher() },
+    );
+    try {
+      const deployment = {
+        networkId: 'stellar-testnet',
+        sourceDomain: 27,
+        destinationDomain: 6,
+        tokenMessengerMinter: 'CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP',
+        baseTokenMessenger: '0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA',
+        stellarUsdcSac: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA',
+        poolTargets: new Map([[POOL_ADDRESS.toLowerCase(), 'aave-v3']]),
+      };
+      const harness = makeRouteHarness({
+        realStores: stores,
+        jobs: stores.jobs,
+        farmIntents: stores.farmIntents,
+        associationOutbox: stores.associationOutbox,
+        baseEvidenceOutbox: stores.baseEvidenceOutbox,
+        forwardFarmDeployment: deployment,
+      });
+      const body = routeBody();
+      seedActiveMandate(harness, body);
+      const request = {
+        requestId: '01'.repeat(16),
+        mandateId: body.mandateId,
+        stellarOwner: body.stellarOwner,
+        kernelAddress: body.kernelAddress,
+        bridgeAgent: 'CAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQCAIBAEAQMCJ',
+        runId: 'run-42',
+        grantTxHash: 'aa'.repeat(32),
+        allocations: [routeAllocations()[0]],
+      };
+      const created = await postProtected(harness, '/farm', request);
+      expect(created.res.statusCode).toBe(201);
+      const burnTxHash = 'bb'.repeat(32);
+      const attached = await postProtected(harness, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: created.json.jobId,
+        burnTxHash,
+      });
+      expect(attached.res.statusCode).toBe(202);
+
+      stores.db.prepare('DELETE FROM cctp_relay_work WHERE exec_id = ?')
+        .run(`forward-farm:${created.json.jobId}`);
+      const incomplete = await postProtected(harness, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: created.json.jobId,
+        burnTxHash,
+      });
+      expect(incomplete.res.statusCode).toBe(409);
+
+      const proseFailure = makeRouteHarness({
+        realStores: stores,
+        jobs: stores.jobs,
+        farmIntents: {
+          ...stores.farmIntents,
+          attachBurnAtomic() {
+            throw new Error('SQLITE_BUSY conflict belongs different burn-ready');
+          },
+        },
+        associationOutbox: stores.associationOutbox,
+        baseEvidenceOutbox: stores.baseEvidenceOutbox,
+        forwardFarmDeployment: deployment,
+      });
+      const storage = await postProtected(proseFailure, '/farm/attach', {
+        mandateId: body.mandateId,
+        jobId: created.json.jobId,
+        burnTxHash,
+      });
+      expect(storage.res.statusCode).toBe(503);
+      expect(storage.res.body).not.toContain('SQLITE_BUSY');
+    } finally {
+      stores.db.close();
+    }
+  });
+
   it('allows one D1 delivery owner across two routers sharing SQLite', async () => {
     const path = join(mkdtempSync(join(tmpdir(), 'vf-task11-route-d1-race-')), 'relayer.db');
     const leftStores = createSqliteStores(path, {

@@ -2126,7 +2126,7 @@ export function createRelayerRouter({
         now: Date.now(),
       });
     } catch (error) {
-      const conflict = /conflict|different|belongs|burn-ready/i.test(errorMessage(error));
+      const conflict = error?.code === 'FARM_ATTACH_CONFLICT';
       return sendJson(res, conflict ? 409 : 503, {
         error: conflict ? 'farm attachment conflict' : 'farm attachment unavailable',
       });
