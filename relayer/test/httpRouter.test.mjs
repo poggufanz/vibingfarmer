@@ -1043,6 +1043,7 @@ function makeHarness({
   recoveryLimit = 100,
   trackBackgroundWork = null,
   isShuttingDown = null,
+  logger = null,
 } = {}) {
   const events = [];
   const real =
@@ -1113,6 +1114,7 @@ function makeHarness({
     recoveryLimit,
     ...(trackBackgroundWork ? { trackBackgroundWork } : {}),
     ...(isShuttingDown ? { isShuttingDown } : {}),
+    ...(logger ? { logger } : {}),
   });
   return {
     clock,
@@ -1381,6 +1383,51 @@ describe('v3 mandate registration and activation worker', () => {
     await waitForStatus(harness, second, 'active');
     expect(activator).toHaveBeenCalledTimes(2);
     harness.router.stopMandateActivationQueue({ cancelPending: true });
+  });
+
+  it('logs, rethrows, and retries a pre-submit activation failure after the lease expires', async () => {
+    vi.useFakeTimers();
+    const clock = { value: NOW_SECONDS };
+    let getCalls = 0;
+    let activatorCalls = 0;
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    let harness;
+    try {
+      harness = makeHarness({
+        clock,
+        logger,
+        transformMandateGet(record) {
+          getCalls += 1;
+          if (getCalls === 2) throw new Error('transient get failure');
+          return record;
+        },
+        activateMandate: async (_approval, { onSubmitted }) => {
+          activatorCalls += 1;
+          await onSubmitted(USER_OP_HASH);
+          return { userOpHash: USER_OP_HASH, txHash: TX_HASH };
+        },
+      });
+      const body = registrationBody();
+
+      await postMandate(harness, body);
+      await vi.waitFor(() => expect(logger.error).toHaveBeenCalledWith(
+        'MANDATE_ACTIVATION_FAILED',
+        expect.objectContaining({ state: 'recovery' }),
+      ));
+      expect(activatorCalls).toBe(0);
+      expect(harness.real.mandatesV3.status(identityOf(body)).status).toBe('pending_activation');
+      expect(harness.real.mandateActivations.get(identityOf(body))).toMatchObject({
+        status: 'running',
+      });
+
+      clock.value += 31;
+      await vi.advanceTimersByTimeAsync(31_000);
+      await waitForStatus(harness, body, 'active');
+      expect(activatorCalls).toBe(1);
+    } finally {
+      if (harness) await harness.router.stopMandateActivationQueue({ cancelPending: true });
+      vi.useRealTimers();
+    }
   });
 
   it('returns a generic failure without a cookie or partial row when atomic enqueue fails', async () => {

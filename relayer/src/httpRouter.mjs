@@ -349,6 +349,7 @@ export function createRelayerRouter({
   let activationRetryTimer = null;
   let activationRetryRequested = false;
   let activationRetryRunning = false;
+  let activationRetryNotBefore = 0;
   let activeBaseRecoveryResume = null;
   let activeFarmResumeV2 = null;
   let activeUnwindResume = null;
@@ -393,6 +394,7 @@ export function createRelayerRouter({
   function scheduleActivationRetry() {
     if (shutdownRequested() || activationRetryTimer !== null || activationRetryRunning
       || !activationRetryRequested || mandateActivationQueue.state === 'stopped') return;
+    const delay = Math.max(ACTIVATION_RETRY_DELAY_MS, activationRetryNotBefore - Date.now());
     activationRetryTimer = setTimeout(() => {
       activationRetryTimer = null;
       if (shutdownRequested()) return;
@@ -410,7 +412,11 @@ export function createRelayerRouter({
             limit: 1,
           });
           if (Array.isArray(remaining) && remaining.length > 0) activationRetryRequested = true;
-          else activationRetryRequested = false;
+          else if (Date.now() < activationRetryNotBefore) activationRetryRequested = true;
+          else {
+            activationRetryRequested = false;
+            activationRetryNotBefore = 0;
+          }
         } catch {
           activationRetryRequested = true;
           try { logger.error('MANDATE_ACTIVATION_RETRY_FAILED', { state: 'recovery' }); } catch {}
@@ -420,12 +426,20 @@ export function createRelayerRouter({
         }
       })();
       trackBackground(work);
-    }, ACTIVATION_RETRY_DELAY_MS);
+    }, delay);
     activationRetryTimer?.unref?.();
   }
 
-  function requestActivationRetry() {
+  function requestActivationRetry(delayMs = ACTIVATION_RETRY_DELAY_MS) {
+    const parsedDelay = Number.isFinite(delayMs)
+      ? Math.max(ACTIVATION_RETRY_DELAY_MS, Math.ceil(delayMs))
+      : ACTIVATION_RETRY_DELAY_MS;
+    activationRetryNotBefore = Math.max(activationRetryNotBefore, Date.now() + parsedDelay);
     activationRetryRequested = true;
+    if (activationRetryTimer !== null) {
+      clearTimeout(activationRetryTimer);
+      activationRetryTimer = null;
+    }
     scheduleActivationRetry();
   }
 
@@ -656,7 +670,7 @@ export function createRelayerRouter({
           txHash: receiptTxHash,
         });
       }
-    } catch {
+    } catch (error) {
       if (submitting) {
         await finishActivationUncertain({
           identity,
@@ -664,7 +678,13 @@ export function createRelayerRouter({
           userOpHash: submittedUserOpHash,
           txHash: receiptTxHash,
         });
+        return;
       }
+      const remainingSeconds = Number.isSafeInteger(claimed.leaseExpiresAt)
+        ? Math.max(0, claimed.leaseExpiresAt - nowSeconds())
+        : 0;
+      requestActivationRetry(remainingSeconds * 1000 + 1000);
+      throw error;
     } finally {
       stopHeartbeat();
     }
@@ -2584,6 +2604,7 @@ export function createRelayerRouter({
   relayerRouter.resumeMandateActivations = resumeMandateActivations;
   relayerRouter.stopMandateActivationQueue = async (options) => {
     activationRetryRequested = false;
+    activationRetryNotBefore = 0;
     if (activationRetryTimer !== null) {
       clearTimeout(activationRetryTimer);
       activationRetryTimer = null;
