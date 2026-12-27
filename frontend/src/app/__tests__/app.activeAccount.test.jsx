@@ -2242,6 +2242,103 @@ describe('active account application state', () => {
   })
 })
 
+describe('owner action error copy', () => {
+  const agentAddress = 'CAGENT1'
+  const amount = { token: 'USDC', units: '200000000', decimals: 7 }
+
+  async function mountAction(kind) {
+    const agent = {
+      address: agentAddress,
+      amount,
+      custody: { location: 'stellar-vault' },
+      custodyBreakdown: [{ location: 'stellar-vault', amount }],
+      executionStatus: 'idle',
+      problems: [],
+    }
+    discoverOwnerScopes.mockResolvedValue(
+      discoveryWith([{ address: agentAddress, scopeReadStatus: 'ok', revoked: false, expiry: 0 }])
+    )
+    readOwnerMoney.mockResolvedValue(moneyReads([agent]))
+    renderMoneyApp()
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.agents).toEqual([agent]))
+  }
+
+  async function triggerFailure(kind, error) {
+    if (kind === 'full') {
+      sweepAgents.mockRejectedValueOnce(error)
+      await act(async () => {
+        await mountedHarness.withdrawDialogProps.onConfirmFull({
+          ok: true,
+          targets: [{ address: agentAddress }],
+        })
+      })
+      return
+    }
+    if (kind === 'partial') {
+      ensureExitSigner.mockResolvedValueOnce({ publicKey: 'GEXIT' })
+      partialWithdraw.mockRejectedValueOnce(error)
+      await act(async () => {
+        await mountedHarness.withdrawDialogProps.onConfirmPartial({
+          ok: true,
+          mode: 'partial',
+          agentAddress,
+          amount,
+        })
+      })
+      return
+    }
+    revokeAgentOnChain.mockRejectedValueOnce(error)
+    await act(async () => {
+      await mountedHarness.stopAccessDialogProps.onConfirmRevoke({
+        ok: true,
+        agentAddress,
+      })
+    })
+  }
+
+  it.each(['full', 'partial', 'revoke'])(
+    'unknown submission during %s shows uncertain copy without retry instruction',
+    async (kind) => {
+      await mountAction(kind)
+      const error = Object.assign(
+        new Error('The exit was not confirmed: PENDING. Check the chain before retrying.'),
+        { code: 'VF_SUBMISSION_UNKNOWN', submission: 'unknown' }
+      )
+      await triggerFailure(kind, error)
+      const expected =
+        kind === 'revoke'
+          ? 'The revocation result is uncertain. Access is being checked now.'
+          : 'The withdrawal result is uncertain. Your balance is being checked now.'
+      const props = () =>
+        kind === 'revoke'
+          ? mountedHarness.stopAccessDialogProps
+          : mountedHarness.withdrawDialogProps
+      await waitFor(() => expect(props().error).toBe(expected))
+      expect(props().error).not.toMatch(/try again|retry/i)
+    }
+  )
+
+  it.each(['full', 'partial', 'revoke'])(
+    'ordinary failure during %s shows action-specific copy',
+    async (kind) => {
+      await mountAction(kind)
+      await triggerFailure(kind, new Error('Simulated failure on chain.'))
+      const expected =
+        kind === 'revoke'
+          ? 'Revocation failed. Please try again.'
+          : 'Withdraw failed. Please try again.'
+      const props = () =>
+        kind === 'revoke'
+          ? mountedHarness.stopAccessDialogProps
+          : mountedHarness.withdrawDialogProps
+      await waitFor(() => expect(props().error).toBe(expected))
+      if (kind === 'revoke') {
+        expect(props().error).not.toMatch(/withdraw/i)
+      }
+    }
+  )
+})
+
 describe('composeV3Decision', () => {
   const PLAN = Object.freeze({ planFingerprint: '0xplan-compose-test' })
   const REVIEWED_BUDGETS = Object.freeze([{ token: 'CTOKEN', units: '100', decimals: 7 }])

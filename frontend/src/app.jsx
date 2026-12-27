@@ -3110,7 +3110,7 @@ const App = () => {
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
       if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
-      setMoneyActionError(friendlyOwnerActionError(err))
+      setMoneyActionError(friendlyOwnerActionError(err, 'full-exit'))
       try {
         const beforeRevision = moneyRevisionRef.current
         const reconciled = await reconcileOwnerAction({
@@ -3187,7 +3187,7 @@ const App = () => {
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
       if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
-      setMoneyActionError(friendlyOwnerActionError(err))
+      setMoneyActionError(friendlyOwnerActionError(err, 'partial-exit'))
       applyPartialWithdrawalOutcome(actionContext.owner, {
         agent: plan.agentAddress,
         error: err,
@@ -3252,7 +3252,7 @@ const App = () => {
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
       if (err?.code === 'ACTIVE_ACCOUNT_CHANGED') return
-      setMoneyActionError(friendlyOwnerActionError(err))
+      setMoneyActionError(friendlyOwnerActionError(err, 'revoke'))
       try {
         const beforeRevision = moneyRevisionRef.current
         const reconciled = await reconcileOwnerAction({
@@ -3313,7 +3313,7 @@ const App = () => {
       })
     } catch (err) {
       if (!isMoneyActionContextCurrent(actionContext)) return
-      setMoneyGrantError(friendlyOwnerActionError(err))
+      setMoneyGrantError(friendlyOwnerActionError(err, 'revoke'))
     } finally {
       if (moneyGrantRevokeRef.current === revokeToken) moneyGrantRevokeRef.current = null
       if (isMoneyActionContextCurrent(actionContext)) setMoneyGrantPending(false)

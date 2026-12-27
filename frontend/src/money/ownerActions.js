@@ -446,7 +446,13 @@ export function signaturesForSweep(agentCount, { oneSignatureExit = true } = {})
 
 // Map a raw thrown error (wallet rejection, relayer timeout, ...) to a short, human-readable line
 // -- never the raw ACTION_REJECTED/sendTransaction payload dumped into the UI.
-export function friendlyOwnerActionError(err) {
+export function friendlyOwnerActionError(err, actionKind = null) {
+  const isRevoke = actionKind === 'revoke'
+  if (err?.submission === 'unknown') {
+    return isRevoke
+      ? 'The revocation result is uncertain. Access is being checked now.'
+      : 'The withdrawal result is uncertain. Your balance is being checked now.'
+  }
   const code = err?.code || err?.info?.error?.code
   const raw = (err?.shortMessage || err?.message || '').toLowerCase()
   if (
@@ -469,7 +475,7 @@ export function friendlyOwnerActionError(err) {
   // Fall back to the wallet's own short message when present, else a generic line.
   const short = err?.shortMessage || err?.reason
   if (short && short.length < 120) return short
-  return 'Withdraw failed. Please try again.'
+  return isRevoke ? 'Revocation failed. Please try again.' : 'Withdraw failed. Please try again.'
 }
 
 // ---------------------------------------------------------------------------------------------

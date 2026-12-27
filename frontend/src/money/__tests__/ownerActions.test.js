@@ -882,4 +882,32 @@ describe('friendlyOwnerActionError', () => {
     expect(friendlyOwnerActionError({})).toBe('Withdraw failed. Please try again.')
     expect(friendlyOwnerActionError(undefined)).toBe('Withdraw failed. Please try again.')
   })
+  test.each(['full-exit', 'partial-exit'])(
+    'unknown submission during %s states the result is uncertain without retry copy',
+    (actionKind) => {
+      const err = Object.assign(new Error('response lost'), {
+        code: 'VF_SUBMISSION_UNKNOWN',
+        submission: 'unknown',
+      })
+      const message = friendlyOwnerActionError(err, actionKind)
+      expect(message).toMatch(/uncertain/i)
+      expect(message).toMatch(/balance is being checked/i)
+      expect(message).not.toMatch(/try again|retry/i)
+    }
+  )
+  test('unknown submission during revoke states the result is uncertain without withdrawal/retry copy', () => {
+    const err = Object.assign(new Error('response lost'), {
+      code: 'VF_SUBMISSION_UNKNOWN',
+      submission: 'unknown',
+    })
+    const message = friendlyOwnerActionError(err, 'revoke')
+    expect(message).toMatch(/uncertain/i)
+    expect(message).toMatch(/access is being checked/i)
+    expect(message).not.toMatch(/try again|retry|withdraw/i)
+  })
+  test('ordinary revoke failure does not use the withdrawal default copy', () => {
+    expect(friendlyOwnerActionError(new Error('simulated chain failure'), 'revoke')).toBe(
+      'Revocation failed. Please try again.'
+    )
+  })
 })
