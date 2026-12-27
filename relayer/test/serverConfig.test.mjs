@@ -2285,7 +2285,7 @@ describe('Task 14 bounded Base recovery startup composition', () => {
     ).rejects.toThrow(/recovery-work|recovery work|durable/i);
   });
 
-  it('resumes bounded Base recovery before farm jobs and does not let one bad item abort later startup', async () => {
+  it('resumes bounded Base recovery before farm jobs and listening', async () => {
     const order = [];
     const started = await serverModule.startVerifiedRelayer({
       verifyReadiness: async () => order.push('ready'),
@@ -2299,6 +2299,26 @@ describe('Task 14 bounded Base recovery startup composition', () => {
     });
     expect(order).toEqual(['ready', 'mandates', 'base-recovery', 'farm', 'listen']);
     expect(started.server).toBeTruthy();
+  });
+
+  it('aborts startup before farm jobs and listening when Base recovery rejects', async () => {
+    const order = [];
+    await expect(
+      serverModule.startVerifiedRelayer({
+        verifyReadiness: async () => order.push('ready'),
+        resumeMandateActivations: async () => order.push('mandates'),
+        resumeBaseRecovery: async () => {
+          order.push('base-recovery');
+          throw new Error('base recovery unavailable');
+        },
+        resumeFarmJobs: async () => order.push('farm'),
+        openListener: async () => {
+          order.push('listen');
+          return { close() {} };
+        },
+      }),
+    ).rejects.toThrow(/base recovery unavailable/);
+    expect(order).toEqual(['ready', 'mandates', 'base-recovery']);
   });
 
   it('composes the Base recovery executor without passing dead operations into the router contract', () => {
