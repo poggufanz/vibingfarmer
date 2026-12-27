@@ -894,3 +894,43 @@ describe('CEREMONY_RESULT dapp-path snapshot fail-closed guards', () => {
     expect(env.dappPending.size).toBe(0)
   })
 })
+
+describe('PROVIDER_REQUEST storage failure handling', () => {
+  it('replies with an error instead of rejecting when local storage read/migrate fails', async () => {
+    const { env } = fakeEnv({ address: 'CACCT' })
+    env.storageLocal.get = vi.fn(async () => {
+      throw new Error('storage down')
+    })
+    const reply = vi.fn()
+    await expect(
+      handleProviderMessage(
+        { type: 'PROVIDER_REQUEST', method: 'getAddress' },
+        SENDER,
+        env,
+        reply
+      )
+    ).resolves.toBeUndefined()
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: -1, error: expect.stringMatching(/storage down/i) })
+    )
+  })
+
+  it('replies with an error when session snapshot storage write fails', async () => {
+    const { env } = fakeEnv({ address: 'CACCT' })
+    env.storageSession.set = vi.fn(async () => {
+      throw new Error('session quota')
+    })
+    const reply = vi.fn()
+    await expect(
+      handleProviderMessage(
+        { type: 'PROVIDER_REQUEST', method: 'getAddress' },
+        SENDER,
+        env,
+        reply
+      )
+    ).resolves.toBeUndefined()
+    expect(reply).toHaveBeenCalledWith(
+      expect.objectContaining({ ok: false, code: -1, error: expect.stringMatching(/session quota/i) })
+    )
+  })
+})
