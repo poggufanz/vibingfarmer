@@ -50,6 +50,7 @@ import { Dialog } from './components/pocket/Primitives.jsx'
 import { ErrorBoundary, RouteLoading } from './components/ErrorBoundary.jsx'
 import { resolveDocumentTitle } from './app/appShellTitle.js'
 import { shortAddr } from './screens.jsx'
+import { startVisibilityPolling } from './async/visibilityPolling.js'
 import { MemoryModal, makeInitialExecState } from './agents.jsx'
 import { useTweaks, TweaksPanel, TweakSection, TweakRadio } from './dev/tweaks-panel.jsx'
 import { applyTheme, normalizeTheme } from './design/theme.js'
@@ -1863,10 +1864,15 @@ const App = () => {
     }
     sync() // once on connect
     // ponytail: 15s poll. A Soroban event subscription would make it instant if needed.
-    const id = setInterval(sync, 15000)
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return sync()
+      },
+      intervalMs: 15_000,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
     }
   }, [realAddress, activeAccount])
 
@@ -2861,12 +2867,15 @@ const App = () => {
       })
     )
     refreshMoney(realAddress)
-    const id = setInterval(() => {
-      if (alive) refreshMoney(realAddress)
-    }, 30_000)
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return refreshMoney(realAddress)
+      },
+      intervalMs: 30_000,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
       moneyFetchAbortRef.current?.abort()
       moneyFetchAbortRef.current = null
       ownerController?.abort()
@@ -2901,12 +2910,15 @@ const App = () => {
       return undefined
     }
     refreshMoneyGrant(realAddress)
-    const id = setInterval(() => {
-      if (alive) refreshMoneyGrant(realAddress)
-    }, 60_000)
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return refreshMoneyGrant(realAddress)
+      },
+      intervalMs: 60_000,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
     }
   }, [realAddress])
 
@@ -2935,15 +2947,15 @@ const App = () => {
       return undefined
     }
     refreshMoneyLiveYield()
-    const id = setInterval(
-      () => {
-        if (alive) refreshMoneyLiveYield()
+    const stopPolling = startVisibilityPolling({
+      run: () => {
+        if (alive) return refreshMoneyLiveYield()
       },
-      15 * 60 * 1000
-    )
+      intervalMs: 15 * 60 * 1000,
+    })
     return () => {
       alive = false
-      clearInterval(id)
+      stopPolling()
     }
   }, [realAddress])
 
