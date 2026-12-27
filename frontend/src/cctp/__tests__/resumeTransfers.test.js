@@ -776,6 +776,26 @@ describe('CCTP reload resume', () => {
     }
   })
 
+  test.each([
+    ['burn_confirmed checkpoint', 'burn_confirmed'],
+    ['terminal checkpoint', 'burn_submitting'],
+  ])('surfaces a journal write failure during %s instead of silently dropping the requestId', async (_label, state) => {
+    const base = storage()
+    writeForward(base, state)
+    const local = {
+      ...base,
+      setItem() {
+        throw new Error('quota')
+      },
+    }
+    await expect(resumePendingCctpTransfers(OWNER, { storage: local })).rejects.toMatchObject({
+      code: 'journal_unavailable',
+    })
+    expect(
+      readCctpTransfer({ owner: OWNER, requestId: REQUEST_ID }, { storage: base })?.state
+    ).toBe(state)
+  })
+
   test('aborting before a later record stops new work and leaves it nonterminal', async () => {
     const local = storage()
     writeForward(local, 'intent_creating')

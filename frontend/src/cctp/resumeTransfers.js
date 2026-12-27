@@ -251,7 +251,7 @@ export async function resumePendingCctpTransfers(owner, options = {}) {
   const records = listCctpTransfers(owner, options)
   const result = summary(owner)
   try {
-    await mapSettledWithConcurrency(
+    const settled = await mapSettledWithConcurrency(
       records,
       async (record) => {
         if (['done', 'error', 'uncertain', 'blocked'].includes(record.state)) {
@@ -268,6 +268,8 @@ export async function resumePendingCctpTransfers(owner, options = {}) {
       },
       { concurrency: options.concurrency ?? 4, signal: options.signal }
     )
+    const rejected = settled.find((entry) => entry.status === 'rejected')
+    if (rejected) throw rejected.reason
   } catch (error) {
     if (!options.signal?.aborted) throw error
   }
