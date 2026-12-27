@@ -131,4 +131,14 @@ describe('POST /strategy', () => {
     await vfRouter(mk({ amountUsd: -5, riskLevel: 'yolo', vaultCount: 0 }, key), res)
     expect(res.statusCode).toBe(400)
   })
+  it.each([' , ', '   ', ',,'])(
+    'fails closed when VF_VAULT_CATALOG parses to no protocols (%j)',
+    async (catalog) => {
+      process.env.VF_VAULT_CATALOG = catalog
+      const res = mockRes()
+      await vfRouter(mk({ amountUsd: 100, riskLevel: 'low', vaultCount: 1 }, key), res)
+      expect(res.statusCode).toBe(503)
+      expect(JSON.parse(res.body)).toEqual({ error: 'Strategy catalog unavailable' })
+    }
+  )
 })
