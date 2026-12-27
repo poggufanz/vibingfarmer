@@ -452,6 +452,7 @@ export function createAgentIndexReporter({
       childId: entry.childId,
     }));
     const requestDigest = createHash('sha256').update(canonicalJson(batch)).digest('hex');
+    if (!endpoint || !secret) throw new Error('agent index reporter is not configured');
     let response;
     try {
       response = await fetchWithTimeout(fetchImpl, actionUrl(endpoint, 'base-child-intent-batch'), {
@@ -508,6 +509,7 @@ export function createAgentIndexReporter({
 
   async function reportBaseEvidence(request) {
     validateEvidenceReport(request, schemaVersion);
+    if (!endpoint || !secret) throw new Error('agent index reporter is not configured');
     let response;
     try {
       response = await fetchWithTimeout(fetchImpl, actionUrl(endpoint, 'base-child-evidence'), {
