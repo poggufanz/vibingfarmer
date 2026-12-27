@@ -129,29 +129,53 @@ describe('applyCors origin resolution', () => {
     expect(res.statusCode).toBe(503)
   })
 
-  it('bounds active rate-limit buckets to MAX_BUCKETS even when none have expired', () => {
+  it('bounds active rate-limit buckets at MAX_BUCKETS and evicts the oldest for a new IP', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     try {
-      _test.buckets.clear()
+      _test.resetBuckets()
       const reqFor = (i) => ({
         headers: { 'x-real-ip': `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` },
       })
+      const opts = { bucket: 'bounded', max: 1, windowMs: 60_000 }
       for (let i = 0; i < _test.MAX_BUCKETS; i += 1) {
-        expect(rateLimit(reqFor(i), mockRes(), { bucket: 'bounded', max: 1 })).toBe(true)
+        expect(rateLimit(reqFor(i), mockRes(), opts)).toBe(true)
       }
       expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
       const overflowRes = mockRes()
-      expect(rateLimit(reqFor(_test.MAX_BUCKETS), overflowRes, { bucket: 'bounded', max: 1 })).toBe(
-        false
-      )
-      expect(overflowRes.statusCode).toBe(503)
+      expect(rateLimit(reqFor(_test.MAX_BUCKETS), overflowRes, opts)).toBe(true)
+      expect(overflowRes.statusCode).toBe(200)
       expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
-      const existingRes = mockRes()
-      expect(rateLimit(reqFor(0), existingRes, { bucket: 'bounded', max: 1 })).toBe(false)
-      expect(existingRes.statusCode).toBe(429)
+      const newAgain = mockRes()
+      expect(rateLimit(reqFor(_test.MAX_BUCKETS), newAgain, opts)).toBe(false)
+      expect(newAgain.statusCode).toBe(429)
+      // Oldest bucket was evicted, so it starts fresh instead of being rate-limited.
+      const evictedRes = mockRes()
+      expect(rateLimit(reqFor(0), evictedRes, opts)).toBe(true)
+      expect(_test.buckets.size).toBe(_test.MAX_BUCKETS)
     } finally {
-      _test.buckets.clear()
+      _test.resetBuckets()
+      vi.useRealTimers()
+    }
+  })
+
+  it('prunes expired buckets when full and serves a new IP without overshooting the cap', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    try {
+      _test.resetBuckets()
+      const reqFor = (i) => ({
+        headers: { 'x-real-ip': `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}` },
+      })
+      const opts = { bucket: 'expired', max: 1, windowMs: 60_000 }
+      for (let i = 0; i < _test.MAX_BUCKETS; i += 1) {
+        expect(rateLimit(reqFor(i), mockRes(), opts)).toBe(true)
+      }
+      vi.advanceTimersByTime(61_000)
+      expect(rateLimit(reqFor(_test.MAX_BUCKETS), mockRes(), opts)).toBe(true)
+      expect(_test.buckets.size).toBe(1)
+    } finally {
+      _test.resetBuckets()
       vi.useRealTimers()
     }
   })

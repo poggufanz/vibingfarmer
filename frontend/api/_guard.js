@@ -162,9 +162,25 @@ export function applyCors(req, res) {
   return true
 }
 
+let nextPruneAt = 0
+
 function prune(now) {
   for (const [key, value] of _buckets) {
     if (now >= value.resetAt) _buckets.delete(key)
+  }
+}
+
+function makeRoomForNewBucket(now, windowMs) {
+  if (_buckets.size < MAX_BUCKETS) return
+  // Bound cleanup work: sweep expired buckets at most once per window.
+  if (now >= nextPruneAt) {
+    nextPruneAt = now + windowMs
+    prune(now)
+  }
+  while (_buckets.size >= MAX_BUCKETS) {
+    const oldest = _buckets.keys().next().value
+    if (oldest === undefined) break
+    _buckets.delete(oldest)
   }
 }
 
@@ -183,14 +199,7 @@ export function rateLimit(req, res, { max = 30, windowMs = 60_000, bucket = 'def
   const key = `${bucket}:${ip}`
   const entry = _buckets.get(key)
   if (!entry || now >= entry.resetAt) {
-    if (entry) _buckets.delete(key)
-    if (_buckets.size >= MAX_BUCKETS) {
-      prune(now)
-      if (_buckets.size >= MAX_BUCKETS) {
-        sendServiceUnavailable(res)
-        return false
-      }
-    }
+    if (!entry) makeRoomForNewBucket(now, windowMs)
     _buckets.set(key, { count: 1, resetAt: now + windowMs })
     return true
   }
@@ -213,4 +222,8 @@ export const _test = {
   isValidIp,
   buckets: _buckets,
   MAX_BUCKETS,
+  resetBuckets() {
+    _buckets.clear()
+    nextPruneAt = 0
+  },
 }
