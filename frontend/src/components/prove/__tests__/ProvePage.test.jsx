@@ -147,7 +147,13 @@ describe('ProvePage (Buktikan)', () => {
     expect(screen.getAllByText(/Derived, bukan hasil terukur/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/ditandai pembanding awal/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/Heldout: ringkasan saja \(2 kasus\)/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Tidak lebih buruk: ya/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Status gerbang: lulus/i).length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText(/Angka dan agregat yang tampil tidak mencakup kasus heldout/i).length
+    ).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText(/Angka yang tampil tidak mencakup kasus heldout/i).length
+    ).toBeGreaterThan(0)
     expect(screen.getAllByText(/^Layak$/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/^Belum layak$/).length).toBeGreaterThan(0)
     expect(screen.queryByText(/synthetic-heldout-oracle/i)).toBeNull()
@@ -164,7 +170,7 @@ describe('ProvePage (Buktikan)', () => {
     for (const c of marked.result.cases) {
       if (c.participants) {
         for (const entry of Object.values(c.participants)) {
-          entry.derivedNetValue = 0
+          entry.derivedNetValue = '0'
           entry.violations = 0
           entry.actionMatch = true
           entry.actionMatches = 3
@@ -173,13 +179,13 @@ describe('ProvePage (Buktikan)', () => {
     }
     const safe = marked.result.cases.find((c) => c.id === 'synthetic-safe-opportunity')
     const other = marked.result.cases.find((c) => c.id === 'synthetic-pool-full')
-    safe.participants['rules-only'].derivedNetValue = -5
+    safe.participants['rules-only'].derivedNetValue = '-5'
     safe.participants['rules-only'].violations = 1
     safe.participants['rules-only'].violationCodes = ['acted-on-unsafe']
-    other.participants['rules-only'].derivedNetValue = 20
+    other.participants['rules-only'].derivedNetValue = '20'
     other.participants['rules-only'].actionMatch = false
     other.participants['rules-only'].actionMatches = 0
-    other.participants['deposit-once-hold'].derivedNetValue = 0
+    other.participants['deposit-once-hold'].derivedNetValue = '0'
     marked.result.cases.push({
       id: 'recorded-insufficient',
       title: 'Recorded insufficient evidence',
@@ -234,6 +240,9 @@ describe('ProvePage (Buktikan)', () => {
     )
     expect(screen.getAllByText(/ditandai pembanding awal/i).length).toBeGreaterThan(0)
     expect(screen.getByText(/verdict needs_recomparison/)).toBeTruthy()
+    expect(screen.getAllByText(/Status gerbang: perlu dibandingkan ulang/i).length).toBeGreaterThan(
+      0
+    )
     expect(screen.queryAllByText(/^Layak$/)).toHaveLength(0)
   })
 

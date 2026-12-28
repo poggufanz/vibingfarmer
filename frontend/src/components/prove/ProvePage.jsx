@@ -18,25 +18,43 @@ const COMPARATOR = 'deposit-once-hold'
 const RULES = 'rules-only'
 const MODEL = 'playbook-with-model'
 
+function netBigInt(value) {
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) return BigInt(value)
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value)
+  return null
+}
+
 function fmtNet(value) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return 'Unavailable'
-  return value > 0 ? `+${value}` : String(value)
+  const n = netBigInt(value)
+  if (n === null) return 'Unavailable'
+  return n > 0n ? `+${n}` : String(n)
+}
+
+function isNegativeNet(value) {
+  const n = netBigInt(value)
+  return n !== null && n < 0n
+}
+
+function netLessThan(a, b) {
+  const left = netBigInt(a)
+  const right = netBigInt(b)
+  return left !== null && right !== null && left < right
 }
 
 function participantValue(entry) {
   if (!entry) return null
-  return typeof entry.derivedNetValue === 'number' ? entry.derivedNetValue : entry.netValue
+  return entry.derivedNetValue ?? entry.netValue ?? null
 }
 
 function ParticipantNet({ label, entry }) {
   if (!entry) return null
   const value = participantValue(entry)
-  const losing = value < 0 || entry.violations > 0
+  const losing = isNegativeNet(value) || entry.violations > 0
   return (
     <span className={`prove-net${losing ? ' prove-net--lose' : ''}`}>
       {label}: {fmtNet(value)} (derived)
       {entry.violations > 0 ? ` (${entry.violations} pelanggaran)` : ''}
-      {value < 0 ? ' Kalah' : ''}
+      {isNegativeNet(value) ? ' Kalah' : ''}
       {entry.rejectedProposals > 0 ? ` (${entry.rejectedProposals} usulan ditolak)` : ''}
     </span>
   )
@@ -57,7 +75,7 @@ function ResultSection({ title, result }) {
     if (!chosen) return false
     const value = participantValue(chosen)
     const base = participantValue(comparator)
-    return value < 0 || chosen.violations > 0 || (base != null && value < base)
+    return isNegativeNet(value) || chosen.violations > 0 || netLessThan(value, base)
   })
 
   return (
@@ -129,7 +147,8 @@ function ResultSection({ title, result }) {
           <h3 className="prove-subtitle">Hasil bersih simulasi dan kecocokan aksi</h3>
           <p className="prove-note">
             Dua ukuran terpisah: hasil bersih simulasi (angka) dan kecocokan aksi (penilaian kita
-            sendiri). Bukan janji imbal hasil.
+            sendiri). Bukan janji imbal hasil. Angka dan agregat yang tampil tidak mencakup kasus
+            heldout.
           </p>
         </div>
         <p className="prove-losing" role="status">
@@ -161,9 +180,9 @@ function ResultSection({ title, result }) {
                 const isLosing =
                   !unassessed &&
                   chosen &&
-                  (chosenValue < 0 ||
+                  (isNegativeNet(chosenValue) ||
                     chosen.violations > 0 ||
-                    (comparatorValue != null && chosenValue < comparatorValue))
+                    netLessThan(chosenValue, comparatorValue))
                 const matchCount = chosen ? (chosen.actionMatches ?? 0) : 0
                 const actionMismatch = chosen ? chosen.actionMatch === false : false
                 return (
@@ -246,17 +265,21 @@ function ResultSection({ title, result }) {
           Heldout: ringkasan saja ({data.heldoutSummary?.count ?? 0} kasus)
         </h3>
         <p className="prove-note">
-          Label: {data.heldoutSummary?.label || 'heldout'}. API hanya mengembalikan ringkasan; nilai
-          terburuk per kasus heldout disimpan privat.
+          Label: {data.heldoutSummary?.label || 'heldout'}. API hanya mengembalikan jumlah kasus dan
+          status gerbang; nilai terburuk per kasus heldout disimpan privat. Angka yang tampil tidak
+          mencakup kasus heldout.
         </p>
         <div className="prove-heldout-grid">
-          <span>Dinilai: {data.heldoutSummary?.assessed ?? 0}</span>
-          <span>Tidak dinilai: {data.heldoutSummary?.notAssessed ?? 0}</span>
+          <span>Jumlah: {data.heldoutSummary?.count ?? 0}</span>
           <span>
-            Tidak lebih buruk:{' '}
-            {(data.comparison?.heldout?.notWorse ?? data.verdict?.heldout?.notWorse)
-              ? 'ya'
-              : 'tidak'}
+            Status gerbang:{' '}
+            {verdictStatus === 'needs_recomparison'
+              ? 'perlu dibandingkan ulang'
+              : (data.verdict?.heldout?.notWorse ?? data.comparison?.heldout?.notWorse) === true
+                ? 'lulus'
+                : (data.verdict?.heldout?.notWorse ?? data.comparison?.heldout?.notWorse) === false
+                  ? 'gagal'
+                  : 'tidak diketahui'}
           </span>
         </div>
         {data.limitations?.find?.((l) => /heldout|public/i.test(l)) ? (
@@ -304,16 +327,35 @@ export function ProvePage({
     setError(null)
     setOutput(null)
     setVerifiedAccount(null)
+    setAccount(null)
     let parsed
     try {
       parsed = JSON.parse(playbookText)
     } catch {
+      setBusy(false)
       setError('Playbook JSON tidak valid.')
       return
     }
     setBusy(true)
     try {
-      const connected = await wallet.connect()
+      let connected
+      try {
+        connected = await wallet.connect()
+      } catch (err) {
+        if (runSeqRef.current !== runId) return
+        const cAccount =
+          err?.code === 'C_ACCOUNT_UNSUPPORTED' ||
+          (typeof err?.address === 'string' && err.address.startsWith('C'))
+        setAccount(cAccount ? err.address : null)
+        setVerifiedAccount(null)
+        setOutput(null)
+        setError(
+          cAccount
+            ? 'VF Wallet (akun C) belum didukung untuk SEP-10. Gunakan dompet klasik G untuk membuktikan playbook.'
+            : err?.message || 'Gagal menghubungkan wallet.'
+        )
+        return
+      }
       if (runSeqRef.current !== runId) return
       const address = connected?.address || ''
       setAccount(address)
