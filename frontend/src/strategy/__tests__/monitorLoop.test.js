@@ -45,19 +45,24 @@ describe('createMonitorLoop', () => {
     })
   })
 
-  it('keep verdict executes, reflects success, journals txHash + citedRules', async () => {
+  it('keep verdict executes, records submitted execution fact, journals txHash + citedRules', async () => {
     const { saved, reflect, deps } = makeDeps()
     const loop = createMonitorLoop(deps)
     await loop.submitIdea({ kind: 'rebalance', proposed: [], currentAllocations: [] })
     expect(deps.execute).toHaveBeenCalledOnce()
     expect(reflect).toHaveBeenCalledWith(
-      expect.objectContaining({ verdict: 'keep', outcome: 'success', citedRules: ['yield-uplift'] })
+      expect.objectContaining({
+        verdict: 'keep',
+        execution: { status: 'submitted', txHash: '0xtxhash' },
+        citedRules: ['yield-uplift'],
+      })
     )
     expect(saved[0]).toMatchObject({
       cycle: 1,
       phase: 'execute',
       verdict: 'keep',
       txHash: '0xtxhash',
+      execution: { status: 'submitted', txHash: '0xtxhash' },
       citedRules: ['yield-uplift'],
     })
   })
@@ -80,7 +85,7 @@ describe('createMonitorLoop', () => {
     expect(saved[0]).toMatchObject({ verdict: 'discard', reason: 'Risk Analyst' })
   })
 
-  it('NEVER STOPS: throwing execute → crash row, reflects failure, loop survives', async () => {
+  it('NEVER STOPS: throwing execute → crash row with failed execution fact, loop survives', async () => {
     const { saved, reflect, deps } = makeDeps({
       execute: vi.fn(async () => {
         throw new Error('rpc timeout')
@@ -88,8 +93,18 @@ describe('createMonitorLoop', () => {
     })
     const loop = createMonitorLoop(deps)
     await loop.submitIdea({ kind: 'rebalance', proposed: [], currentAllocations: [] })
-    expect(saved[0]).toMatchObject({ phase: 'crash', verdict: 'crash', error: 'rpc timeout' })
-    expect(reflect).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failure' }))
+    expect(saved[0]).toMatchObject({
+      phase: 'crash',
+      verdict: 'crash',
+      error: 'rpc timeout',
+      execution: { status: 'failed', error: 'rpc timeout' },
+    })
+    expect(reflect).toHaveBeenCalledWith(
+      expect.objectContaining({
+        verdict: 'keep',
+        execution: expect.objectContaining({ status: 'failed', error: 'rpc timeout' }),
+      })
+    )
     await loop.submitIdea(null)
     expect(saved[1]).toMatchObject({ cycle: 2, verdict: 'idle' })
   })

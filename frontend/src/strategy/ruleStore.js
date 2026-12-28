@@ -5,6 +5,12 @@
 // CANDIDATES only: they never enter the council catalog, never carry positive
 // council weight, and legacy grown records saved as active are normalized to
 // candidate on every read without dropping their history.
+//
+// Evidence epoch 2 (Tahap 0 correction): every helpful/harmful counter written
+// before this epoch came from "transaction confirmed = success", not from a
+// measured decision value. On read those counters are archived in
+// `legacyEvidence`, effective counters reset to 0, and seeds retired solely by
+// the old counters are reactivated. History is kept; council weight is neutral.
 // Pure localStorage I/O; never throws across a public boundary.
 import { SEED_RULES, roleToCategory } from './seeds.js'
 
@@ -14,6 +20,7 @@ const W_MIN = 0.5
 const W_MAX = 1.5
 
 export const CANDIDATE_STATUS = 'candidate'
+export const EVIDENCE_EPOCH = 2
 
 function isSeed(r) {
   return r?.origin === 'seed'
@@ -26,21 +33,78 @@ export function normalizeRule(r) {
   return r
 }
 
+function evidenceSnapshot(r) {
+  const helpful = Number(r.helpful) || 0
+  const harmful = Number(r.harmful) || 0
+  const evals = Number(r.evals) || helpful + harmful
+  if (!helpful && !harmful && !evals) return null
+  return {
+    helpful,
+    harmful,
+    evals,
+    status: r.status ?? null,
+    evidenceEpoch: r.evidenceEpoch ?? 1,
+  }
+}
+
+function archiveSeedEvidence(r) {
+  const snapshot = evidenceSnapshot(r)
+  const history = Array.isArray(r.legacyEvidence) ? [...r.legacyEvidence] : []
+  if (snapshot) history.push(snapshot)
+  const out = {
+    ...r,
+    helpful: 0,
+    harmful: 0,
+    evals: 0,
+    evidenceEpoch: EVIDENCE_EPOCH,
+  }
+  if (history.length) out.legacyEvidence = history
+  return out
+}
+
+function migrateRule(raw) {
+  if (!raw || typeof raw !== 'object') return raw
+  let r = raw
+  if (r.evidenceEpoch !== EVIDENCE_EPOCH) {
+    if (isSeed(r)) {
+      const wasRetired = r.status === 'retired'
+      r = archiveSeedEvidence(r)
+      if (wasRetired) r = { ...r, status: 'active' }
+    } else {
+      // Candidates are neutral in council weight regardless of counters. Keep
+      // the recorded numbers as history and copy them into legacyEvidence too.
+      const snapshot = evidenceSnapshot(r)
+      const history = Array.isArray(r.legacyEvidence) ? [...r.legacyEvidence] : []
+      if (snapshot) history.push(snapshot)
+      r = {
+        ...r,
+        evidenceEpoch: EVIDENCE_EPOCH,
+        ...(history.length ? { legacyEvidence: history } : {}),
+      }
+    }
+  }
+  return normalizeRule(r)
+}
+
 function migrateDoc(doc) {
   let changed = false
   const rules = doc.rules.map((raw) => {
-    const next = normalizeRule(raw)
+    const next = migrateRule(raw)
     if (next !== raw) changed = true
     return next
   })
-  const out = changed ? { ...doc, rules } : doc
+  const out = { ...doc, rules }
+  if (doc.evidenceVersion !== EVIDENCE_EPOCH) {
+    out.evidenceVersion = EVIDENCE_EPOCH
+    changed = true
+  }
   return { doc: out, changed }
 }
 
 function read() {
   try {
     const raw = localStorage.getItem(KEY)
-    if (!raw) return { rules: [], legacyFolded: false }
+    if (!raw) return { rules: [], legacyFolded: false, evidenceVersion: EVIDENCE_EPOCH }
     const v = JSON.parse(raw)
     if (v && typeof v === 'object' && Array.isArray(v.rules)) {
       const migrated = migrateDoc(v)
@@ -56,7 +120,7 @@ function read() {
   } catch {
     /* fall through */
   }
-  return { rules: [], legacyFolded: false }
+  return { rules: [], legacyFolded: false, evidenceVersion: EVIDENCE_EPOCH }
 }
 
 function write(doc) {
@@ -83,6 +147,7 @@ function newRecord(partial) {
     status,
     origin,
     createdAt: partial.createdAt || Date.now(),
+    evidenceEpoch: EVIDENCE_EPOCH,
   }
 }
 
@@ -123,7 +188,8 @@ export function upsertSeeds(seeds = SEED_RULES) {
   }
 }
 
-/** One-time fold of the old {id:{helpful,harmful}} counter map into matching records. */
+/** One-time fold of the old {id:{helpful,harmful}} counter map into rule history.
+ * It is archived evidence only: the old measure was wrong, so it cannot change weight. */
 function foldLegacy(doc) {
   let legacy
   try {
@@ -135,9 +201,14 @@ function foldLegacy(doc) {
   for (const r of doc.rules) {
     const c = legacy[r.id]
     if (c) {
-      r.helpful += c.helpful || 0
-      r.harmful += c.harmful || 0
-      r.evals = r.helpful + r.harmful
+      const helpful = Number(c.helpful) || 0
+      const harmful = Number(c.harmful) || 0
+      if (helpful || harmful) {
+        r.legacyEvidence = [
+          ...(Array.isArray(r.legacyEvidence) ? r.legacyEvidence : []),
+          { helpful, harmful, evals: helpful + harmful, status: 'legacy-counter' },
+        ]
+      }
     }
   }
   doc.legacyFolded = true
@@ -163,7 +234,18 @@ export function deleteRule(id) {
 
 export function replaceAll(rules) {
   const doc = read()
-  doc.rules = Array.isArray(rules) ? rules.map((raw) => normalizeRule(raw)) : []
+  doc.rules = Array.isArray(rules)
+    ? rules.map((raw) => {
+        const normalized = normalizeRule(raw)
+        if (!normalized || typeof normalized !== 'object') return normalized
+        if (normalized.origin === 'seed') return normalized
+        return {
+          ...normalized,
+          status: CANDIDATE_STATUS,
+          evidenceEpoch: normalized.evidenceEpoch ?? EVIDENCE_EPOCH,
+        }
+      })
+    : []
   write(doc)
 }
 

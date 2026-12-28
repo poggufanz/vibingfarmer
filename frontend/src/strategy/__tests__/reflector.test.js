@@ -3,24 +3,22 @@ import { describe, it, expect, vi } from 'vitest'
 import { reflect } from '../reflector.js'
 
 describe('reflect (ACE counter update)', () => {
-  it('marks cited rules helpful on successful execution', () => {
+  it('never marks cited rules helpful from a successful execution outcome', () => {
     const inc = vi.fn()
     reflect(
       { verdict: 'keep', citedRules: ['yield-uplift', 'market-gas-positive'], outcome: 'success' },
       { increment: inc }
     )
-    expect(inc).toHaveBeenCalledWith('yield-uplift', 'helpful')
-    expect(inc).toHaveBeenCalledWith('market-gas-positive', 'helpful')
-    expect(inc).toHaveBeenCalledTimes(2)
+    expect(inc).not.toHaveBeenCalled()
   })
 
-  it('marks cited rules harmful on failed execution', () => {
+  it('never marks cited rules harmful from a failed execution outcome', () => {
     const inc = vi.fn()
     reflect(
       { verdict: 'keep', citedRules: ['yield-uplift'], outcome: 'failure' },
       { increment: inc }
     )
-    expect(inc).toHaveBeenCalledWith('yield-uplift', 'harmful')
+    expect(inc).not.toHaveBeenCalled()
   })
 
   it('no-ops for discards or empty cited rules', () => {

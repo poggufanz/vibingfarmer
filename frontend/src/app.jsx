@@ -4825,16 +4825,17 @@ const App = () => {
   const handleExecDone = async (assertCurrent = () => {}, settledExecMap = {}) => {
     assertCurrent()
     setStage('done')
-    // ACE loop: credit/debit the rules the council cited at review time, based on
-    // how the deposit actually went. Closes review → deposit → reflect end-to-end.
+    // ACE loop: record the execution FACT separately from rule value. A confirmed
+    // deposit is not evidence that a cited rule was helpful (or harmful); reflect
+    // only reacts to a future measured decision value.
     const { citedRules, verdict } = councilCitedRef.current
     if (verdict === 'keep' && citedRules.length) {
       assertCurrent()
-      const outcome = councilOutcome(settledExecMap, strategy?.agents || [])
-      reflect({ verdict, citedRules, outcome }, { increment: playbookIncrement })
+      const execution = councilOutcome(settledExecMap, strategy?.agents || [])
+      reflect({ verdict, citedRules, execution }, { increment: playbookIncrement })
       addLog({
         event: 'OrchestratorPlanned',
-        meta: `Council reflect, ${outcome}, ${citedRules.join(', ')}`,
+        meta: `Council execution, ${execution.status}, ${citedRules.join(', ')}`,
       })
     }
     // Allocation-based FALLBACK only — used when the chain read is unavailable (no RPC)

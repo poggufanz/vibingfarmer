@@ -111,7 +111,7 @@ describe('ruleStore - records & CRUD', () => {
     expect(getRules()).toEqual([])
   })
 
-  it('leaves legacy counters unfoldable-safe after corrupt legacy JSON so repaired data still folds', () => {
+  it('archives legacy transaction counters without letting them raise seed weight', () => {
     localStorage.setItem('yv_playbook', '{corrupt')
     upsertSeeds()
     const firstDoc = JSON.parse(localStorage.getItem('yv_playbook_v2'))
@@ -123,7 +123,14 @@ describe('ruleStore - records & CRUD', () => {
     )
     upsertSeeds()
     const folded = getRules().find((rule) => rule.id === 'yield-uplift')
-    expect(folded).toMatchObject({ helpful: 3, harmful: 1, evals: 4 })
+    expect(folded).toMatchObject({ helpful: 0, harmful: 0, evals: 0 })
+    expect(folded.legacyEvidence).toContainEqual({
+      helpful: 3,
+      harmful: 1,
+      evals: 4,
+      status: 'legacy-counter',
+    })
+    expect(weight('yield-uplift')).toBe(1.0)
   })
 
   it('never throws on corrupt storage', () => {
