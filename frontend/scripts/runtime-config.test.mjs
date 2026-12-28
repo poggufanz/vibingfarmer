@@ -221,10 +221,10 @@ describe('runtime commands and Wrangler bindings', () => {
 })
 
 describe('ordered migrations', () => {
-  it('requires contiguous 0001 through 0014 and applies the real chain', () => {
+  it('requires contiguous 0001 through 0015 and applies the real chain', () => {
     const files = migrationFiles()
     const numbers = files.map((name) => Number(name.slice(0, 4)))
-    expect(numbers).toEqual(Array.from({ length: 14 }, (_, index) => index + 1))
+    expect(numbers).toEqual(Array.from({ length: 15 }, (_, index) => index + 1))
     const db = new DatabaseSync(':memory:')
     apply(db, files)
     const row = db
@@ -239,13 +239,16 @@ describe('ordered migrations', () => {
     expect(
       db.prepare("SELECT name FROM sqlite_master WHERE name = 'vault_position_events'").get()
     ).toBeTruthy()
-    // 0013 (pool snapshots) and 0014 (playbook/arena) apply additively in the same chain.
+    // 0013 (pool snapshots), 0014 (playbook/arena), and 0015 (measurements/verdicts)
+    // apply additively in the same chain.
     for (const table of [
       'pool_snapshots',
       'playbook_versions',
       'playbook_status_events',
       'arena_cases',
       'arena_results',
+      'arena_measurements',
+      'arena_verdicts',
     ]) {
       expect(
         db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(table),

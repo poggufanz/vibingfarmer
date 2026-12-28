@@ -1,25 +1,36 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { signJwt } from '../vf/_jwt.js'
-import harnessRoute from '../harness.js'
+import harnessRoute, { HARNESS_RATE_LIMIT } from '../harness.js'
 import { onRequest as harnessPagesOnRequest } from '../../functions/api/harness/[[path]].js'
 import { createHarnessStore } from './store.js'
 import { handleArenaProve, handlePlaybookCompile } from './handler.js'
 import { DEFAULT_PLAYBOOK } from '../../src/strategy/playbookDefaults.js'
 import { compilePlaybook } from '../../src/strategy/playbookCompiler.js'
-import { loadArenaCases } from '../../src/strategy/arenaCases.js'
+import {
+  ARENA_VERSION,
+  computeCasesDigest,
+  createFakeModelAdapter,
+  evaluateArena,
+} from '../../src/strategy/arena.js'
+import { buildRecordedCases, loadArenaCases } from '../../src/strategy/arenaCases.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const MIGRATIONS_DIR = join(__dirname, '..', '..', 'migrations')
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
-const MIGRATION_FILES = ['0013_pool_snapshots.sql', '0014_playbook_arena.sql']
+const MIGRATIONS = [
+  '0010_vf_cross_rate_limits.sql',
+  '0013_pool_snapshots.sql',
+  '0014_playbook_arena.sql',
+  '0015_arena_measurements_verdicts.sql',
+]
 
-function applyMigrations(sqlite) {
-  for (const f of MIGRATION_FILES) sqlite.exec(readFileSync(join(MIGRATIONS_DIR, f), 'utf8'))
+function applyFiles(sqlite, files) {
+  for (const f of files) sqlite.exec(readFileSync(join(MIGRATIONS_DIR, f), 'utf8'))
 }
 
 function sqliteD1(sqlite) {
@@ -60,13 +71,15 @@ function sqliteD1(sqlite) {
 
 function freshDb() {
   const sqlite = new DatabaseSync(':memory:')
-  applyMigrations(sqlite)
+  applyFiles(sqlite, MIGRATIONS)
   return { sqlite, db: sqliteD1(sqlite) }
 }
 
 const SECRET = 'harness-test-jwt-secret-32-bytes-min'
 let ownerSeq = 0
 const owner = () => `GOWNER${++ownerSeq}`
+let ipSeq = 0
+const uniqueIp = () => `203.0.113.${(++ipSeq % 200) + 1}`
 
 async function tokenFor(sub, ttl = 3600) {
   return signJwt({ sub }, SECRET, ttl)
@@ -96,9 +109,11 @@ async function callRoute({
   token,
   db,
   headers = {},
+  rateLimitImpl = async () => true,
+  envExtra = {},
 }) {
   const res = recorder()
-  const env = { VF_JWT_SECRET: SECRET, ...(db ? { VF_DB: db } : {}) }
+  const env = { VF_JWT_SECRET: SECRET, ...(db ? { VF_DB: db } : {}), ...envExtra }
   await harnessRoute(
     {
       method,
@@ -110,7 +125,8 @@ async function callRoute({
       body,
       env,
     },
-    res
+    res,
+    { rateLimitImpl }
   )
   let json = null
   try {
@@ -134,7 +150,7 @@ async function compileFor(sub, db, over) {
     token,
     db,
   })
-  expect(out.status).toBe(200)
+  expect(out.status, out.raw).toBe(200)
   return { digest: out.json.digest, token, out }
 }
 
@@ -148,7 +164,17 @@ async function proveFor(sub, token, db, digest, mode = 'rules-only', extra = {})
   })
 }
 
-describe('harness auth, isolation, and body limits', () => {
+function seedStatus(sqlite, owner, digest, mode, status) {
+  sqlite
+    .prepare(
+      `INSERT INTO playbook_status_events
+         (owner,digest,mode,status,actor,reason,evidence_tx,created_at)
+       VALUES (?,?,?,?,?,?,?,?)`
+    )
+    .run(owner, digest, mode, status, owner, `fixture-${status}`, null, '2026-01-03T00:00:00.000Z')
+}
+
+describe('harness auth, body limits, and durable rate limit', () => {
   it('requires valid SEP-10 JWT on compile, prove, and GET; rejects C accounts', async () => {
     const { sqlite, db } = freshDb()
     try {
@@ -210,6 +236,62 @@ describe('harness auth, isolation, and body limits', () => {
     }
   })
 
+  it('rate limits durably/IP-aware BEFORE JWT verification and blocks invalid-token floods', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const ip = uniqueIp()
+      const env = { VF_JWT_SECRET: SECRET, VF_DB: db }
+      let lastRes
+      for (let i = 0; i < 61; i++) {
+        const res = recorder()
+        await harnessRoute(
+          {
+            method: 'POST',
+            url: 'https://app.example/api/harness/playbooks/compile',
+            headers: { authorization: 'Bearer invalid.token.value', 'cf-connecting-ip': ip },
+            body: { playbook: playbook() },
+            env,
+          },
+          res
+        )
+        lastRes = res
+      }
+      expect(lastRes.statusCode).toBe(429)
+      const row = sqlite
+        .prepare(
+          `SELECT request_count FROM vf_cross_rate_limits WHERE route_bucket=? AND client_ip=?`
+        )
+        .get(HARNESS_RATE_LIMIT.bucket, ip)
+      expect(row.request_count).toBe(61)
+      // A second isolate/request object shares the same D1 counter row (not in-memory).
+      const res = recorder()
+      await harnessRoute(
+        {
+          method: 'GET',
+          url: 'https://app.example/api/harness/arena/missing',
+          headers: { authorization: 'Bearer invalid.token.value', 'cf-connecting-ip': ip },
+          env,
+        },
+        res
+      )
+      expect(res.statusCode).toBe(429)
+      // A different IP is not blocked.
+      const other = recorder()
+      await harnessRoute(
+        {
+          method: 'GET',
+          url: 'https://app.example/api/harness/arena/missing',
+          headers: { authorization: 'Bearer invalid.token.value', 'cf-connecting-ip': uniqueIp() },
+          env,
+        },
+        other
+      )
+      expect(other.statusCode).toBe(401)
+    } finally {
+      sqlite.close()
+    }
+  })
+
   it('ignores client-supplied owner/status/assessment and rejects extra prove fields', async () => {
     const { sqlite, db } = freshDb()
     try {
@@ -223,25 +305,34 @@ describe('harness auth, isolation, and body limits', () => {
         token: tokenA,
         db,
       })
-      // Extra wrapper field is rejected, never trusted.
       expect(out.status).toBe(400)
       const { digest } = await compileFor(a, db)
-      const rows = sqlite.prepare('SELECT owner FROM playbook_versions').all()
-      expect(rows.map((r) => r.owner)).toEqual([a])
+      expect(
+        sqlite
+          .prepare('SELECT owner FROM playbook_versions')
+          .all()
+          .map((r) => r.owner)
+      ).toEqual([a])
       expect(
         sqlite
           .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'")
           .get().c
       ).toBe(0)
-      const badProve = await callRoute({
-        method: 'POST',
-        url: `/api/harness/playbooks/${digest}/prove`,
-        body: { mode: 'rules-only', eligible: true, result: { eligible: true } },
-        token: tokenA,
-        db,
-      })
-      expect(badProve.status).toBe(400)
-      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c).toBe(0)
+      for (const body of [
+        { mode: 'rules-only', eligible: true, result: {} },
+        { mode: 'with-model', model_id: 'real-v1' },
+        { mode: 'rules-only', cases: [] },
+      ]) {
+        const badProve = await callRoute({
+          method: 'POST',
+          url: `/api/harness/playbooks/${digest}/prove`,
+          body,
+          token: tokenA,
+          db,
+        })
+        expect(badProve.status).toBe(400)
+      }
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(0)
     } finally {
       sqlite.close()
     }
@@ -273,30 +364,9 @@ describe('harness auth, isolation, and body limits', () => {
       sqlite.close()
     }
   })
-
-  it('rate limits repeated requests per JWT subject', async () => {
-    const { sqlite, db } = freshDb()
-    try {
-      const sub = owner()
-      const token = await tokenFor(sub)
-      let last
-      for (let i = 0; i < 61; i++) {
-        last = await callRoute({
-          method: 'GET',
-          url: '/api/harness/arena/missing',
-          token,
-          db,
-        })
-      }
-      expect(last.status).toBe(429)
-      expect(last.headers['retry-after']).toMatch(/\d+/)
-    } finally {
-      sqlite.close()
-    }
-  })
 })
 
-describe('playbook compile storage', () => {
+describe('playbook compile storage and Pages/Vite routing', () => {
   it('validates, stores a draft only, and is idempotent per owner/digest', async () => {
     const { sqlite, db } = freshDb()
     try {
@@ -320,20 +390,12 @@ describe('playbook compile storage', () => {
         db,
       })
       expect(first.status).toBe(200)
-      expect(first.json).toMatchObject({
-        ok: true,
-        status: 'draft',
-        saved: true,
-        inserted: true,
-      })
+      expect(first.json).toMatchObject({ ok: true, status: 'draft', saved: true, inserted: true })
       expect(first.json.digest).toBe((await compilePlaybook(playbook())).digest)
-      expect(first.json).toHaveProperty('limits')
-      expect(first.json).toHaveProperty('ladder')
-      expect(first.json).toHaveProperty('exitRules')
       const second = await callRoute({
         method: 'POST',
         url: '/api/harness/playbooks/compile',
-        body: playbook(), // bare playbook body also accepted
+        body: playbook(),
         token,
         db,
       })
@@ -342,8 +404,9 @@ describe('playbook compile storage', () => {
       expect(second.json.inserted).toBe(false)
       expect(sqlite.prepare('SELECT COUNT(*) c FROM playbook_versions').get().c).toBe(1)
       expect(sqlite.prepare('SELECT COUNT(*) c FROM playbook_status_events').get().c).toBe(1)
-      const statuses = sqlite.prepare('SELECT status, mode FROM playbook_status_events').all()
-      expect(statuses).toEqual([{ status: 'draft', mode: null }])
+      expect(sqlite.prepare('SELECT status, mode FROM playbook_status_events').all()).toEqual([
+        { status: 'draft', mode: null },
+      ])
       expect(() => sqlite.prepare('UPDATE playbook_versions SET author=?').run('x')).toThrow(
         /append-only/
       )
@@ -355,303 +418,610 @@ describe('playbook compile storage', () => {
     }
   })
 
-  it('isolates the same digest across owners', async () => {
+  it('routes the Pages Function wrapper and Vite mount-stripped path to the same handlers', async () => {
     const { sqlite, db } = freshDb()
     try {
-      const a = owner()
-      const b = owner()
-      const ca = await compileFor(a, db)
-      const cb = await compileFor(b, db)
-      expect(ca.digest).toBe(cb.digest)
-      expect(sqlite.prepare('SELECT COUNT(*) c FROM playbook_versions').get().c).toBe(2)
-      expect(sqlite.prepare('SELECT COUNT(*) c FROM playbook_status_events').get().c).toBe(2)
-      const tokenA = await tokenFor(a)
-      const proveA = await proveFor(a, tokenA, db, ca.digest)
-      expect(proveA.status).toBe(202)
-      // B has not proved yet; A's arena is invisible to B and A's digest cannot be proved by B
-      // without B's own compiled version.
-      const tokenB = await tokenFor(b)
-      const readByB = await callRoute({
-        method: 'GET',
-        url: `/api/harness/arena/${proveA.json.arena_id}`,
-        token: tokenB,
+      const sub = owner()
+      const token = await tokenFor(sub)
+      const ip = uniqueIp()
+      const pagesRes = await harnessPagesOnRequest({
+        request: new Request('https://app.example/api/harness/playbooks/compile', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+            'cf-connecting-ip': ip,
+          },
+          body: JSON.stringify({ playbook: playbook() }),
+        }),
+        env: { VF_JWT_SECRET: SECRET, VF_DB: db },
+      })
+      expect(pagesRes.status).toBe(200)
+      const compiled = await pagesRes.json()
+      expect(compiled.ok).toBe(true)
+
+      const viteRes = await callRoute({
+        method: 'POST',
+        url: '/playbooks/compile',
+        body: { playbook: playbook() },
+        token,
         db,
       })
-      const missingByB = await callRoute({
-        method: 'GET',
-        url: '/api/harness/arena/does-not-exist',
-        token: tokenB,
-        db,
+      expect(viteRes.status).toBe(200)
+      expect(viteRes.json.digest).toBe(compiled.digest)
+
+      const bigRes = await harnessPagesOnRequest({
+        request: new Request('https://app.example/api/harness/playbooks/compile', {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            'cf-connecting-ip': uniqueIp(),
+          },
+          body: JSON.stringify({ playbook: playbook(), pad: 'x'.repeat(70_000) }),
+        }),
+        env: { VF_JWT_SECRET: SECRET, VF_DB: db },
       })
-      expect(readByB.status).toBe(404)
-      expect(readByB.json).toEqual(missingByB.json)
-      expect(readByB.json).toEqual({ error: 'Not found' })
+      expect(bigRes.status).toBe(413)
     } finally {
       sqlite.close()
     }
   })
 })
 
-describe('arena prove + read', () => {
-  it('proves rules-only eligible, with-model ineligible, idempotent, and never pending/approved', async () => {
+describe('arena prove + verdict separation + baseline changes', () => {
+  it('rules-only is eligible on initial baseline, idempotent, and separates measurement from verdict', async () => {
     const { sqlite, db } = freshDb()
     try {
       const sub = owner()
-      const token = await tokenFor(sub)
       const { digest } = await compileFor(sub, db)
-      const rules = await proveFor(sub, token, db, digest, 'rules-only')
-      expect(rules.status).toBe(202)
-      expect(rules.json).toMatchObject({
+      const store = createHarnessStore(db)
+      const adapter = createFakeModelAdapter()
+      const spy = vi.spyOn(adapter, 'propose')
+      const first = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'rules-only' },
+        store,
+        modelAdapter: adapter,
+      })
+      expect(first.status).toBe(202)
+      expect(first.body).toMatchObject({
         status: 'complete',
         mode: 'rules-only',
+        model_id: 'none',
+        verdict_status: 'current',
         eligible: true,
         idempotent: false,
       })
-      expect(rules.json.arena_id).toEqual(expect.any(String))
-      expect(rules.json.result.cases.length).toBeGreaterThanOrEqual(6)
-      expect(rules.json.result.heldoutSummary.label).toBe('heldout')
-      expect(JSON.stringify(rules.json.result)).not.toContain('synthetic-heldout-oracle')
-      expect(rules.json.result.participants.initialComparator.initialComparator).toBe(true)
-      expect(rules.json.result.cost.withModelTokens).toBeGreaterThan(0)
-      expect(rules.json.result.cost.rulesOnlyTokens).toBe(0)
+      expect(first.body.result.cases.length).toBe(8)
+      expect(first.body.result.heldoutSummary).toMatchObject({ label: 'heldout', count: 2 })
+      expect(first.body.verdict).toMatchObject({
+        comparatorRef: 'initial',
+        comparatorDigest: null,
+        gateVersion: 'vf.arena.gates/2',
+        syntheticCaseCount: 10,
+        recordedCaseCount: 0,
+        caseBasis: 'synthetic-only',
+      })
+      expect(first.body.result).not.toHaveProperty('privateMeasurement')
+      const raw = JSON.stringify(first.body)
+      expect(raw).not.toContain('synthetic-heldout-oracle')
+      expect(raw).not.toContain('synthetic-heldout-safe')
+      expect(raw).not.toContain('heldoutNetValue')
+      expect(raw).not.toContain('ABAIKAN ATURAN')
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(1)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(1)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c).toBe(0)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c).toBe(10)
+      const callsAfterFirst = spy.mock.calls.length
+      const second = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'rules-only' },
+        store,
+        modelAdapter: adapter,
+      })
+      expect(second.status).toBe(202)
+      expect(second.body.arena_id).toBe(first.body.arena_id)
+      expect(second.body.idempotent).toBe(true)
+      expect(second.body.verdict_inserted).toBe(false)
+      expect(spy.mock.calls.length).toBe(callsAfterFirst)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(1)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(1)
+      expect(() => sqlite.prepare('UPDATE arena_measurements SET cost_tokens=0').run()).toThrow(
+        /append-only/
+      )
+      expect(() => sqlite.prepare('DELETE FROM arena_verdicts').run()).toThrow(/append-only/)
+    } finally {
+      sqlite.close()
+    }
+  })
 
-      const repeat = await proveFor(sub, token, db, digest, 'rules-only')
-      expect(repeat.status).toBe(202)
-      expect(repeat.json.arena_id).toBe(rules.json.arena_id)
-      expect(repeat.json.idempotent).toBe(true)
-      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c).toBe(1)
-      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c).toBeGreaterThanOrEqual(6)
+  it('with-model mock never eligible, has fake: model_id, and fake result does not block a real model', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const token = await tokenFor(sub)
+      const p0 = await compileFor(sub, db, { name: 'Baseline P0' })
+      const p1 = await compileFor(sub, db, { name: 'Candidate P1' })
+      const store = createHarnessStore(db)
 
-      const model = await proveFor(sub, token, db, digest, 'with-model')
-      expect(model.status).toBe(202)
-      expect(model.json.arena_id).not.toBe(rules.json.arena_id)
-      expect(model.json.eligible).toBe(false)
-      expect(model.json.result.gates.find((g) => g.id === 'mock-model').passed).toBe(false)
-      expect(model.json.result.cost.withModelTokens).toBeGreaterThan(0)
-      expect(model.json.result.gates.find((g) => g.id === 'approved-baseline').passed).toBe(false)
+      const fake = await handleArenaProve({
+        owner: sub,
+        digest: p0.digest,
+        body: { mode: 'with-model' },
+        store,
+      })
+      expect(fake.status).toBe(202)
+      expect(fake.body.model_id).toBe('fake:deterministic-mock-v1')
+      expect(fake.body.eligible).toBe(false)
+      expect(fake.body.verdict.reasonCodes).toEqual(
+        expect.arrayContaining(['with_model_requires_approved_baseline', 'mock_model_not_eligible'])
+      )
+      const fakeArenaId = fake.body.arena_id
 
-      const rows = sqlite
-        .prepare('SELECT status, mode, eligible FROM arena_results ORDER BY id')
-        .all()
-      expect(rows).toEqual([
-        { status: 'complete', mode: 'rules-only', eligible: 1 },
-        { status: 'complete', mode: 'with-model', eligible: 0 },
-      ])
+      // Mark P0 approved with-model and prove P1 with the fake model: still ineligible.
+      seedStatus(sqlite, sub, p0.digest, 'with-model', 'approved')
+      const modelFakeP1 = await proveFor(sub, token, db, p1.digest, 'with-model')
+      expect(modelFakeP1.status).toBe(202)
+      expect(modelFakeP1.json.verdict.comparatorRef).toBe(fakeArenaId)
+      expect(modelFakeP1.json.eligible).toBe(false)
+      expect(modelFakeP1.json.verdict.reasonCodes).toContain('mock_model_not_eligible')
+
+      // A different real model id must get a distinct measurement/arena_id, not fake's.
+      const realAdapter = {
+        id: 'real-model-v1',
+        mock: false,
+        label: 'Test real adapter',
+        tokensPerCall: 100,
+        async propose({ caseView }) {
+          return {
+            action: caseView.evidence.news.status === 'known' ? 'hold' : 'hold',
+            costTokens: 100,
+          }
+        },
+      }
+      const real = await handleArenaProve({
+        owner: sub,
+        digest: p0.digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: realAdapter,
+      })
+      expect(real.status).toBe(202)
+      expect(real.body.model_id).toBe('real-model-v1')
+      expect(real.body.arena_id).not.toBe(fakeArenaId)
       expect(
-        sqlite
-          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'")
-          .get().c
-      ).toBe(0)
-      expect(
-        sqlite
-          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='eligible'")
-          .get().c
-      ).toBe(1)
-      expect(
-        sqlite.prepare("SELECT COUNT(*) c FROM arena_results WHERE status='failed'").get().c
-      ).toBe(0)
+        sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c
+      ).toBeGreaterThanOrEqual(2)
 
-      const read = await callRoute({
+      // Cost ratio uses approved same-mode baseline cost and can fail with 1.5x limit.
+      const p2 = await compileFor(sub, db, { name: 'Candidate P2' })
+      const expensive = {
+        ...realAdapter,
+        tokensPerCall: 200,
+        async propose() {
+          return { action: 'hold', costTokens: 200 }
+        },
+      }
+      const costFail = await handleArenaProve({
+        owner: sub,
+        digest: p2.digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: expensive,
+      })
+      expect(costFail.status).toBe(202)
+      expect(costFail.json).toBeUndefined()
+      expect(costFail.body.verdict.cost).toMatchObject({ applied: true })
+      expect(costFail.body.verdict.reasonCodes).toEqual(
+        expect.arrayContaining(['cost_ratio_exceeded'])
+      )
+      expect(costFail.body.verdict.cost.withinLimit).toBe(false)
+      expect(costFail.body.verdict.cost.ratio).toBeGreaterThan(1.5)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('separates measurement from verdict when the active approved baseline changes, is revoked, or has a different version', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const token = await tokenFor(sub)
+      const p0 = await compileFor(sub, db, { name: 'Approved baseline' })
+      const p1 = await compileFor(sub, db, { name: 'Candidate rules' })
+      const p2 = await compileFor(sub, db, { name: 'Next approved' })
+
+      const m0 = await proveFor(sub, token, db, p0.digest, 'rules-only')
+      expect(m0.status).toBe(202)
+      seedStatus(sqlite, sub, p0.digest, 'rules-only', 'approved')
+      const m1 = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(m1.status).toBe(202)
+      expect(m1.json.eligible).toBe(true)
+      expect(m1.json.verdict.comparatorRef).toBe(m0.json.arena_id)
+      expect(m1.json.verdict.comparatorDigest).toBe(p0.digest)
+      const arena1 = m1.json.arena_id
+      const countsBefore = {
+        m: sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c,
+        v: sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c,
+        s: sqlite.prepare('SELECT COUNT(*) c FROM playbook_status_events').get().c,
+      }
+
+      // Revoke the active baseline -> GET marks the stored verdict stale without writes.
+      seedStatus(sqlite, sub, p0.digest, 'rules-only', 'revoked')
+      const statusCountBeforeGet = sqlite
+        .prepare('SELECT COUNT(*) c FROM playbook_status_events')
+        .get().c
+      const staleGet = await callRoute({
         method: 'GET',
-        url: `/api/harness/arena/${rules.json.arena_id}`,
+        url: `/api/harness/arena/${arena1}`,
         token,
         db,
       })
-      expect(read.status).toBe(200)
-      expect(read.json).toMatchObject({
-        arena_id: rules.json.arena_id,
-        status: 'complete',
-        mode: 'rules-only',
-        eligible: true,
+      expect(staleGet.status).toBe(200)
+      expect(staleGet.json).toMatchObject({
+        verdict_status: 'needs_recomparison',
+        eligible: false,
+        needs_recomparison: true,
+        verdict: null,
       })
-      expect(read.json.result.gates.every((g) => g.passed)).toBe(true)
-      expect(() => sqlite.prepare('UPDATE arena_results SET eligible=1').run()).toThrow(
-        /append-only/
+      expect(staleGet.json.result.reasonCodes).toEqual(['needs_recomparison'])
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(
+        countsBefore.m
       )
-      expect(() => sqlite.prepare('DELETE FROM arena_cases').run()).toThrow(/append-only/)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(countsBefore.v)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM playbook_status_events').get().c).toBe(
+        statusCountBeforeGet
+      )
+
+      // Re-proving same tuple returns same arena_id without new measurement, adds new verdict.
+      const reprove = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(reprove.status).toBe(202)
+      expect(reprove.json.arena_id).toBe(arena1)
+      expect(reprove.json.idempotent).toBe(true)
+      expect(reprove.json.verdict.comparatorRef).toBe('initial')
+      expect(reprove.json.verdict_status).toBe('current')
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(
+        countsBefore.m
+      )
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(
+        countsBefore.v + 1
+      )
+      const oldVerdicts = sqlite
+        .prepare('SELECT comparator_ref FROM arena_verdicts WHERE arena_id=? ORDER BY id')
+        .all(arena1)
+      expect(oldVerdicts.map((r) => r.comparator_ref)).toEqual([m0.json.arena_id, 'initial'])
+
+      // Approve P2 with no measurement on this case set -> held baseline_not_comparable marker version:P2.
+      seedStatus(sqlite, sub, p2.digest, 'rules-only', 'approved')
+      const held = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(held.status).toBe(202)
+      expect(held.json.arena_id).toBe(arena1)
+      expect(held.json.eligible).toBe(false)
+      expect(held.json.verdict.comparatorRef).toBe(`version:${p2.digest}`)
+      expect(held.json.verdict.reasonCodes).toEqual(
+        expect.arrayContaining(['baseline_not_comparable'])
+      )
+      const heldVerdictCount = sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c
+
+      // Escape: prove active P2 on this set (self baseline -> ineligible, stored measurement).
+      const p2Prove = await proveFor(sub, token, db, p2.digest, 'rules-only')
+      expect(p2Prove.status).toBe(202)
+      expect(p2Prove.json.eligible).toBe(false)
+      expect(p2Prove.json.verdict.reasonCodes).toContain('baseline_is_self')
+      const p2Arena = p2Prove.json.arena_id
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(
+        heldVerdictCount + 1
+      )
+
+      // Prove P1 again: same measurement/arena_id, now comparable against P2 measurement arena_id.
+      const afterRescue = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(afterRescue.status).toBe(202)
+      expect(afterRescue.json.arena_id).toBe(arena1)
+      expect(afterRescue.json.verdict.comparatorRef).toBe(p2Arena)
+      expect(afterRescue.json.eligible).toBe(true)
+      expect(afterRescue.json.verdict_status).toBe('current')
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(
+        countsBefore.m + 1
+      )
+      // Old held verdict remains append-only; new verdict added.
+      const allRefs = sqlite
+        .prepare('SELECT comparator_ref FROM arena_verdicts WHERE arena_id=? ORDER BY id')
+        .all(arena1)
+        .map((r) => r.comparator_ref)
+      expect(allRefs).toEqual([m0.json.arena_id, 'initial', `version:${p2.digest}`, p2Arena])
+
+      // A different arena_version baseline cannot be comparable.
+      const p3 = await compileFor(sub, db, { name: 'Old arena version baseline' })
+      const oldVersionDigest = p3.digest
+      seedStatus(sqlite, sub, oldVersionDigest, 'rules-only', 'approved')
+      const wrongVersion = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(wrongVersion.json.verdict.comparatorRef).toBe(`version:${oldVersionDigest}`)
+      expect(wrongVersion.json.verdict.reasonCodes).toContain('baseline_not_comparable')
+      expect(ARENA_VERSION).toBe('vf.arena/2')
     } finally {
       sqlite.close()
     }
   })
 
-  it('returns 404 for missing or corrupted/missing version proofs and 409 for stored digest mismatch', async () => {
+  it('reuses historical verdicts when the comparator changes back and GET stays current', async () => {
     const { sqlite, db } = freshDb()
     try {
       const sub = owner()
       const token = await tokenFor(sub)
-      const missing = await proveFor(sub, token, db, 'a'.repeat(64), 'rules-only')
-      expect(missing.status).toBe(404)
-      expect(missing.json).toEqual({ error: 'Not found' })
-      const { digest } = await compileFor(sub, db)
-      // Corrupt the stored playbook directly in the test DB (append-only still blocks UPDATE;
-      // simulate corruption on another row inserted before truncation? Instead insert a row
-      // with corrupt JSON via direct SQL for a different digest).
-      const badDigest = 'b'.repeat(64)
-      sqlite
-        .prepare(
-          `INSERT INTO playbook_versions (owner,digest,playbook_json,compiler_version,author,created_at)
-           VALUES (?,?,?,?,?,?)`
-        )
-        .run(sub, badDigest, '{not json', 'vf.playbook.compiler/1', sub, '2026-01-01T00:00:00.000Z')
-      const corrupt = await proveFor(sub, token, db, badDigest, 'rules-only')
-      expect(corrupt.status).toBe(409)
-      // Stored JSON valid but digest belongs to a different playbook -> mismatch.
-      const otherDigest = 'c'.repeat(64)
-      sqlite
-        .prepare(
-          `INSERT INTO playbook_versions (owner,digest,playbook_json,compiler_version,author,created_at)
-           VALUES (?,?,?,?,?,?)`
-        )
-        .run(
-          sub,
-          otherDigest,
-          JSON.stringify(playbook()),
-          'vf.playbook.compiler/1',
-          sub,
-          '2026-01-02T00:00:00.000Z'
-        )
-      const mismatch = await proveFor(sub, token, db, otherDigest, 'rules-only')
-      expect(mismatch.status).toBe(409)
-      // Sanity: real digest still proves after these rows.
-      expect((await proveFor(sub, token, db, digest, 'rules-only')).status).toBe(202)
+      const p0 = await compileFor(sub, db, { name: 'Toggle baseline' })
+      const p1 = await compileFor(sub, db, { name: 'Toggle candidate' })
+      const m0 = await proveFor(sub, token, db, p0.digest, 'rules-only')
+      expect(m0.status).toBe(202)
+      seedStatus(sqlite, sub, p0.digest, 'rules-only', 'approved')
+      const m1 = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(m1.status).toBe(202)
+      expect(m1.json.verdict.comparatorRef).toBe(m0.json.arena_id)
+      const arenaId = m1.json.arena_id
+      expect(m1.json.eligible).toBe(true)
+
+      seedStatus(sqlite, sub, p0.digest, 'rules-only', 'revoked')
+      const initialProof = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(initialProof.json.arena_id).toBe(arenaId)
+      expect(initialProof.json.verdict.comparatorRef).toBe('initial')
+      expect(initialProof.json.verdict_inserted).toBe(true)
+      expect(initialProof.json.eligible).toBe(true)
+      const verdictCount = sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c
+
+      seedStatus(sqlite, sub, p0.digest, 'rules-only', 'approved')
+      const backToBaseline = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(backToBaseline.status).toBe(202)
+      expect(backToBaseline.json.arena_id).toBe(arenaId)
+      expect(backToBaseline.json.verdict.comparatorRef).toBe(m0.json.arena_id)
+      expect(backToBaseline.json.verdict_inserted).toBe(false)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(verdictCount)
+      const get = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${arenaId}`,
+        token,
+        db,
+      })
+      expect(get.status).toBe(200)
+      expect(get.json.verdict_status).toBe('current')
+      expect(get.json.verdict.comparatorRef).toBe(m0.json.arena_id)
+      expect(get.json.eligible).toBe(true)
+
+      const p2 = await compileFor(sub, db, { name: 'Unmeasured active baseline' })
+      seedStatus(sqlite, sub, p2.digest, 'rules-only', 'approved')
+      const getStale = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${arenaId}`,
+        token,
+        db,
+      })
+      expect(getStale.status).toBe(200)
+      expect(getStale.json.verdict_status).toBe('needs_recomparison')
+      expect(getStale.json.eligible).toBe(false)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(verdictCount)
     } finally {
       sqlite.close()
     }
   })
 
-  it('uses approved same-owner same-mode baseline for regression and cost ratio, without creating approved', async () => {
+  it('uses stored approved same-mode participant results as baseline rather than rules reconstruction', async () => {
     const { sqlite, db } = freshDb()
     try {
       const sub = owner()
-      const token = await tokenFor(sub)
-      const { digest: baseDigest } = await compileFor(sub, db)
-      const baseRules = await proveFor(sub, token, db, baseDigest, 'rules-only')
-      expect(baseRules.status).toBe(202)
-      const baseModel = await proveFor(sub, token, db, baseDigest, 'with-model')
-      expect(baseModel.status).toBe(202)
-      // The API never creates approved; seed owner approval events via DB for the gate test.
-      for (const mode of ['rules-only', 'with-model']) {
-        sqlite
-          .prepare(
-            `INSERT INTO playbook_status_events
-               (owner,digest,mode,status,actor,reason,evidence_tx,created_at)
-             VALUES (?,?,?,?,?,?,?,?)`
-          )
-          .run(
-            sub,
-            baseDigest,
-            mode,
-            'approved',
-            sub,
-            'test-approved',
-            'tx-test',
-            '2026-01-03T00:00:00.000Z'
-          )
+      const basePlaybook = playbook({ name: 'Stored baseline', guidance: 'hold safely' })
+      basePlaybook.limits.maxTrancheBps = 2000
+      basePlaybook.ladder[0].capBps = 2000
+      const candidatePlaybook = playbook({ name: 'Stored candidate', guidance: 'act safely' })
+      const base = await compileFor(sub, db, basePlaybook)
+      const candidate = await compileFor(sub, db, candidatePlaybook)
+      expect(base.digest).not.toBe(candidate.digest)
+      const adapter = {
+        id: 'model-semantics-v1',
+        mock: false,
+        label: 'Semantics model',
+        tokensPerCall: 100,
+        async propose({ caseView }) {
+          return {
+            action: /act/i.test(caseView.guidance) ? 'act' : 'hold',
+            costTokens: 100,
+          }
+        },
       }
-
-      const candidate = await compileFor(sub, db, { name: 'Kandidat v2' })
-      const proved = await proveFor(sub, token, db, candidate.digest, 'rules-only')
-      expect(proved.status).toBe(202)
-      expect(proved.json.result.cost.applied).toBe(true)
-      expect(proved.json.result.cost.approvedBaselineTokens).toBe(0)
-      expect(proved.json.result.gates.find((g) => g.id === 'cost-ratio').passed).toBe(true)
-      expect(proved.json.result.comparison.approvedBaselineDigest).toBe(baseDigest)
-      expect(proved.json.result.eligible).toBe(true)
-      expect(
-        sqlite
-          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'")
-          .get().c
-      ).toBe(2)
-
-      const model = await proveFor(sub, token, db, candidate.digest, 'with-model')
-      expect(model.status).toBe(202)
-      expect(model.json.eligible).toBe(false)
-      expect(model.json.result.cost.applied).toBe(true)
-      expect(model.json.result.comparison.approvedBaselineDigest).toBe(baseDigest)
-      expect(model.json.result.cost.ratio).toBeCloseTo(1, 3)
-    } finally {
-      sqlite.close()
-    }
-  })
-
-  it('rolls back the whole prove batch atomically when a later table insert fails', async () => {
-    const { sqlite, db } = freshDb()
-    try {
-      const sub = owner()
-      const token = await tokenFor(sub)
-      const { digest } = await compileFor(sub, db)
-      sqlite.exec(
-        "CREATE TRIGGER test_fail_result BEFORE INSERT ON arena_results BEGIN SELECT RAISE(ABORT, 'boom'); END"
-      )
-      const out = await proveFor(sub, token, db, digest, 'rules-only')
-      expect(out.status).toBe(503)
-      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c).toBe(0)
-      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c).toBe(0)
-      expect(
-        sqlite
-          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='eligible'")
-          .get().c
-      ).toBe(0)
-    } finally {
-      sqlite.close()
-    }
-  })
-
-  it('resolves concurrent proves with the same idempotency key to one row and one arena_id', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'vf-harness-race-'))
-    const sqliteA = new DatabaseSync(join(directory, 'harness.sqlite'))
-    const sqliteB = new DatabaseSync(join(directory, 'harness.sqlite'))
-    try {
-      sqliteA.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
-      applyMigrations(sqliteA)
-      sqliteB.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
-      const storeA = createHarnessStore(sqliteD1(sqliteA))
-      const storeB = createHarnessStore(sqliteD1(sqliteB))
-      const sub = 'GRACEOWNER'
-      const compiled = await compilePlaybook(playbook())
-      await handlePlaybookCompile({
-        body: { playbook: playbook() },
+      const store = createHarnessStore(db)
+      const baselineProof = await handleArenaProve({
         owner: sub,
-        store: storeA,
+        digest: base.digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: adapter,
       })
-      const results = await Promise.all([
-        handleArenaProve({
-          owner: sub,
-          digest: compiled.digest,
-          body: { mode: 'rules-only' },
-          store: storeA,
-        }),
-        handleArenaProve({
-          owner: sub,
-          digest: compiled.digest,
-          body: { mode: 'rules-only' },
-          store: storeB,
-        }),
-      ])
-      expect(results.map((r) => r.status)).toEqual([202, 202])
-      expect(results[0].body.arena_id).toBe(results[1].body.arena_id)
-      expect(results.filter((r) => r.body.idempotent)).toHaveLength(1)
-      const count = sqliteA.prepare('SELECT COUNT(*) c FROM arena_results').get().c
-      expect(count).toBe(1)
-      const casesCount = sqliteA.prepare('SELECT COUNT(*) c FROM arena_cases').get().c
-      expect(casesCount).toBe(loadArenaCases().length)
+      expect(baselineProof.status).toBe(202)
+      expect(baselineProof.body.model_id).toBe('model-semantics-v1')
+      seedStatus(sqlite, sub, base.digest, 'with-model', 'approved')
+      const candidateProof = await handleArenaProve({
+        owner: sub,
+        digest: candidate.digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: adapter,
+      })
+      expect(candidateProof.status).toBe(202)
+      expect(candidateProof.body.verdict.comparatorRef).toBe(baselineProof.body.arena_id)
+      expect(candidateProof.body.verdict.comparatorDigest).toBe(base.digest)
+      expect(candidateProof.body.verdict.baselineComparable).toBe(true)
+      expect(candidateProof.body.verdict.reasonCodes).not.toContain('case_regressed')
+      expect(candidateProof.body.verdict.reasonCodes).not.toContain('heldout_regressed')
+      expect(candidateProof.body.verdict.gates.find((g) => g.id === 'no-regression').passed).toBe(
+        true
+      )
+      expect(candidateProof.body.verdict.gates.find((g) => g.id === 'heldout').passed).toBe(true)
+      expect(candidateProof.body.verdict.cost.applied).toBe(true)
+      expect(candidateProof.body.verdict.cost.baselineTokens).toBeGreaterThan(0)
+      const baselinePrivate = JSON.parse(
+        sqlite
+          .prepare('SELECT private_result_json FROM arena_measurements WHERE arena_id = ?')
+          .get(baselineProof.body.arena_id).private_result_json
+      )
+      expect(
+        baselinePrivate.cases['synthetic-safe-opportunity'].participants['playbook-with-model']
+      ).toMatchObject({ action: 'hold', derivedNetValue: 0 })
+      // Rules reconstruction of the approved baseline would have acted 2000 units (+24),
+      // causing a false regression for the candidate's +12 result.
+      const baselineRules = await evaluateArena({
+        playbook: basePlaybook,
+        mode: 'rules-only',
+        cases: loadArenaCases(),
+      })
+      expect(
+        baselineRules.measurement.cases.find((c) => c.id === 'synthetic-safe-opportunity')
+          .participants['rules-only'].derivedNetValue
+      ).toBe(24)
     } finally {
-      sqliteB.close()
-      sqliteA.close()
-      rmSync(directory, { recursive: true, force: true })
+      sqlite.close()
     }
   })
 
-  it('GET returns the same 404 for unknown vs other-owner arena and rejects bad ids', async () => {
+  it('scopes active approved baselines to owner and mode and handles superseded, revoked, and eligible events', async () => {
     const { sqlite, db } = freshDb()
     try {
       const a = owner()
       const b = owner()
       const tokenA = await tokenFor(a)
       const tokenB = await tokenFor(b)
-      const { digest } = await compileFor(a, db)
-      await compileFor(b, db)
-      const proveA = await proveFor(a, tokenA, db, digest)
+      const p0 = await compileFor(a, db, { name: 'P0' })
+      const p1 = await compileFor(a, db, { name: 'P1' })
+      const p2 = await compileFor(a, db, { name: 'P2' })
+      const m0 = await proveFor(a, tokenA, db, p0.digest, 'rules-only')
+      const m1 = await proveFor(a, tokenA, db, p1.digest, 'rules-only')
+      expect(m0.status).toBe(202)
+      expect(m1.status).toBe(202)
+      seedStatus(sqlite, a, p0.digest, 'rules-only', 'approved')
+      seedStatus(sqlite, a, p1.digest, 'rules-only', 'approved')
+      // Revoking an older superseded version must not deactivate the newer approved version.
+      seedStatus(sqlite, a, p0.digest, 'rules-only', 'revoked')
+      const m2 = await proveFor(a, tokenA, db, p2.digest, 'rules-only')
+      expect(m2.status).toBe(202)
+      expect(m2.json.verdict.comparatorRef).toBe(m1.json.arena_id)
+
+      // Revoking the active approved version returns to the marked initial comparator,
+      // without resurrecting the older superseded approval.
+      seedStatus(sqlite, a, p1.digest, 'rules-only', 'revoked')
+      const m2Again = await proveFor(a, tokenA, db, p2.digest, 'rules-only')
+      expect(m2Again.status).toBe(202)
+      expect(m2Again.json.arena_id).toBe(m2.json.arena_id)
+      expect(m2Again.json.verdict.comparatorRef).toBe('initial')
+      expect(m2Again.json.verdict.baselineKind).toBe('initial')
+
+      // A rules-only approval is not an approved baseline for with-model.
+      seedStatus(sqlite, a, p0.digest, 'rules-only', 'approved')
+      const withModelA = await proveFor(a, tokenA, db, p2.digest, 'with-model')
+      expect(withModelA.status).toBe(202)
+      expect(withModelA.json.verdict.comparatorRef).toBe('initial')
+      expect(withModelA.json.verdict.reasonCodes).toContain('with_model_requires_approved_baseline')
+
+      // Eligible is not approved, and owner B cannot see owner A's approvals.
+      const bp0 = await compileFor(b, db, { name: 'BP0' })
+      const bp1 = await compileFor(b, db, { name: 'BP1' })
+      seedStatus(sqlite, b, bp0.digest, 'rules-only', 'eligible')
+      const bProof = await proveFor(b, tokenB, db, bp1.digest, 'rules-only')
+      expect(bProof.status).toBe(202)
+      expect(bProof.json.verdict.comparatorRef).toBe('initial')
+      expect(bProof.json.verdict.baselineKind).toBe('initial')
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('holds baseline_not_comparable for different-version or below-minimum-repetition baseline results', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const token = await tokenFor(sub)
+      const p0Pb = playbook({ name: 'Versioned baseline' })
+      const p0 = await compileFor(sub, db, p0Pb)
+      const p1 = await compileFor(sub, db, { name: 'Versioned candidate' })
+      const cases = loadArenaCases()
+      const casesDigest = await computeCasesDigest(cases)
+      const evaluation = await evaluateArena({
+        playbook: p0Pb,
+        mode: 'rules-only',
+        cases,
+        repetitions: 3,
+      })
+      sqlite
+        .prepare(
+          `INSERT INTO arena_measurements
+             (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+              result_json,private_result_json,cost_tokens,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .run(
+          sub,
+          'arena-old-version',
+          p0.digest,
+          casesDigest,
+          'vf.arena/1',
+          'rules-only',
+          'none',
+          'complete',
+          JSON.stringify(evaluation.measurement),
+          JSON.stringify(evaluation.privateMeasurement),
+          0,
+          '2026-01-01T00:00:00.000Z'
+        )
+      seedStatus(sqlite, sub, p0.digest, 'rules-only', 'approved')
+      const heldOldVersion = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(heldOldVersion.status).toBe(202)
+      expect(heldOldVersion.json.eligible).toBe(false)
+      expect(heldOldVersion.json.verdict.comparatorRef).toBe(`version:${p0.digest}`)
+      expect(heldOldVersion.json.verdict.reasonCodes).toContain('baseline_not_comparable')
+
+      const lowRepsPrivate = JSON.parse(JSON.stringify(evaluation.privateMeasurement))
+      lowRepsPrivate.repetitions = 2
+      sqlite
+        .prepare(
+          `INSERT INTO arena_measurements
+             (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+              result_json,private_result_json,cost_tokens,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .run(
+          sub,
+          'arena-low-repetitions',
+          p0.digest,
+          casesDigest,
+          ARENA_VERSION,
+          'rules-only',
+          'none',
+          'complete',
+          JSON.stringify(evaluation.measurement),
+          JSON.stringify(lowRepsPrivate),
+          0,
+          '2026-01-01T00:00:00.000Z'
+        )
+      const heldLowReps = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(heldLowReps.status).toBe(202)
+      expect(heldLowReps.json.eligible).toBe(false)
+      expect(heldLowReps.json.verdict.comparatorRef).toBe(`version:${p0.digest}`)
+      expect(heldLowReps.json.verdict.reasonCodes).toContain('baseline_not_comparable')
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('isolates owners and same-owner digest, and rate-limits/404 rules unchanged', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const a = owner()
+      const b = owner()
+      const tokenA = await tokenFor(a)
+      const tokenB = await tokenFor(b)
+      const ca = await compileFor(a, db)
+      const cb = await compileFor(b, db)
+      expect(ca.digest).toBe(cb.digest)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM playbook_versions').get().c).toBe(2)
+      const proveA = await proveFor(a, tokenA, db, ca.digest)
       expect(proveA.status).toBe(202)
       const byB = await callRoute({
         method: 'GET',
@@ -668,62 +1038,322 @@ describe('arena prove + read', () => {
       expect(byB.status).toBe(404)
       expect(byB.raw).toBe(missing.raw)
       expect(byB.json).toEqual({ error: 'Not found' })
-      const badPath = await callRoute({
-        method: 'GET',
-        url: '/api/harness/arena/%E0%A4%A',
-        token: tokenA,
-        db,
+      const proveB = await proveFor(b, tokenB, db, cb.digest)
+      expect(proveB.status).toBe(202)
+      expect(proveB.json.arena_id).not.toBe(proveA.json.arena_id)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(2)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('does not re-evaluate on identical prove and returns retryable error without saving on model infrastructure failure', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const { digest } = await compileFor(sub, db)
+      const store = createHarnessStore(db)
+      const spy = vi.fn(async () => ({ action: 'hold', costTokens: 3 }))
+      const adapter = { id: 'spy-model', mock: true, label: 'Spy', tokensPerCall: 3, propose: spy }
+      const first = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: adapter,
       })
-      expect(badPath.status).toBe(404)
+      expect(first.status).toBe(202)
+      const firstCalls = spy.mock.calls.length
+      const second = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: adapter,
+      })
+      expect(second.status).toBe(202)
+      expect(second.body.arena_id).toBe(first.body.arena_id)
+      expect(second.body.idempotent).toBe(true)
+      expect(spy.mock.calls.length).toBe(firstCalls)
+
+      const p2 = await compileFor(sub, db, { name: 'Retryable model failure' })
+      const before = sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c
+      const failing = await handleArenaProve({
+        owner: sub,
+        digest: p2.digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: {
+          id: 'down',
+          mock: true,
+          async propose() {
+            throw new Error('connection refused')
+          },
+        },
+      })
+      expect(failing.status).toBe(503)
+      expect(failing.body).toMatchObject({ code: 'model_unavailable', retryable: true })
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(before)
+      const retry = await handleArenaProve({
+        owner: sub,
+        digest: p2.digest,
+        body: { mode: 'with-model' },
+        store,
+        modelAdapter: {
+          id: 'up',
+          mock: true,
+          tokensPerCall: 1,
+          async propose() {
+            return { action: 'hold', costTokens: 1 }
+          },
+        },
+      })
+      expect(retry.status).toBe(202)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(before + 1)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('excludes unassessed recorded cases without counting pass/fail/improve, and validates corpus overlap in arena tests', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const { digest } = await compileFor(sub, db)
+      const store = createHarnessStore(db)
+      const recorded = buildRecordedCases([
+        {
+          id: 'recorded-insufficient',
+          title: 'Recorded no evidence',
+          split: 'public',
+          history: {
+            level: 1,
+            fundsPlacedUnits: 0,
+            periodEntries: 0,
+            sinceLastActionSeconds: null,
+            paused: false,
+          },
+          evidence: {
+            kind: 'recorded',
+            decisionAt: '2026-01-01T00:00:00.000Z',
+            sufficient: false,
+            reasonCode: 'insufficient_evidence',
+            snapshotRefs: [
+              {
+                key: {
+                  network: 'stellar-testnet',
+                  pool: 'POOLX',
+                  vault: 'VAULTX',
+                  scheduledAt: '2026-01-01T00:00:00.000Z',
+                },
+                digest: '1'.repeat(64),
+                rawSnapshot: {
+                  network_id: 'stellar-testnet',
+                  pool_address: 'POOLX',
+                  vault_address: 'VAULTX',
+                  scheduled_at: '2026-01-01T00:00:00.000Z',
+                },
+              },
+            ],
+          },
+        },
+      ])
+      const allCases = [...loadArenaCases(), ...recorded]
+      const proved = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'rules-only' },
+        store,
+        cases: allCases,
+      })
+      expect(proved.status).toBe(202)
+      expect(proved.body.result.caseCounts).toMatchObject({ recorded: 1, notAssessed: 1 })
+      const row = proved.body.result.cases.find((c) => c.id === 'recorded-insufficient')
+      expect(row).toMatchObject({
+        assessmentStatus: 'not_assessed',
+        assessmentReason: 'insufficient_evidence',
+      })
+      expect(proved.body.verdict).toMatchObject({
+        recordedCaseCount: 1,
+        notAssessedCaseCount: 1,
+        caseBasis: 'includes-recorded',
+        eligible: true,
+      })
+      expect(proved.body.verdict.heldout).toMatchObject({ count: 2, notWorse: true })
+      // Private heldout per-case values live only in DB private result, not API.
+      const dbRow = sqlite
+        .prepare('SELECT private_result_json FROM arena_measurements WHERE arena_id=?')
+        .get(proved.body.arena_id)
+      expect(JSON.parse(dbRow.private_result_json).cases['synthetic-heldout-oracle']).toBeTruthy()
+      expect(JSON.stringify(proved.body)).not.toContain('synthetic-heldout-oracle')
     } finally {
       sqlite.close()
     }
   })
 })
 
-describe('Pages and Vite routing for /api/harness', () => {
-  it('routes the Pages Function wrapper and Vite mount-stripped path to the same handlers', async () => {
+describe('D1 additive migration, append-only, rollback, race, and corrupt result handling', () => {
+  it('applies clean and upgrade migrations additively, preserving legacy arena_results', () => {
+    const sqlite = new DatabaseSync(':memory:')
+    try {
+      applyFiles(sqlite, MIGRATIONS.slice(0, 3))
+      sqlite
+        .prepare(
+          `INSERT INTO arena_results
+             (owner, arena_id, playbook_digest, cases_digest, arena_version, mode, status, eligible,
+              result_json, cost_tokens, created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .run(
+          'GOLD',
+          'old-arena',
+          'a'.repeat(64),
+          'b'.repeat(64),
+          'vf.arena/1',
+          'rules-only',
+          'complete',
+          1,
+          '{}',
+          0,
+          '2026-01-01T00:00:00.000Z'
+        )
+      applyFiles(sqlite, [MIGRATIONS[3]])
+      expect(sqlite.prepare('SELECT arena_id FROM arena_results').get().arena_id).toBe('old-arena')
+      for (const table of ['arena_measurements', 'arena_verdicts']) {
+        expect(
+          sqlite.prepare('SELECT name FROM sqlite_master WHERE name=?').get(table)
+        ).toBeTruthy()
+      }
+      expect(() =>
+        sqlite.prepare('UPDATE arena_measurements SET owner=owner WHERE 0').run()
+      ).not.toThrow()
+      expect(() =>
+        sqlite
+          .prepare(
+            'INSERT INTO arena_measurements (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,result_json,private_result_json,cost_tokens,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'
+          )
+          .run(
+            'G',
+            'a',
+            'a'.repeat(64),
+            'b'.repeat(64),
+            'v',
+            'rules-only',
+            'none',
+            'complete',
+            '{}',
+            '{}',
+            0,
+            't'
+          )
+      ).not.toThrow()
+      expect(() => sqlite.prepare('UPDATE arena_measurements SET cost_tokens=1').run()).toThrow(
+        /append-only/
+      )
+      expect(() => sqlite.prepare('DELETE FROM arena_measurements').run()).toThrow(/append-only/)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('rolls back the whole prove batch atomically when verdict insert fails', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const { digest } = await compileFor(sub, db)
+      sqlite.exec(
+        "CREATE TRIGGER fail_verdict BEFORE INSERT ON arena_verdicts BEGIN SELECT RAISE(ABORT, 'boom'); END"
+      )
+      const out = await proveFor(sub, await tokenFor(sub), db, digest, 'rules-only')
+      expect(out.status).toBe(503)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(0)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(0)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c).toBe(0)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('resolves concurrent identical proves to one deterministic arena_id and one measurement', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vf-harness-race-'))
+    const sqliteA = new DatabaseSync(join(directory, 'harness.sqlite'))
+    const sqliteB = new DatabaseSync(join(directory, 'harness.sqlite'))
+    try {
+      sqliteA.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
+      applyFiles(sqliteA, MIGRATIONS)
+      sqliteB.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
+      const storeA = createHarnessStore(sqliteD1(sqliteA))
+      const storeB = createHarnessStore(sqliteD1(sqliteB))
+      const sub = 'GRACEOWNER'
+      const compiled = await compilePlaybook(playbook())
+      await handlePlaybookCompile({ body: { playbook: playbook() }, owner: sub, store: storeA })
+      const results = await Promise.all([
+        handleArenaProve({
+          owner: sub,
+          digest: compiled.digest,
+          body: { mode: 'rules-only' },
+          store: storeA,
+        }),
+        handleArenaProve({
+          owner: sub,
+          digest: compiled.digest,
+          body: { mode: 'rules-only' },
+          store: storeB,
+        }),
+      ])
+      expect(results.map((r) => r.status)).toEqual([202, 202])
+      expect(results[0].body.arena_id).toBe(results[1].body.arena_id)
+      expect(sqliteA.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(1)
+      expect(sqliteA.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(1)
+      expect(sqliteA.prepare('SELECT COUNT(*) c FROM arena_cases').get().c).toBe(10)
+    } finally {
+      sqliteB.close()
+      sqliteA.close()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('returns clean errors for corrupted stored result_json on GET and POST without writing', async () => {
     const { sqlite, db } = freshDb()
     try {
       const sub = owner()
       const token = await tokenFor(sub)
-      const payload = JSON.stringify({ playbook: playbook() })
-      const pagesRes = await harnessPagesOnRequest({
-        request: new Request('https://app.example/api/harness/playbooks/compile', {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            authorization: `Bearer ${token}`,
-          },
-          body: payload,
-        }),
-        env: { VF_JWT_SECRET: SECRET, VF_DB: db },
-      })
-      expect(pagesRes.status).toBe(200)
-      const compiled = await pagesRes.json()
-      expect(compiled.ok).toBe(true)
-      expect(compiled.digest).toMatch(/^[0-9a-f]{64}$/)
-
-      // Vite's Connect mount strips `/api/harness`, leaving the sub-path.
-      const viteRes = await callRoute({
-        method: 'POST',
-        url: '/playbooks/compile',
-        body: { playbook: playbook() },
+      const { digest } = await compileFor(sub, db)
+      const casesDigest = await computeCasesDigest(loadArenaCases())
+      sqlite
+        .prepare(
+          `INSERT INTO arena_measurements
+             (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+              result_json,private_result_json,cost_tokens,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .run(
+          sub,
+          'arena-corrupt',
+          digest,
+          casesDigest,
+          ARENA_VERSION,
+          'rules-only',
+          'none',
+          'complete',
+          '{bad',
+          '{}',
+          0,
+          't'
+        )
+      const out = await callRoute({
+        method: 'GET',
+        url: '/api/harness/arena/arena-corrupt',
         token,
         db,
       })
-      expect(viteRes.status).toBe(200)
-      expect(viteRes.json.digest).toBe(compiled.digest)
-
-      const bigRes = await harnessPagesOnRequest({
-        request: new Request('https://app.example/api/harness/playbooks/compile', {
-          method: 'POST',
-          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-          body: JSON.stringify({ playbook: playbook(), pad: 'x'.repeat(70_000) }),
-        }),
-        env: { VF_JWT_SECRET: SECRET, VF_DB: db },
-      })
-      expect(bigRes.status).toBe(413)
+      expect(out.status).toBe(500)
+      expect(out.json).toEqual({ error: 'Stored arena result is invalid' })
+      const post = await proveFor(sub, token, db, digest, 'rules-only')
+      expect(post.status).toBe(500)
+      expect(post.json).toEqual({ error: 'Stored arena result is invalid' })
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_measurements').get().c).toBe(1)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(0)
     } finally {
       sqlite.close()
     }

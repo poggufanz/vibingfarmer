@@ -1,17 +1,23 @@
-// Pure DI route logic for /api/harness. Owner always comes from the verified
-// SEP-10 JWT subject; request bodies never supply an owner or assessment.
-import { randomUUID } from 'node:crypto'
+// Pure DI route logic for /api/harness v2. Owner always comes from the verified
+// SEP-10 JWT subject; request bodies never supply owner, assessment, cases, or
+// model id. Measurements are immutable and comparator-independent; verdicts are
+// append-only records evaluated against the current active approved baseline.
 import {
   ARENA_DEFAULT_REPETITIONS,
   ARENA_MIN_REPETITIONS,
 } from '../../src/strategy/playbookDefaults.js'
 import { canonicalJson, compilePlaybook } from '../../src/strategy/playbookCompiler.js'
 import {
+  ARENA_GATE_VERSION,
   ARENA_VERSION,
+  ArenaModelUnavailableError,
+  computeArenaId,
   computeCasesDigest,
+  computeVerdict,
   createFakeModelAdapter,
   digestArenaCase,
   evaluateArena,
+  resolveModelId,
 } from '../../src/strategy/arena.js'
 import { loadArenaCases } from '../../src/strategy/arenaCases.js'
 
@@ -24,22 +30,17 @@ function validOwner(owner) {
   return typeof owner === 'string' && owner.startsWith('G') && owner.length > 1
 }
 
-function parseStoredPlaybook(row) {
+function parseJson(value) {
   try {
-    const parsed = JSON.parse(row.playbook_json)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-    return parsed
+    const parsed = JSON.parse(value)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
   } catch {
     return null
   }
 }
 
-function parseResult(row) {
-  try {
-    return JSON.parse(row.result_json)
-  } catch {
-    return null
-  }
+function parseStoredPlaybook(row) {
+  return parseJson(row.playbook_json)
 }
 
 function tooLarge(body) {
@@ -69,7 +70,10 @@ function proveModeFromBody(body) {
   }
   const keys = Object.keys(body)
   if (keys.some((k) => k !== 'mode')) {
-    return { ok: false, error: 'Prove body accepts only mode; results are computed on the server' }
+    return {
+      ok: false,
+      error: 'Prove body accepts only mode; model identity, cases, and results are server-derived',
+    }
   }
   const mode = body.mode ?? 'rules-only'
   if (!MODES.has(mode)) return { ok: false, error: 'Invalid arena mode' }
@@ -127,6 +131,198 @@ export async function handlePlaybookCompile({ body, owner, store, now = Date.now
   }
 }
 
+function participantIdForMode(mode) {
+  return mode === 'with-model' ? 'playbook-with-model' : 'rules-only'
+}
+
+function baselineMeasurementValid(row, { cases, mode }) {
+  if (!row || row.status !== 'complete') return null
+  const publicResult = parseJson(row.result_json)
+  const privateResult = parseJson(row.private_result_json)
+  if (!publicResult || !privateResult) return null
+  if (privateResult.playbookDigest !== row.playbook_digest) return null
+  if (privateResult.casesDigest !== row.cases_digest) return null
+  if (privateResult.arenaVersion !== row.arena_version) return null
+  if (privateResult.mode !== row.mode || privateResult.modelId !== row.model_id) return null
+  if (
+    !Number.isSafeInteger(privateResult.repetitions) ||
+    privateResult.repetitions < ARENA_MIN_REPETITIONS
+  )
+    return null
+  const participantId = participantIdForMode(mode)
+  const caseNets = {}
+  for (const arenaCase of cases) {
+    const rowCase = privateResult.cases?.[arenaCase.id]
+    if (!rowCase) return null
+    if (arenaCase.assessmentStatus !== 'assessed') {
+      if (rowCase.assessmentStatus === 'assessed') return null
+      continue
+    }
+    if (rowCase.assessmentStatus !== 'assessed') return null
+    const p = rowCase.participants?.[participantId]
+    if (!p || typeof p.derivedNetValue !== 'number' || !Number.isFinite(p.derivedNetValue)) {
+      return null
+    }
+    caseNets[arenaCase.id] = p.derivedNetValue
+  }
+  return { caseNets, privateResult }
+}
+
+async function resolveBaselineDescriptor({
+  store,
+  owner,
+  mode,
+  modelId,
+  candidateDigest,
+  casesDigest,
+  cases,
+}) {
+  let active = null
+  try {
+    active = await store.getActiveApprovedBaseline({ owner, mode })
+  } catch {
+    throw new Error('HARNESS_STORE')
+  }
+  if (!active) {
+    return {
+      kind: 'initial',
+      comparatorRef: 'initial',
+      comparatorDigest: null,
+      comparable: true,
+      self: false,
+      reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
+      caseNets: null,
+      costTokens: null,
+    }
+  }
+  if (active.digest === candidateDigest) {
+    return {
+      kind: 'approved',
+      comparatorRef: `version:${active.digest}`,
+      comparatorDigest: active.digest,
+      comparable: false,
+      self: true,
+      reasonCode: 'baseline_is_self',
+      caseNets: null,
+      costTokens: null,
+    }
+  }
+  let baselineRow = null
+  try {
+    baselineRow = await store.getMeasurementByKey({
+      owner,
+      playbookDigest: active.digest,
+      casesDigest,
+      arenaVersion: ARENA_VERSION,
+      mode,
+      modelId,
+    })
+  } catch {
+    throw new Error('HARNESS_STORE')
+  }
+  const valid = baselineMeasurementValid(baselineRow, { cases, mode })
+  if (!valid) {
+    return {
+      kind: 'approved',
+      comparatorRef: `version:${active.digest}`,
+      comparatorDigest: active.digest,
+      comparable: false,
+      self: false,
+      reasonCode: 'baseline_not_comparable',
+      caseNets: null,
+      costTokens: null,
+    }
+  }
+  return {
+    kind: 'approved',
+    comparatorRef: baselineRow.arena_id,
+    comparatorDigest: active.digest,
+    comparable: true,
+    self: false,
+    reasonCode: null,
+    caseNets: valid.caseNets,
+    costTokens: Number(baselineRow.cost_tokens),
+    baselinePrivate: valid.privateResult,
+  }
+}
+
+function parsedMeasurementRow(row) {
+  const measurement = parseJson(row.result_json)
+  const privateMeasurement = parseJson(row.private_result_json)
+  if (!measurement || !privateMeasurement) return null
+  if (
+    !privateMeasurement.cases ||
+    typeof privateMeasurement.cases !== 'object' ||
+    Array.isArray(privateMeasurement.cases)
+  ) {
+    return null
+  }
+  if (
+    measurement.mode !== row.mode ||
+    measurement.arenaVersion !== row.arena_version ||
+    privateMeasurement.mode !== row.mode ||
+    privateMeasurement.arenaVersion !== row.arena_version
+  ) {
+    return null
+  }
+  return { measurement, privateMeasurement }
+}
+
+function verdictFromRow(row) {
+  if (!row) return null
+  const parsed = parseJson(row.verdict_json)
+  if (!parsed) return null
+  return parsed
+}
+
+function combineResult(measurement, verdict, verdictStatus) {
+  const current = verdictStatus === 'current'
+  return {
+    ...measurement,
+    eligible: current ? verdict.eligible : false,
+    reasonCode: current ? verdict.reasonCode : 'needs_recomparison',
+    reasonCodes: current ? verdict.reasonCodes : ['needs_recomparison'],
+    gates: current ? verdict.gates : [],
+    verdictStatus,
+    verdict: current ? verdict : null,
+    comparison: {
+      ...measurement.comparison,
+      baselineKind: current ? verdict.baselineKind : null,
+      comparatorRef: current ? verdict.comparatorRef : null,
+      comparatorDigest: current ? verdict.comparatorDigest : null,
+      gateVersion: current ? verdict.gateVersion : null,
+      syntheticCaseCount: measurement.caseCounts?.synthetic || 0,
+      recordedCaseCount: measurement.caseCounts?.recorded || 0,
+      notAssessedCaseCount: measurement.caseCounts?.notAssessed || 0,
+      caseBasis: current ? verdict.caseBasis : null,
+      heldout: current ? verdict.heldout : null,
+    },
+    cost: {
+      ...measurement.cost,
+      ...(current && verdict.cost ? verdict.cost : {}),
+    },
+  }
+}
+
+function responseBody(row, measurement, verdict, verdictStatus, extra = {}) {
+  return {
+    arena_id: row.arena_id,
+    status: row.status,
+    mode: row.mode,
+    model_id: row.model_id,
+    verdict_status: verdictStatus,
+    eligible: verdictStatus === 'current' ? verdict.eligible === true : false,
+    verdict: verdictStatus === 'current' ? verdict : null,
+    result: combineResult(measurement, verdict, verdictStatus),
+    ...extra,
+  }
+}
+
+async function loadCasesForRequest({ cases, externalCases, recordedCases }) {
+  if (cases) return cases
+  return loadArenaCases({ extraCases: externalCases, recordedCases })
+}
+
 export async function handleArenaProve({
   owner,
   digest,
@@ -134,7 +330,7 @@ export async function handleArenaProve({
   store,
   cases,
   externalCases,
-  recordedObservations,
+  recordedCases,
   modelAdapter = createFakeModelAdapter(),
   repetitions = ARENA_DEFAULT_REPETITIONS,
   now = Date.now(),
@@ -168,147 +364,214 @@ export async function handleArenaProve({
 
   let casesList
   try {
-    casesList =
-      cases ??
-      loadArenaCases({
-        extraCases: externalCases,
-        recordedObservations,
-      })
+    casesList = await loadCasesForRequest({ cases, externalCases, recordedCases })
   } catch {
     return { status: 500, body: { error: 'Arena cases unavailable' } }
   }
   const casesDigest = await computeCasesDigest(casesList)
+  const modelId = resolveModelId(mode, modelAdapter)
 
+  let existingRow = null
   try {
-    const existing = await store.getArenaResultByKey({
+    existingRow = await store.getMeasurementByKey({
       owner,
       playbookDigest: digest,
       casesDigest,
       arenaVersion: ARENA_VERSION,
       mode,
+      modelId,
     })
-    if (existing) {
-      return {
-        status: 202,
-        body: {
-          arena_id: existing.arena_id,
-          status: existing.status,
-          mode: existing.mode,
-          eligible: existing.eligible === 1,
-          result: parseResult(existing),
-          idempotent: true,
-        },
-      }
-    }
   } catch {
     return { status: 503, body: { error: 'Harness store unavailable' } }
   }
 
-  let activeBaseline = null
-  try {
-    activeBaseline = await store.getLatestApprovedBaseline({ owner, mode })
-  } catch {
-    return { status: 503, body: { error: 'Harness store unavailable' } }
-  }
-
-  let result
-  try {
-    result = await evaluateArena({
-      playbook: storedPlaybook,
-      compilerVersion: version.compiler_version,
-      mode,
-      cases: casesList,
-      activeBaseline,
-      modelAdapter,
-      repetitions,
-      now,
-    })
-  } catch {
-    return { status: 500, body: { error: 'Arena evaluation failed' } }
-  }
-  if (result.playbookDigest !== digest) {
-    return { status: 409, body: { error: 'Playbook digest mismatch' } }
-  }
-
-  let caseRows
-  try {
-    caseRows = await Promise.all(
-      casesList.map(async (arenaCase) => ({
-        caseDigest: await digestArenaCase(arenaCase),
-        caseJson: canonicalJson(arenaCase),
-        source: arenaCase.source,
-        label: arenaCase.label,
-        split: arenaCase.split,
-      }))
-    )
-  } catch {
-    return { status: 500, body: { error: 'Arena cases unavailable' } }
-  }
-  const arenaId = randomUUID()
-  const createdAt = new Date(now).toISOString()
-  const costTokens =
-    mode === 'with-model' ? result.cost.withModelTokens : result.cost.rulesOnlyTokens
-  let saved
-  try {
-    saved = await store.saveArenaRun({
+  let arenaId
+  let evaluation = null
+  let measurement
+  let privateMeasurement
+  let costTokens
+  if (existingRow) {
+    const parsed = parsedMeasurementRow(existingRow)
+    if (!parsed) return { status: 500, body: { error: 'Stored arena result is invalid' } }
+    arenaId = existingRow.arena_id
+    measurement = parsed.measurement
+    privateMeasurement = parsed.privateMeasurement
+    costTokens = existingRow.cost_tokens
+  } else {
+    arenaId = await computeArenaId({
       owner,
-      arenaId,
       playbookDigest: digest,
       casesDigest,
       arenaVersion: ARENA_VERSION,
       mode,
-      status: 'complete',
-      eligible: result.eligible,
-      resultJson: JSON.stringify(result),
-      costTokens,
-      casesRows: caseRows,
-      eligibleEvent: result.eligible
-        ? { mode, actor: 'arena', reason: `arena gates passed (${result.chosen})` }
-        : null,
-      createdAt,
+      modelId,
     })
-  } catch {
-    return { status: 503, body: { error: 'Harness store unavailable' } }
-  }
-
-  if (!saved.inserted) {
     try {
-      const existing = await store.getArenaResultByKey({
+      evaluation = await evaluateArena({
+        playbook: storedPlaybook,
+        compilerVersion: version.compiler_version,
+        mode,
+        cases: casesList,
+        modelAdapter,
+        repetitions,
+        now,
+      })
+    } catch (err) {
+      if (err instanceof ArenaModelUnavailableError) {
+        return {
+          status: 503,
+          body: {
+            error: 'Model unavailable; retry later',
+            code: 'model_unavailable',
+            retryable: true,
+          },
+        }
+      }
+      return { status: 500, body: { error: 'Arena evaluation failed' } }
+    }
+    if (evaluation.playbookDigest !== digest) {
+      return { status: 409, body: { error: 'Playbook digest mismatch' } }
+    }
+    measurement = evaluation.measurement
+    privateMeasurement = evaluation.privateMeasurement
+    costTokens = evaluation.costTokens
+  }
+
+  let descriptor
+  try {
+    descriptor = await resolveBaselineDescriptor({
+      store,
+      owner,
+      mode,
+      modelId,
+      candidateDigest: digest,
+      casesDigest,
+      cases: casesList,
+    })
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  const verdict = computeVerdict({
+    measurement,
+    privateMeasurement,
+    baseline: descriptor,
+    gateVersion: ARENA_GATE_VERSION,
+  })
+  const createdAt = new Date(now).toISOString()
+
+  let caseRows = null
+  if (!existingRow) {
+    try {
+      caseRows = await Promise.all(
+        casesList.map(async (arenaCase) => ({
+          caseDigest: await digestArenaCase(arenaCase),
+          caseJson: canonicalJson(arenaCase),
+          source: arenaCase.source,
+          label: arenaCase.label,
+          split: arenaCase.split,
+        }))
+      )
+    } catch {
+      return { status: 500, body: { error: 'Arena cases unavailable' } }
+    }
+    let saved
+    try {
+      saved = await store.saveMeasurementAndVerdict({
+        owner,
+        arenaId,
+        playbookDigest: digest,
+        casesDigest,
+        arenaVersion: ARENA_VERSION,
+        mode,
+        modelId,
+        resultJson: JSON.stringify(measurement),
+        privateResultJson: JSON.stringify(privateMeasurement),
+        costTokens,
+        casesRows: caseRows,
+        verdict,
+        createdAt,
+      })
+    } catch {
+      return { status: 503, body: { error: 'Harness store unavailable' } }
+    }
+    // A racing identical request may have inserted the same deterministic tuple first.
+    let currentRow = null
+    try {
+      currentRow = await store.getMeasurementByKey({
         owner,
         playbookDigest: digest,
         casesDigest,
         arenaVersion: ARENA_VERSION,
         mode,
+        modelId,
       })
-      if (existing) {
-        return {
-          status: 202,
-          body: {
-            arena_id: existing.arena_id,
-            status: existing.status,
-            mode: existing.mode,
-            eligible: existing.eligible === 1,
-            result: parseResult(existing),
-            idempotent: true,
-          },
-        }
-      }
     } catch {
       return { status: 503, body: { error: 'Harness store unavailable' } }
     }
-    return { status: 503, body: { error: 'Harness store unavailable' } }
+    if (!currentRow) return { status: 503, body: { error: 'Harness store unavailable' } }
+    if (currentRow.arena_id !== arenaId) {
+      const parsed = parsedMeasurementRow(currentRow)
+      if (!parsed) return { status: 500, body: { error: 'Stored arena result is invalid' } }
+      measurement = parsed.measurement
+      privateMeasurement = parsed.privateMeasurement
+      arenaId = currentRow.arena_id
+    }
+    let storedVerdictRow = null
+    try {
+      storedVerdictRow = await store.getVerdictByKey({
+        arenaId,
+        comparatorRef: descriptor.comparatorRef,
+        gateVersion: ARENA_GATE_VERSION,
+      })
+    } catch {
+      return { status: 503, body: { error: 'Harness store unavailable' } }
+    }
+    const currentVerdict = verdictFromRow(storedVerdictRow) || verdict
+    return {
+      status: 202,
+      body: responseBody(currentRow, measurement, currentVerdict, 'current', {
+        idempotent: !saved.measurementInserted,
+        verdict_inserted: saved.verdictInserted,
+      }),
+    }
   }
 
+  // Existing immutable measurement: never recompute it. Verdicts are keyed by
+  // (arena_id, comparator_ref, gate_version); append one only when no verdict
+  // exists for the current comparator/gate. Returning to a previously seen
+  // comparator reuses its append-only verdict row.
+  let storedVerdictRow = null
+  let verdictInserted = false
+  try {
+    storedVerdictRow = await store.getVerdictByKey({
+      arenaId,
+      comparatorRef: descriptor.comparatorRef,
+      gateVersion: ARENA_GATE_VERSION,
+    })
+    if (!storedVerdictRow) {
+      const saved = await store.saveVerdict({
+        owner,
+        arenaId,
+        verdict,
+        createdAt,
+      })
+      verdictInserted = saved.verdictInserted
+      storedVerdictRow = await store.getVerdictByKey({
+        arenaId,
+        comparatorRef: descriptor.comparatorRef,
+        gateVersion: ARENA_GATE_VERSION,
+      })
+    }
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  const currentVerdict = verdictFromRow(storedVerdictRow) || verdict
   return {
     status: 202,
-    body: {
-      arena_id: arenaId,
-      status: 'complete',
-      mode,
-      eligible: result.eligible,
-      result,
-      idempotent: false,
-    },
+    body: responseBody(existingRow, measurement, currentVerdict, 'current', {
+      idempotent: true,
+      verdict_inserted: verdictInserted,
+    }),
   }
 }
 
@@ -318,22 +581,56 @@ export async function handleArenaRead({ owner, arenaId, store }) {
   if (!store) return { status: 503, body: { error: 'Harness store unavailable' } }
   let row
   try {
-    row = await store.getArenaResult({ owner, arenaId })
+    row = await store.getMeasurementById({ owner, arenaId })
   } catch {
     return { status: 503, body: { error: 'Harness store unavailable' } }
   }
   if (!row) return { status: 404, body: NOT_FOUND }
-  const result = parseResult(row)
-  if (!result) return { status: 500, body: { error: 'Stored arena result is invalid' } }
+  const parsed = parsedMeasurementRow(row)
+  if (!parsed) return { status: 500, body: { error: 'Stored arena result is invalid' } }
+
+  // Use only stored measurement case ids/assessment from private data so GET has no side effects.
+  const privateCases = parsed.privateMeasurement.cases || {}
+  const reconstructionCases = Object.entries(privateCases).map(([id, c]) => ({
+    id,
+    assessmentStatus: c.assessmentStatus === 'assessed' ? 'assessed' : 'not_assessed',
+  }))
+
+  let descriptor
+  try {
+    descriptor = await resolveBaselineDescriptor({
+      store,
+      owner,
+      mode: row.mode,
+      modelId: row.model_id,
+      candidateDigest: row.playbook_digest,
+      casesDigest: row.cases_digest,
+      cases: reconstructionCases,
+    })
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  let storedVerdictRow = null
+  try {
+    storedVerdictRow = await store.getVerdictByKey({
+      arenaId,
+      comparatorRef: descriptor.comparatorRef,
+      gateVersion: ARENA_GATE_VERSION,
+    })
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  const storedVerdict = verdictFromRow(storedVerdictRow)
+  if (storedVerdict) {
+    return {
+      status: 200,
+      body: responseBody(row, parsed.measurement, storedVerdict, 'current'),
+    }
+  }
   return {
     status: 200,
-    body: {
-      arena_id: row.arena_id,
-      status: row.status,
-      mode: row.mode,
-      eligible: row.eligible === 1,
-      created_at: row.created_at,
-      result,
-    },
+    body: responseBody(row, parsed.measurement, null, 'needs_recomparison', {
+      needs_recomparison: true,
+    }),
   }
 }

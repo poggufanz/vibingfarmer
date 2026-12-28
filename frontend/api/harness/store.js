@@ -1,9 +1,38 @@
-// D1 repository for /api/harness (migration 0014). Every table is append-only;
-// compile/prove writes use db.batch so a failure leaves no partial rows.
+// D1 repository for /api/harness (migrations 0014 + 0015). Measurements and
+// verdicts are separate append-only tables; compile/prove writes use db.batch
+// so a failure leaves no partial rows.
 export function createHarnessStore(db) {
   if (!db || typeof db.prepare !== 'function' || typeof db.batch !== 'function') return null
 
   const bound = (sql, args = []) => db.prepare(sql).bind(...args)
+
+  const measurementColumns = `owner, arena_id, playbook_digest, cases_digest, arena_version, mode,
+    model_id, status, result_json, private_result_json, cost_tokens, created_at`
+
+  function verdictStatement(verdict, owner, arenaId, createdAt) {
+    return bound(
+      `INSERT OR IGNORE INTO arena_verdicts
+         (arena_id, owner, comparator_ref, comparator_digest, gate_version,
+          eligible, reason_code, reason_codes_json, verdict_json,
+          synthetic_case_count, recorded_case_count, not_assessed_case_count, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        arenaId,
+        owner,
+        verdict.comparatorRef,
+        verdict.comparatorDigest ?? null,
+        verdict.gateVersion,
+        verdict.eligible ? 1 : 0,
+        verdict.reasonCode,
+        JSON.stringify(verdict.reasonCodes || []),
+        JSON.stringify(verdict),
+        verdict.syntheticCaseCount || 0,
+        verdict.recordedCaseCount || 0,
+        verdict.notAssessedCaseCount || 0,
+        createdAt,
+      ]
+    )
+  }
 
   return {
     async savePlaybookDraft({
@@ -42,44 +71,115 @@ export function createHarnessStore(db) {
         .first()
     },
 
-    async getArenaResult({ owner, arenaId }) {
+    async getActiveApprovedBaseline({ owner, mode }) {
+      // Active approved baseline = latest approved event for this owner+mode,
+      // unless that same digest has since been revoked/deprecated. Older
+      // approvals superseded by a newer approval are not considered active;
+      // draft/eligible events never satisfy the approved gate.
+      const approved = await db
+        .prepare(
+          `SELECT id, digest FROM playbook_status_events
+            WHERE owner = ? AND mode = ? AND status = 'approved'
+            ORDER BY id DESC LIMIT 1`
+        )
+        .bind(owner, mode)
+        .first()
+      if (!approved?.digest) return null
+      const inactive = await db
+        .prepare(
+          `SELECT id FROM playbook_status_events
+            WHERE owner = ? AND mode = ? AND digest = ? AND id > ?
+              AND status IN ('revoked', 'deprecated')
+            ORDER BY id DESC LIMIT 1`
+        )
+        .bind(owner, mode, approved.digest, approved.id)
+        .first()
+      if (inactive) return null
+      const version = await db
+        .prepare(
+          `SELECT digest, playbook_json, compiler_version
+             FROM playbook_versions WHERE owner = ? AND digest = ? LIMIT 1`
+        )
+        .bind(owner, approved.digest)
+        .first()
+      if (!version) return null
+      if (version.digest !== approved.digest) return null
+      let playbook
+      try {
+        playbook = JSON.parse(version.playbook_json)
+      } catch {
+        return null
+      }
+      return {
+        digest: approved.digest,
+        playbook,
+        compilerVersion: version.compiler_version,
+      }
+    },
+
+    async getMeasurementById({ owner, arenaId }) {
       return db
         .prepare(
-          `SELECT owner, arena_id, playbook_digest, cases_digest, arena_version, mode,
-                  status, eligible, result_json, cost_tokens, created_at
-             FROM arena_results WHERE owner = ? AND arena_id = ? LIMIT 1`
+          `SELECT ${measurementColumns} FROM arena_measurements
+            WHERE owner = ? AND arena_id = ? LIMIT 1`
         )
         .bind(owner, arenaId)
         .first()
     },
 
-    async getArenaResultByKey({ owner, playbookDigest, casesDigest, arenaVersion, mode }) {
+    async getMeasurementByKey({ owner, playbookDigest, casesDigest, arenaVersion, mode, modelId }) {
       return db
         .prepare(
-          `SELECT owner, arena_id, playbook_digest, cases_digest, arena_version, mode,
-                  status, eligible, result_json, cost_tokens, created_at
-             FROM arena_results
+          `SELECT ${measurementColumns} FROM arena_measurements
             WHERE owner = ? AND playbook_digest = ? AND cases_digest = ?
-              AND arena_version = ? AND mode = ?
+              AND arena_version = ? AND mode = ? AND model_id = ?
             LIMIT 1`
         )
-        .bind(owner, playbookDigest, casesDigest, arenaVersion, mode)
+        .bind(owner, playbookDigest, casesDigest, arenaVersion, mode, modelId)
         .first()
     },
 
-    async saveArenaRun({
+    async getVerdictByKey({ arenaId, comparatorRef, gateVersion }) {
+      return db
+        .prepare(
+          `SELECT arena_id, owner, comparator_ref, comparator_digest, gate_version,
+                  eligible, reason_code, reason_codes_json, verdict_json,
+                  synthetic_case_count, recorded_case_count, not_assessed_case_count, created_at
+             FROM arena_verdicts
+            WHERE arena_id = ? AND comparator_ref = ? AND gate_version = ?
+            LIMIT 1`
+        )
+        .bind(arenaId, comparatorRef, gateVersion)
+        .first()
+    },
+
+    async getLatestVerdict({ arenaId, owner }) {
+      return db
+        .prepare(
+          `SELECT arena_id, owner, comparator_ref, comparator_digest, gate_version,
+                  eligible, reason_code, reason_codes_json, verdict_json,
+                  synthetic_case_count, recorded_case_count, not_assessed_case_count, created_at
+             FROM arena_verdicts
+            WHERE arena_id = ? AND owner = ?
+            ORDER BY id DESC LIMIT 1`
+        )
+        .bind(arenaId, owner)
+        .first()
+    },
+
+    async saveMeasurementAndVerdict({
       owner,
       arenaId,
       playbookDigest,
       casesDigest,
       arenaVersion,
       mode,
-      status = 'complete',
-      eligible,
+      modelId,
       resultJson,
+      privateResultJson,
       costTokens,
       casesRows,
-      eligibleEvent,
+      verdict,
       createdAt,
     }) {
       const statements = []
@@ -93,13 +193,13 @@ export function createHarnessStore(db) {
           )
         )
       }
-      const resultIndex = statements.length
+      const measurementIndex = statements.length
       statements.push(
         bound(
-          `INSERT OR IGNORE INTO arena_results
+          `INSERT OR IGNORE INTO arena_measurements
              (owner, arena_id, playbook_digest, cases_digest, arena_version, mode,
-              status, eligible, result_json, cost_tokens, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              model_id, status, result_json, private_result_json, cost_tokens, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'complete', ?, ?, ?, ?)`,
           [
             owner,
             arenaId,
@@ -107,75 +207,26 @@ export function createHarnessStore(db) {
             casesDigest,
             arenaVersion,
             mode,
-            status,
-            eligible ? 1 : 0,
+            modelId,
             resultJson,
+            privateResultJson,
             costTokens,
             createdAt,
           ]
         )
       )
-      if (eligibleEvent) {
-        statements.push(
-          bound(
-            `INSERT OR IGNORE INTO playbook_status_events
-               (owner, digest, mode, status, actor, reason, evidence_tx, created_at)
-             VALUES (?, ?, ?, 'eligible', ?, ?, NULL, ?)`,
-            [
-              owner,
-              playbookDigest,
-              eligibleEvent.mode,
-              eligibleEvent.actor,
-              eligibleEvent.reason,
-              createdAt,
-            ]
-          )
-        )
-      }
+      const verdictIndex = statements.length
+      statements.push(verdictStatement(verdict, owner, arenaId, createdAt))
       const results = await db.batch(statements)
-      const changes = Number(results?.[resultIndex]?.meta?.changes || 0)
-      return { inserted: changes === 1 }
+      return {
+        measurementInserted: Number(results?.[measurementIndex]?.meta?.changes || 0) === 1,
+        verdictInserted: Number(results?.[verdictIndex]?.meta?.changes || 0) === 1,
+      }
     },
 
-    async getLatestApprovedBaseline({ owner, mode }) {
-      const approved = await db
-        .prepare(
-          `SELECT digest FROM playbook_status_events
-            WHERE owner = ? AND mode = ? AND status = 'approved'
-            ORDER BY id DESC LIMIT 1`
-        )
-        .bind(owner, mode)
-        .first()
-      if (!approved?.digest) return null
-      const version = await db
-        .prepare(
-          `SELECT digest, playbook_json, compiler_version
-             FROM playbook_versions WHERE owner = ? AND digest = ? LIMIT 1`
-        )
-        .bind(owner, approved.digest)
-        .first()
-      if (!version) return null
-      let playbook
-      try {
-        playbook = JSON.parse(version.playbook_json)
-      } catch {
-        return null
-      }
-      const result = await db
-        .prepare(
-          `SELECT arena_id, cost_tokens FROM arena_results
-            WHERE owner = ? AND playbook_digest = ? AND mode = ?
-            ORDER BY id DESC LIMIT 1`
-        )
-        .bind(owner, approved.digest, mode)
-        .first()
-      return {
-        digest: approved.digest,
-        playbook,
-        compilerVersion: version.compiler_version,
-        costTokens: result ? Number(result.cost_tokens) : null,
-        arenaId: result?.arena_id ?? null,
-      }
+    async saveVerdict({ owner, arenaId, verdict, createdAt }) {
+      const result = await db.batch([verdictStatement(verdict, owner, arenaId, createdAt)])
+      return { verdictInserted: Number(result?.[0]?.meta?.changes || 0) === 1 }
     },
   }
 }

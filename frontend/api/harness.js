@@ -3,6 +3,7 @@
 // verified JWT subject. Only G-account SEP-10 is supported today; VF Wallet
 // C-account owners are explicitly unsupported until a C-account proof exists.
 import { requireJwt } from './vf/_vfauth.js'
+import { durableRateLimit } from './durableRateLimit.js'
 import { createHarnessStore } from './harness/store.js'
 import { handleArenaProve, handleArenaRead, handlePlaybookCompile } from './harness/handler.js'
 
@@ -40,7 +41,9 @@ function harnessSubPath(req) {
   return pathname || '/'
 }
 
-export default async function harnessRoute(req, res) {
+export const HARNESS_RATE_LIMIT = Object.freeze({ max: 60, windowMs: 60_000, bucket: 'harness' })
+
+export default async function harnessRoute(req, res, { rateLimitImpl = durableRateLimit } = {}) {
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
@@ -49,11 +52,11 @@ export default async function harnessRoute(req, res) {
     return res.end('')
   }
 
-  const jwtPayload = await requireJwt(req, res, {
-    max: 60,
-    windowMs: 60_000,
-    bucket: 'harness',
-  })
+  // Durable/IP-aware limiter runs before JWT verification so invalid-token
+  // floods and cross-isolate bursts are bounded before signature work.
+  if (!(await rateLimitImpl(req, res, HARNESS_RATE_LIMIT))) return
+
+  const jwtPayload = await requireJwt(req, res)
   if (!jwtPayload) return
   const owner = jwtPayload.sub
   if (typeof owner !== 'string' || !owner.startsWith('G')) {
