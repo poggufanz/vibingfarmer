@@ -50,6 +50,18 @@ describe('Tahap 0 — legacy seed retirement migration', () => {
     subthreshold.helpful = 0
     subthreshold.harmful = 2
     subthreshold.evals = 2
+    const manualWithCounters = doc.rules.find((r) => r.id === 'mkt-signals-clear')
+    manualWithCounters.status = 'retired'
+    manualWithCounters.helpful = 1
+    manualWithCounters.harmful = 8
+    manualWithCounters.evals = 9
+    manualWithCounters.retirementReason = 'manual'
+    const manualAliasWithCounters = doc.rules.find((r) => r.id === 'rsk-gates-clear')
+    manualAliasWithCounters.status = 'retired'
+    manualAliasWithCounters.helpful = 0
+    manualAliasWithCounters.harmful = 7
+    manualAliasWithCounters.evals = 7
+    manualAliasWithCounters.retiredReason = 'manual'
     localStorage.setItem('yv_playbook_v2', JSON.stringify(doc))
 
     const rules = getRules()
@@ -74,6 +86,17 @@ describe('Tahap 0 — legacy seed retirement migration', () => {
     expect(weight('mkt-gas-affordable')).toBe(1.0)
     expect(rules.find((r) => r.id === 'yld-tvl-adequate').status).toBe('retired')
     expect(weight('yld-tvl-adequate')).toBe(0.5)
+    for (const id of ['mkt-signals-clear', 'rsk-gates-clear']) {
+      expect(rules.find((r) => r.id === id).status, id).toBe('retired')
+      expect(weight(id), id).toBe(0.5)
+      expect(allRuleIds(), id).not.toContain(id)
+      expect(rules.find((r) => r.id === id).legacyEvidence).toContainEqual(
+        expect.objectContaining({ status: 'retired', retirementReason: 'manual' })
+      )
+    }
+    expect(rules.find((r) => r.id === 'mkt-signals-clear').helpful).toBe(0)
+    expect(rules.find((r) => r.id === 'mkt-signals-clear').harmful).toBe(0)
+    expect(rules.find((r) => r.id === 'mkt-signals-clear').evals).toBe(0)
 
     const persisted = JSON.parse(localStorage.getItem('yv_playbook_v2'))
     expect(persisted.evidenceVersion).toBe(2)

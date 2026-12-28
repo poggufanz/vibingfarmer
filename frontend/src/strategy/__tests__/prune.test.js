@@ -89,4 +89,45 @@ describe('prunePass retirement safety', () => {
     const out = prunePass([rule({ origin: 'seed', helpful: 1, harmful: 6, evals: 7 })])
     expect(out[0]).toMatchObject({ status: 'retired', retirementReason: 'underperform' })
   })
+
+  it('never reactivates or overwrites a manual-retired seed with nonzero or harmful counters', () => {
+    const recovered = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        retirementReason: 'manual',
+        helpful: 2,
+        harmful: 0,
+        evals: 2,
+      }),
+    ])
+    expect(recovered[0]).toMatchObject({
+      status: 'retired',
+      retirementReason: 'manual',
+      helpful: 2,
+      harmful: 0,
+    })
+    const alias = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        retiredReason: 'manual',
+        helpful: 5,
+        harmful: 1,
+        evals: 6,
+      }),
+    ])
+    expect(alias[0]).toMatchObject({ status: 'retired', retiredReason: 'manual' })
+    const heavy = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        retirementReason: 'manual',
+        helpful: 0,
+        harmful: 10,
+        evals: 10,
+      }),
+    ])
+    expect(heavy[0]).toMatchObject({ status: 'retired', retirementReason: 'manual' })
+  })
 })

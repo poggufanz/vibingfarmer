@@ -40,9 +40,9 @@ function evidenceSnapshot(r) {
   const evals = Number(r.evals) || helpful + harmful
   if (!helpful && !harmful && !evals) return null
   const reason =
-    typeof r.retirementReason === 'string'
+    typeof r.retirementReason === 'string' && r.retirementReason
       ? r.retirementReason
-      : typeof r.retiredReason === 'string'
+      : typeof r.retiredReason === 'string' && r.retiredReason
         ? r.retiredReason
         : null
   return {
@@ -55,22 +55,37 @@ function evidenceSnapshot(r) {
   }
 }
 
-function explicitMetricRetirement(r) {
+const METRIC_RETIREMENT_REASONS = new Set(['underperform', 'underperforming', 'prune', 'pruned'])
+
+function explicitRetirementReason(rule) {
   const raw =
-    typeof r.retirementReason === 'string'
-      ? r.retirementReason
-      : typeof r.retiredReason === 'string'
-        ? r.retiredReason
+    typeof rule?.retirementReason === 'string'
+      ? rule.retirementReason
+      : typeof rule?.retiredReason === 'string'
+        ? rule.retiredReason
         : ''
-  return ['underperform', 'underperforming', 'prune', 'pruned'].includes(raw.toLowerCase())
+  return raw.trim().toLowerCase() || null
+}
+
+function explicitMetricRetirement(rule) {
+  const reason = explicitRetirementReason(rule)
+  return Boolean(reason && METRIC_RETIREMENT_REASONS.has(reason))
+}
+
+function explicitNonMetricRetirement(rule) {
+  const reason = explicitRetirementReason(rule)
+  return Boolean(reason && !METRIC_RETIREMENT_REASONS.has(reason))
 }
 
 function retiredByOldMetric(snapshot, rule) {
+  // An explicit non-metric reason (e.g. manual) always wins over old counters.
+  if (explicitNonMetricRetirement(rule)) return false
+  if (explicitMetricRetirement(rule)) return true
   const metricProof =
     snapshot &&
     snapshot.evals >= PRUNE_CFG.MIN_EVALS &&
     snapshot.harmful >= snapshot.helpful * PRUNE_CFG.HARM_RATIO
-  return Boolean(metricProof || explicitMetricRetirement(rule))
+  return Boolean(metricProof)
 }
 
 function archiveSeedEvidence(r, snapshotOverride = undefined) {

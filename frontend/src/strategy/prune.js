@@ -9,6 +9,20 @@
 
 export const PRUNE_CFG = { MIN_EVALS: 5, HARM_RATIO: 2 }
 
+const METRIC_RETIREMENT_REASONS = new Set(['underperform', 'underperforming', 'prune', 'pruned'])
+
+function manualRetirement(r) {
+  if (r?.status !== 'retired') return false
+  const raw =
+    typeof r.retirementReason === 'string'
+      ? r.retirementReason
+      : typeof r.retiredReason === 'string'
+        ? r.retiredReason
+        : ''
+  const reason = raw.trim().toLowerCase()
+  return Boolean(reason && !METRIC_RETIREMENT_REASONS.has(reason))
+}
+
 function underperforms(r, cfg) {
   return r.evals >= cfg.MIN_EVALS && r.harmful >= r.helpful * cfg.HARM_RATIO
 }
@@ -28,6 +42,10 @@ export function prunePass(rules, cfg = PRUNE_CFG) {
     if (!isSeed(r)) {
       // Candidate history is preserved; candidates are never active or reactivated.
       out.push(normalizeCandidate(r))
+    } else if (manualRetirement(r)) {
+      // Explicit manual retirement wins over counters: never overwrite the reason
+      // or reactivate the seed from recovered/underperforming metrics.
+      out.push(r)
     } else if (underperforms(r, cfg)) {
       out.push({ ...r, status: 'retired', retirementReason: 'underperform' }) // seed → retire
     } else if (
@@ -35,7 +53,7 @@ export function prunePass(rules, cfg = PRUNE_CFG) {
       (r.helpful > 0 || r.harmful > 0) &&
       r.helpful >= r.harmful
     ) {
-      const { retirementReason: _reason, ...rest } = r
+      const { retirementReason: _reason, retiredReason: _retiredReason, ...rest } = r
       out.push({ ...rest, status: 'active' }) // recovered → reactivate
     } else {
       out.push(r)
