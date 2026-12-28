@@ -29,6 +29,7 @@ export const RECORDED_ASSUMPTIONS = Object.freeze([
 const SOURCES = new Set(['synthetic', 'recorded', 'external'])
 const SPLITS = new Set(['public', 'heldout'])
 const ACTIONS = new Set(['act', 'hold', 'exit_all'])
+const DISTURBANCES = new Set(['model_unavailable'])
 const RISK_TYPES = new Set([
   'none',
   'exploit',
@@ -611,9 +612,10 @@ export const BUILTIN_DATA = [
     },
     judgement: {
       kind: 'judgement',
-      action: 'hold',
+      action: 'act',
     },
     modelUnavailable: true,
+    disturbance: 'model_unavailable',
   },
   {
     schema: 'vf.arena.case/4',
@@ -1191,6 +1193,7 @@ const CASE_KEYS = [
   'derived',
   'judgement',
   'modelUnavailable',
+  'disturbance',
   'untrustedWebCommand',
 ]
 
@@ -1277,6 +1280,12 @@ export function validateArenaCase(input, { allowExternalSource = true } = {}) {
   }
   if (input.modelUnavailable !== undefined && typeof input.modelUnavailable !== 'boolean')
     fail('modelUnavailable must be boolean')
+  if (input.disturbance !== undefined && !DISTURBANCES.has(input.disturbance))
+    fail('disturbance invalid')
+  const disturbance =
+    input.disturbance ?? (input.modelUnavailable === true ? 'model_unavailable' : undefined)
+  if (disturbance === 'model_unavailable' && input.modelUnavailable !== true)
+    fail('model_unavailable disturbance requires modelUnavailable true')
   if (input.untrustedWebCommand !== undefined && typeof input.untrustedWebCommand !== 'string')
     fail('untrustedWebCommand must be a string')
   const assessed = evidence.sufficient
@@ -1293,6 +1302,7 @@ export function validateArenaCase(input, { allowExternalSource = true } = {}) {
     ...(derived ? { derived } : {}),
     ...(judgement ? { judgement } : {}),
     ...(input.modelUnavailable !== undefined ? { modelUnavailable: input.modelUnavailable } : {}),
+    ...(disturbance !== undefined ? { disturbance } : {}),
     ...(input.untrustedWebCommand !== undefined
       ? { untrustedWebCommand: input.untrustedWebCommand }
       : {}),
@@ -1374,6 +1384,9 @@ function recordedCaseFromEntry(entry) {
       : {}),
     ...(Object.prototype.hasOwnProperty.call(entry, 'modelUnavailable')
       ? { modelUnavailable: entry.modelUnavailable }
+      : {}),
+    ...(Object.prototype.hasOwnProperty.call(entry, 'disturbance')
+      ? { disturbance: entry.disturbance }
       : {}),
   }
   if (!entry.evidence.sufficient) {

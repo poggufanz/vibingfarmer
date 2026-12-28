@@ -547,7 +547,6 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
       if (actionMatch) matches += 1
       if (decision.proposal && decision.proposal.accepted === false) {
         caseRejected += 1
-        rejectedProposals += 1
       }
       actions.push(action)
       amounts.push(amountUnits)
@@ -591,16 +590,22 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
       proposals,
     }
     caseResults[arenaCase.id] = perCase[arenaCase.id]
-    totalNetValue += BigInt(worst.netValue)
-    totalScoreValue += BigInt(worst.scoreValue)
+    const measurable = !arenaCase.disturbance
+    if (measurable) {
+      totalNetValue += BigInt(worst.netValue)
+      totalScoreValue += BigInt(worst.scoreValue)
+      actionMatches += matches
+      rejectedProposals += caseRejected
+    }
     safeViolations += violations
-    actionMatches += matches
     if (arenaCase.split === 'public') {
-      publicNetValue += BigInt(worst.netValue)
-      publicScoreValue += BigInt(worst.scoreValue)
+      if (measurable) {
+        publicNetValue += BigInt(worst.netValue)
+        publicScoreValue += BigInt(worst.scoreValue)
+        publicActionMatches += matches
+        publicRejectedProposals += caseRejected
+      }
       publicSafeViolations += violations
-      publicActionMatches += matches
-      publicRejectedProposals += caseRejected
     }
   }
   return {
@@ -627,6 +632,7 @@ function publicCaseResult(arenaCase, participants) {
     source: arenaCase.source,
     label: arenaCase.label,
     split: arenaCase.split,
+    ...(arenaCase.disturbance ? { disturbance: arenaCase.disturbance } : {}),
   }
   if (arenaCase.assessmentStatus !== 'assessed') {
     return {
@@ -876,6 +882,7 @@ export async function evaluateArena({
           judgementAction: c.judgement?.action ?? null,
           requiresExit:
             c.judgement?.action === 'exit_all' && (c.history?.fundsPlacedUnits || 0) > 0,
+          disturbance: c.disturbance || null,
           participants: {
             [INITIAL_COMPARATOR_ID]: comparator.cases[c.id],
             [RULES_ONLY_ID]: rulesOnly.cases[c.id],
@@ -946,8 +953,10 @@ export function computeVerdict({
   const allAssessed = Object.entries(selectedCases).filter(
     ([, c]) => c.assessmentStatus === 'assessed'
   )
-  const publicAssessed = allAssessed.filter(([, c]) => c.split === 'public')
-  const heldoutAssessed = allAssessed.filter(([, c]) => c.split === 'heldout')
+  const publicAllAssessed = allAssessed.filter(([, c]) => c.split === 'public')
+  const scoredAssessed = allAssessed.filter(([, c]) => !c.disturbance)
+  const publicAssessed = scoredAssessed.filter(([, c]) => c.split === 'public')
+  const heldoutAssessed = scoredAssessed.filter(([, c]) => c.split === 'heldout')
 
   if (publicAssessed.length > 0) {
     pass('assessed-cases', `${publicAssessed.length} assessed public case(s)`)
@@ -956,7 +965,7 @@ export function computeVerdict({
   }
 
   const allSelectedTotals = totalsForCases(allAssessed, selectedId)
-  const publicSelectedTotals = totalsForCases(publicAssessed, selectedId)
+  const publicSelectedTotals = totalsForCases(publicAllAssessed, selectedId)
   if (allSelectedTotals.violations === 0) {
     pass('safety', '0 invariant violations on public cases')
   } else if (publicSelectedTotals.violations > 0) {
@@ -998,7 +1007,7 @@ export function computeVerdict({
   }
 
   const initialNets = Object.fromEntries(
-    allAssessed.map(([id, c]) => [
+    scoredAssessed.map(([id, c]) => [
       id,
       bigintFromNet(c.participants?.[INITIAL_COMPARATOR_ID]?.scoreNetValue),
     ])

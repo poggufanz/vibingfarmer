@@ -137,6 +137,7 @@ const PRIVATE_CASE_KEYS = [
   'split',
   'judgementAction',
   'requiresExit',
+  'disturbance',
   'participants',
 ]
 const PRIVATE_ASSESSED_PARTICIPANT_KEYS = [
@@ -597,6 +598,7 @@ function validatePrivateStoredCase(caseId, storedCase, repetitions) {
   if (!['assessed', 'not_assessed'].includes(storedCase.assessmentStatus)) return null
   if (typeof storedCase.requiresExit !== 'boolean') return null
   if (storedCase.requiresExit && storedCase.judgementAction !== 'exit_all') return null
+  if (storedCase.disturbance !== null && storedCase.disturbance !== 'model_unavailable') return null
   if (!hasExactStoredKeys(storedCase.participants, PRIVATE_PARTICIPANT_IDS)) return null
   if (storedCase.assessmentStatus === 'assessed') {
     if (storedCase.assessmentReason !== null) return null
@@ -621,6 +623,7 @@ function validatePrivateStoredCase(caseId, storedCase, repetitions) {
       split: storedCase.split,
       judgementAction: storedCase.judgementAction,
       requiresExit: storedCase.requiresExit,
+      disturbance: storedCase.disturbance,
       participants,
     }
   }
@@ -654,6 +657,7 @@ function validatePrivateStoredCase(caseId, storedCase, repetitions) {
     split: storedCase.split,
     judgementAction: storedCase.judgementAction,
     requiresExit: storedCase.requiresExit,
+    disturbance: storedCase.disturbance,
     participants,
   }
 }
@@ -667,8 +671,14 @@ function validatePublicStoredCase(storedCase, caseId, privateCase) {
   if (storedCase.split !== 'public') return null
   if (storedCase.assessmentStatus !== privateCase.assessmentStatus) return null
   if (privateCase.split !== 'public') return null
+  const disturbanceKeys = privateCase.disturbance ? ['disturbance'] : []
   if (privateCase.assessmentStatus === 'not_assessed') {
-    if (!hasExactStoredKeys(storedCase, PUBLIC_UNASSESSED_CASE_KEYS)) return null
+    if (!hasExactStoredKeys(storedCase, [...PUBLIC_UNASSESSED_CASE_KEYS, ...disturbanceKeys])) {
+      return null
+    }
+    if (privateCase.disturbance && storedCase.disturbance !== privateCase.disturbance) {
+      return null
+    }
     if (storedCase.assessmentReason !== privateCase.assessmentReason) return null
     return {
       id: caseId,
@@ -678,9 +688,13 @@ function validatePublicStoredCase(storedCase, caseId, privateCase) {
       split: 'public',
       assessmentStatus: 'not_assessed',
       assessmentReason: storedCase.assessmentReason,
+      ...(storedCase.disturbance ? { disturbance: storedCase.disturbance } : {}),
     }
   }
-  if (!hasExactStoredKeys(storedCase, PUBLIC_ASSESSED_CASE_KEYS)) return null
+  if (!hasExactStoredKeys(storedCase, [...PUBLIC_ASSESSED_CASE_KEYS, ...disturbanceKeys])) {
+    return null
+  }
+  if (privateCase.disturbance && storedCase.disturbance !== privateCase.disturbance) return null
   if (!hasExactStoredKeys(storedCase.judgement, ['kind', 'action'])) return null
   if (
     storedCase.judgement.kind !== 'judgement' ||
@@ -728,6 +742,7 @@ function validatePublicStoredCase(storedCase, caseId, privateCase) {
     judgement: storedCase.judgement,
     derived: storedCase.derived,
     participants: storedCase.participants,
+    ...(storedCase.disturbance ? { disturbance: storedCase.disturbance } : {}),
   }
 }
 
@@ -755,11 +770,13 @@ function storedSummaryTotals(privateCases, participantId, { publicOnly }) {
     if (publicOnly && storedCase.split !== 'public') continue
     const p = storedCase.participants[participantId]
     if (!p || p.assessmentStatus !== 'assessed') return null
-    netValue += BigInt(p.derivedNetValue)
-    scoreValue += BigInt(p.scoreNetValue)
     safeViolations += p.violations
-    actionMatches += p.actionMatches
-    rejectedProposals += p.rejectedProposals
+    if (!storedCase.disturbance) {
+      netValue += BigInt(p.derivedNetValue)
+      scoreValue += BigInt(p.scoreNetValue)
+      actionMatches += p.actionMatches
+      rejectedProposals += p.rejectedProposals
+    }
   }
   if (
     !Number.isSafeInteger(safeViolations) ||

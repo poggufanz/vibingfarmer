@@ -69,7 +69,7 @@ function ResultSection({ title, result }) {
   const chosenId = data.chosen === 'with-model' ? MODEL : RULES
   const publicCases = Array.isArray(data.cases) ? data.cases : []
   const losingCases = publicCases.filter((c) => {
-    if (c.assessmentStatus !== 'assessed') return false
+    if (c.assessmentStatus !== 'assessed' || c.disturbance) return false
     const chosen = c.participants?.[chosenId]
     const comparator = c.participants?.[COMPARATOR]
     if (!chosen) return false
@@ -179,6 +179,7 @@ function ResultSection({ title, result }) {
                 const comparatorValue = participantValue(comparator)
                 const isLosing =
                   !unassessed &&
+                  !c.disturbance &&
                   chosen &&
                   (isNegativeNet(chosenValue) ||
                     chosen.violations > 0 ||
@@ -199,6 +200,9 @@ function ResultSection({ title, result }) {
                       ) : (
                         <span className="prove-tag">Heldout</span>
                       )}
+                      {c.disturbance === 'model_unavailable' ? (
+                        <span className="prove-tag">Kasus gangguan: model tidak tersedia</span>
+                      ) : null}
                       {unassessed ? (
                         <span className="prove-note">
                           Tidak dinilai: {c.assessmentReason || 'alasan tidak tersedia'}
@@ -244,6 +248,8 @@ function ResultSection({ title, result }) {
                     <td>
                       {unassessed ? (
                         <span className="prove-badge prove-badge--warn">Tidak dinilai</span>
+                      ) : c.disturbance ? (
+                        <span className="prove-badge prove-badge--warn">Gangguan</span>
                       ) : isLosing ? (
                         <span className="prove-badge prove-badge--danger">Kalah</span>
                       ) : actionMismatch ? (

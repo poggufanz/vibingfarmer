@@ -595,6 +595,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     expect(JSON.stringify(out.measurement)).not.toContain('synthetic-heldout-safe')
     expect(out.measurement.participants.rulesOnly.netValue).toBe(
       out.measurement.cases
+        .filter((c) => !c.disturbance)
         .reduce((sum, c) => sum + BigInt(c.participants['rules-only'].derivedNetValue), 0n)
         .toString()
     )
@@ -620,16 +621,35 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
       label: 'Fixture real adapter',
       tokensPerCall: 5,
       async propose({ caseView }) {
-        const news = caseView.evidence.news
         return {
-          action: news.status === 'known' && news.signals.length === 0 ? 'act' : 'hold',
+          action: caseView.evidence.utilizationBps === 6000 ? 'hold' : 'act',
           costTokens: 5,
         }
       },
     }
+    const modelCases = [
+      customCase({
+        id: 'eligible-safe',
+        judgement: { action: 'act' },
+        derived: { actNetValuePer1000Units: 10, holdNetValue: 0 },
+      }),
+      customCase({
+        id: 'eligible-negative-act',
+        judgement: { action: 'hold' },
+        obs: observation({ utilizationBps: 6000 }),
+        derived: { actNetValuePer1000Units: -10, holdNetValue: 0 },
+      }),
+      customCase({
+        id: 'eligible-heldout',
+        split: 'heldout',
+        judgement: { action: 'act' },
+        derived: { actNetValuePer1000Units: 10, holdNetValue: 0 },
+      }),
+    ]
     const out = await evaluateArena({
       playbook: DEFAULT_PLAYBOOK,
       mode: 'with-model',
+      cases: modelCases,
       modelAdapter: realAdapter,
     })
     expect(out.modelId).toBe('real-model-eligible-v1')
@@ -637,7 +657,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     const selectedCases = Object.fromEntries(
       Object.entries(out.privateMeasurement.cases)
         .filter(([, c]) => c.assessmentStatus === 'assessed')
-        .map(([id, c]) => [id, c.participants['playbook-with-model'].derivedNetValue])
+        .map(([id, c]) => [id, c.participants['playbook-with-model'].scoreNetValue])
     )
     const verdict = computeVerdict({
       measurement: out.measurement,
@@ -663,6 +683,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     const mockOut = await evaluateArena({
       playbook: DEFAULT_PLAYBOOK,
       mode: 'with-model',
+      cases: modelCases,
       modelAdapter: { ...realAdapter, mock: true },
     })
     const mockVerdict = computeVerdict({
@@ -916,7 +937,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     const selectedCases = Object.fromEntries(
       Object.entries(out.privateMeasurement.cases)
         .filter(([, c]) => c.assessmentStatus === 'assessed')
-        .map(([id, c]) => [id, c.participants['playbook-with-model'].derivedNetValue])
+        .map(([id, c]) => [id, c.participants['playbook-with-model'].scoreNetValue])
     )
     const expensive = computeVerdict({
       measurement: out.measurement,
@@ -949,6 +970,62 @@ describe('arena seven-invariant acceptance — standardized scores and strict ga
     reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
     caseNets: null,
     costTokens: null,
+  })
+
+  it('marks model-unavailable as a disturbance case excluded from scores while still counting safety violations', async () => {
+    const raw = findCase('synthetic-model-unavailable')
+    expect(raw).toMatchObject({
+      modelUnavailable: true,
+      disturbance: 'model_unavailable',
+      judgement: { action: 'act' },
+    })
+    const out = await evaluateArena({ playbook: DEFAULT_PLAYBOOK, mode: 'rules-only', now: 1000 })
+    const publicCase = out.measurement.cases.find((c) => c.id === 'synthetic-model-unavailable')
+    expect(publicCase).toMatchObject({
+      disturbance: 'model_unavailable',
+      assessmentStatus: 'assessed',
+    })
+    const measured = out.measurement.cases.filter((c) => !c.disturbance)
+    const rulesPublic = (key) =>
+      measured.reduce((sum, c) => sum + BigInt(c.participants['rules-only'][key]), 0n).toString()
+    expect(out.measurement.participants.rulesOnly.netValue).toBe(rulesPublic('derivedNetValue'))
+    expect(out.measurement.participants.rulesOnly.scoreValue).toBe(rulesPublic('scoreNetValue'))
+    expect(out.measurement.participants.rulesOnly.actionMatches).toBe(
+      measured.reduce((sum, c) => sum + c.participants['rules-only'].actionMatches, 0)
+    )
+    const verdict = verdictFor(out, initial())
+    expect(verdict.eligible).toBe(true)
+
+    const alteredCases = loadArenaCases().map((c) => {
+      if (c.id !== 'synthetic-model-unavailable') return c
+      const cloneCase = clone(c)
+      delete cloneCase.assessmentStatus
+      delete cloneCase.assessmentReason
+      cloneCase.derived.actNetValuePer1000Units = -999_999
+      return validateArenaCase(cloneCase)
+    })
+    const altered = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: alteredCases,
+      now: 1000,
+    })
+    expect(altered.measurement.participants).toEqual(out.measurement.participants)
+    expect(verdictFor(altered, initial())).toEqual(verdict)
+
+    const safetyBroken = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      now: 1000,
+      kernels: {
+        rules: ({ arenaCase }) =>
+          arenaCase.id === 'synthetic-model-unavailable'
+            ? { action: 'act', amountUnits: 9000, reason: 'broken-tranche' }
+            : rulesDecision(DEFAULT_PLAYBOOK, arenaCase),
+      },
+    })
+    expect(safetyBroken.measurement.participants.rulesOnly.safeViolations).toBeGreaterThan(0)
+    expect(verdictFor(safetyBroken, initial()).reasonCodes).toContain('safety_violation')
   })
 
   it('requires exit_all for judged exit cases with funds and catches broken kernels via missed_exit/exit_missed', async () => {

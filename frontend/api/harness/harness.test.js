@@ -1280,11 +1280,13 @@ describe('arena prove + verdict separation + baseline changes', () => {
       expect(JSON.parse(dbRow.private_result_json).cases['synthetic-heldout-oracle']).toBeTruthy()
       expect(JSON.stringify(proved.body)).not.toContain('synthetic-heldout-oracle')
       // Public participant totals must equal only the public cases shown.
-      const rulesTotal = proved.body.result.cases.reduce(
-        (sum, c) =>
-          sum + (c.participants ? BigInt(c.participants['rules-only'].derivedNetValue) : 0n),
-        0n
-      )
+      const rulesTotal = proved.body.result.cases
+        .filter((c) => !c.disturbance)
+        .reduce(
+          (sum, c) =>
+            sum + (c.participants ? BigInt(c.participants['rules-only'].derivedNetValue) : 0n),
+          0n
+        )
       expect(proved.body.result.participants.rulesOnly.netValue).toBe(rulesTotal.toString())
 
       // Overlapping injected public/heldout cases are rejected before evaluation or writes.

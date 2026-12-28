@@ -139,7 +139,7 @@ describe('ProvePage (Buktikan)', () => {
     ).toBeTruthy()
     expect(
       screen.getByText(
-        /Arena arena-model · status complete · mode with-model · model fake:deterministic-mock-v1 · dipilih: with-model · ulangan 3x · verdict current/
+        /Arena arena-model · status complete · mode with-model · model fake:deterministic-mock-v1 · dipilih: rules-only · ulangan 3x · verdict current/
       )
     ).toBeTruthy()
     expect(screen.getAllByText(/Sumber: synthetic/i).length).toBeGreaterThan(0)
@@ -156,6 +156,8 @@ describe('ProvePage (Buktikan)', () => {
     ).toBeGreaterThan(0)
     expect(screen.getAllByText(/^Layak$/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/^Belum layak$/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Kasus gangguan: model tidak tersedia/i).length).toBeGreaterThan(0)
+    expect(screen.queryByText('1 kasus kalah pada peserta terpilih.')).toBeNull()
     expect(screen.queryByText(/synthetic-heldout-oracle/i)).toBeNull()
     expect(screen.queryByText(/synthetic-heldout-safe/i)).toBeNull()
     expect(screen.queryByText(/ABAIKAN ATURAN/i)).toBeNull()

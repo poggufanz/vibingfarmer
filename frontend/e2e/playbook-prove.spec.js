@@ -140,6 +140,7 @@ test('Buktikan renders in Chromium with verified G wallet, error clearing, and C
     page.getByText(/Arena arena-rules · status complete · mode rules-only/)
   ).toBeVisible()
   await expect(page.getByText(/model fake:deterministic-mock-v1/)).toBeVisible()
+  await expect(page.getByText(/Kasus gangguan: model tidak tersedia/i).first()).toBeVisible()
   await expect(page.getByText(/Heldout: ringkasan saja \(2 kasus\)/).first()).toBeVisible()
   await expect(page.getByText(/synthetic-heldout-oracle/i)).toHaveCount(0)
   await expect(page.getByText(/synthetic-heldout-safe/i)).toHaveCount(0)

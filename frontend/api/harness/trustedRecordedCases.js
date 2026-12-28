@@ -78,6 +78,7 @@ export async function loadTrustedRecordedEntries({
       ...(mapping.modelUnavailable !== undefined
         ? { modelUnavailable: mapping.modelUnavailable }
         : {}),
+      ...(mapping.disturbance !== undefined ? { disturbance: mapping.disturbance } : {}),
     })
   }
   return entries
