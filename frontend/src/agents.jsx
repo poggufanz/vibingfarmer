@@ -1072,6 +1072,21 @@ const agoLabel = (ts, now) => {
   return `${Math.floor(s / 3600)}h ago`
 }
 
+const executionStatusOf = (r) => {
+  if (typeof r?.execution?.status === 'string') return r.execution.status
+  if (r?.verdict === 'keep') return r?.txHash ? 'submitted' : 'not_executed'
+  return null
+}
+
+const executionNodeClass = (r) => {
+  if (!r || r.verdict !== 'keep') return ''
+  const status = executionStatusOf(r)
+  if (status === 'submitted' || status === 'confirmed') return 'highlighted-ok'
+  if (status === 'failed') return 'highlighted-danger'
+  if (status === 'not_executed') return 'highlighted-warn'
+  return ''
+}
+
 const loopRowDetail = (r) => {
   const rules = (r.citedRules || []).join(', ')
   if (r.verdict === 'crash') return r.error || 'Crashed. The loop recovered.'
@@ -1079,8 +1094,21 @@ const loopRowDetail = (r) => {
     return `${displayLabel(r.gate, 'Gate')}: ${r.reason || 'Blocked before council'}. AI was not called.`
   if (r.verdict === 'discard')
     return `${r.reason || 'Council declined'}${rules ? `, ${rules}` : ''}`
-  if (r.verdict === 'keep')
-    return `Score ${r.score ?? '--'}, ${rules || '--'}, tx ${(r.txHash || '').slice(0, 10)}…`
+  if (r.verdict === 'keep') {
+    const status = executionStatusOf(r)
+    const base = `Score ${r.score ?? '--'}, ${rules || '--'}`
+    if (status === 'failed') {
+      const detail = r.execution?.error ? `: ${r.execution.error}` : ''
+      return `${base}, execution failed${detail}`
+    }
+    if (status === 'not_executed' || status == null) return `${base}, not executed`
+    if (status === 'submitted' || status === 'confirmed') {
+      const hash = r.txHash || r.execution?.txHash || ''
+      const tx = hash ? `, tx ${hash.slice(0, 10)}…` : ''
+      return `${base}, ${status}${tx}`
+    }
+    return `${base}, execution ${status}`
+  }
   return `Observed market: ${displayLabel(r.turbulence, 'Calm')}. No action needed.`
 }
 
@@ -1123,7 +1151,10 @@ const LoopStatusPanel = ({
       : 0
   const lastTs = rows && rows.length ? rows[0].ts : null
   const activeIdx = LOOP_PHASES.indexOf(phase)
-  const latestVerdict = rows && rows.length ? rows[0].verdict : null
+  const latestRow = rows && rows.length ? rows[0] : null
+  const latestVerdict = latestRow ? latestRow.verdict : null
+  const latestExecutionClass = executionNodeClass(latestRow)
+  const latestExecutionOk = latestExecutionClass === 'highlighted-ok'
 
   return (
     <div className={`loop-status embedded ${running ? 'is-running' : 'is-stopped'}`}>
@@ -1357,7 +1388,7 @@ const LoopStatusPanel = ({
 
         {/* Stage 5: Execute */}
         <div
-          className={`vf-flowchart-node execute ${phase === 'execute' ? 'active' : cycling && activeIdx > 4 ? 'active-done' : ''} ${!cycling && latestVerdict === 'keep' ? 'highlighted-ok' : ''}`}
+          className={`vf-flowchart-node execute ${phase === 'execute' ? 'active' : cycling && activeIdx > 4 ? 'active-done' : ''} ${!cycling ? latestExecutionClass : ''}`}
           style={{ gridRow: 1, gridColumn: 9 }}
           title="Executes on-chain rebalances and deposit swaps"
         >
@@ -1380,7 +1411,7 @@ const LoopStatusPanel = ({
 
         {/* Arrow 5 */}
         <div
-          className={`vf-flowchart-arrow ${running && activeIdx > 4 && latestVerdict === 'keep' && (phase === 'reflect' || activeIdx > 5) ? 'active' : ''}`}
+          className={`vf-flowchart-arrow ${running && activeIdx > 4 && latestExecutionOk && (phase === 'reflect' || activeIdx > 5) ? 'active' : ''}`}
           style={{ gridRow: 1, gridColumn: 10 }}
         >
           <RouteArrowMark px="1em" />
@@ -1388,7 +1419,7 @@ const LoopStatusPanel = ({
 
         {/* Stage 6: Reflect */}
         <div
-          className={`vf-flowchart-node reflect ${phase === 'reflect' ? 'active' : ''} ${!cycling && latestVerdict === 'keep' ? 'highlighted-ok' : ''}`}
+          className={`vf-flowchart-node reflect ${phase === 'reflect' ? 'active' : ''} ${!cycling ? latestExecutionClass : ''}`}
           style={{ gridRow: 1, gridColumn: 11 }}
           title="Saves memory logs and refines future strategy runs"
         >
@@ -1472,7 +1503,11 @@ const LoopStatusPanel = ({
 
                   <div className="loop-rows" style={{ maxHeight: 380, overflowY: 'auto' }}>
                     {(rows || []).map((r, i) => (
-                      <div className="loop-row" key={r.ts || i}>
+                      <div
+                        className="loop-row"
+                        key={r.ts || i}
+                        data-execution={executionStatusOf(r) || 'none'}
+                      >
                         <span className="loop-row-num">#{String(r.cycle).padStart(2, '0')}</span>
                         <span className={`loop-badge ${r.verdict}`}>
                           {r.verdict === 'idle' ? 'Observe' : displayLabel(r.verdict)}
@@ -1604,6 +1639,7 @@ const DecisionLogPanel = ({ rows, summary }) => {
 
 export {
   LoopStatusPanel,
+  loopRowDetail,
   DecisionLogPanel,
   AgentGraph,
   AgentTiles,
