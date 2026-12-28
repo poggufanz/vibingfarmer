@@ -18,8 +18,12 @@ const DEFAULT_PROVIDER = Object.freeze({
 
 function normalizeProtocol(protocol) {
   if (typeof protocol !== 'string') return 'unknown'
-  const cleaned = protocol
-    .replace(/[\u0000-\u001f\u007f]/g, '')
+  const cleaned = Array.from(protocol)
+    .filter((character) => {
+      const code = character.charCodeAt(0)
+      return code >= 32 && code !== 127
+    })
+    .join('')
     .trim()
     .slice(0, 80)
   return cleaned || 'unknown'
