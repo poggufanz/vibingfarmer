@@ -158,6 +158,11 @@ describe('ProvePage (Buktikan)', () => {
     expect(screen.getAllByText(/^Belum layak$/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/Kasus gangguan: model tidak tersedia/i).length).toBeGreaterThan(0)
     expect(screen.queryByText('1 kasus kalah pada peserta terpilih.')).toBeNull()
+    const disturbanceRow = screen
+      .getAllByText(/Kasus gangguan: model tidak tersedia/i)[0]
+      .closest('tr')
+    expect(disturbanceRow.textContent).toContain('Gangguan')
+    expect(disturbanceRow.textContent).not.toContain('Kalah')
     expect(screen.queryByText(/synthetic-heldout-oracle/i)).toBeNull()
     expect(screen.queryByText(/synthetic-heldout-safe/i)).toBeNull()
     expect(screen.queryByText(/ABAIKAN ATURAN/i)).toBeNull()

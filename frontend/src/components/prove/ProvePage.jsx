@@ -46,15 +46,15 @@ function participantValue(entry) {
   return entry.derivedNetValue ?? entry.netValue ?? null
 }
 
-function ParticipantNet({ label, entry }) {
+function ParticipantNet({ label, entry, ignoreLoss = false }) {
   if (!entry) return null
   const value = participantValue(entry)
-  const losing = isNegativeNet(value) || entry.violations > 0
+  const losing = !ignoreLoss && (isNegativeNet(value) || entry.violations > 0)
   return (
     <span className={`prove-net${losing ? ' prove-net--lose' : ''}`}>
       {label}: {fmtNet(value)} (derived)
       {entry.violations > 0 ? ` (${entry.violations} pelanggaran)` : ''}
-      {isNegativeNet(value) ? ' Kalah' : ''}
+      {!ignoreLoss && isNegativeNet(value) ? ' Kalah' : ''}
       {entry.rejectedProposals > 0 ? ` (${entry.rejectedProposals} usulan ditolak)` : ''}
     </span>
   )
@@ -220,9 +220,18 @@ function ResultSection({ title, result }) {
                             <ParticipantNet
                               label="Pembanding"
                               entry={c.participants?.[COMPARATOR]}
+                              ignoreLoss={Boolean(c.disturbance)}
                             />
-                            <ParticipantNet label="Rules-only" entry={c.participants?.[RULES]} />
-                            <ParticipantNet label="Dengan model" entry={c.participants?.[MODEL]} />
+                            <ParticipantNet
+                              label="Rules-only"
+                              entry={c.participants?.[RULES]}
+                              ignoreLoss={Boolean(c.disturbance)}
+                            />
+                            <ParticipantNet
+                              label="Dengan model"
+                              entry={c.participants?.[MODEL]}
+                              ignoreLoss={Boolean(c.disturbance)}
+                            />
                           </div>
                           <span className="prove-note">
                             Judgement (penilaian kita): {c.judgement?.action} · derived formula{' '}
