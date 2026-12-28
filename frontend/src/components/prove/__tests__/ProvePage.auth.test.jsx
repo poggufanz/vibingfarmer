@@ -79,17 +79,19 @@ describe('ProvePage real walletSign boundary and busy handling', () => {
     render(<ProvePage api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
     fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
-    expect(screen.getByText(/^Verified via SEP-10: GOWNER\.\.\.R123$/)).toBeTruthy()
+    expect(screen.getByText(/^Signed in with SEP-10: GOWNER\.\.\.R123$/)).toBeTruthy()
 
     walletKit.getUserAddress.mockResolvedValueOnce('CACCOUNTVF')
     fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/C account/i))
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toMatch(/Accounts starting with C/i)
+    )
     expect(screen.getByRole('alert').textContent).toMatch(/not supported/i)
     expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
-    expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
+    expect(screen.queryByText(/^Signed in with SEP-10:/)).toBeNull()
     expect(screen.queryByText(/GOWNER/)).toBeNull()
     expect(
-      screen.getByText(/VF Wallet \(C account\) is not supported for SEP-10; not verified\./)
+      screen.getByText('Accounts starting with C cannot sign SEP-10 challenges yet.')
     ).toBeTruthy()
     expect(api.signIn).toHaveBeenCalledTimes(1)
   })
@@ -106,9 +108,9 @@ describe('ProvePage real walletSign boundary and busy handling', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/User rejected/))
     expect(screen.queryByText(/GOWNER/)).toBeNull()
-    expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
+    expect(screen.queryByText(/^Signed in with SEP-10:/)).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
-    expect(screen.getByText(/Not connected\./i)).toBeTruthy()
+    expect(screen.getByText(/Connect a wallet address starting with G/)).toBeTruthy()
   })
 
   it('direct initial C account is rejected by real walletSign before signIn', async () => {
@@ -118,10 +120,10 @@ describe('ProvePage real walletSign boundary and busy handling', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/not supported/i))
     expect(api.signIn).not.toHaveBeenCalled()
-    expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
+    expect(screen.queryByText(/^Signed in with SEP-10:/)).toBeNull()
     expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
     expect(
-      screen.getByText(/VF Wallet \(C account\) is not supported for SEP-10; not verified\./)
+      screen.getByText('Accounts starting with C cannot sign SEP-10 challenges yet.')
     ).toBeTruthy()
   })
 

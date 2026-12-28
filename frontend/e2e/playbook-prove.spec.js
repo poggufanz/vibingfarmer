@@ -11,9 +11,14 @@ const clone = (value) => JSON.parse(JSON.stringify(value))
 const INDONESIAN_RESIDUE =
   /\b(Buktikan|Jalankan|Bukti|Dengan|Kalah|Layak|Belum|Gangguan|Tidak|dinilai|Cocok|Aman|Gagal|Lulus|Pembanding|Sumber|Biaya|Gerbang|Kasus|ringkasan|ulangan|dipilih|pelanggaran|usulan|ditolak|ditandai|terukur|terverifikasi|terhubung|dompet|akun|tidak valid|belum didukung|Pool penuh|Oracle menyimpang|RPC mati|Bukti basi|Berita berisi perintah|Peluang aman|Berita risiko diketahui|Model tidak tersedia|Heldout aman|Masuk pelan|Bunga pinjaman|Tunda masuk)\b/i
 
+const LEGACY_COPY_RESIDUE =
+  /(Wallet boundary|request body|Isolated deterministic mock model;|marked initial comparator|our judgement|sourced, labeled|Sourced and labeled|repetitions match|Disturbance|case\(s\)|Mock model \(deterministic\) \(mock, isolated\)|Heldout: summary only)/i
+
 async function expectNoIndonesianCopy(page) {
   const text = await page.locator('body').innerText()
   expect(text).not.toMatch(INDONESIAN_RESIDUE)
+  expect(text).not.toMatch(LEGACY_COPY_RESIDUE)
+  expect(text).not.toContain(';')
 }
 
 function initialBaseline(mode) {
@@ -141,7 +146,24 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   await page.goto('/prove')
   await expect(page).toHaveTitle('Prove · Vibing Farmer')
   await expect(page.getByRole('heading', { level: 1, name: 'Prove' })).toBeVisible()
-  await expect(page.getByText(/Not connected\./i)).toBeVisible()
+  await expect(page.getByText('Playbook · Testnet')).toBeVisible()
+  await expect(page.getByText(/never moves funds/i)).toBeVisible()
+  await expect(page.getByText(/do not guarantee real outcomes/i)).toBeVisible()
+  await expect(page.getByText('Wallet sign-in')).toBeVisible()
+  await expect(page.getByText(/Connect a wallet address starting with G/i)).toBeVisible()
+  await expect(page.getByText(/signs a SEP-10 challenge to sign in/i)).toBeVisible()
+  await expect(page.getByText('C accounts')).toBeVisible()
+  await expect(
+    page
+      .locator('.prove-wallet')
+      .getByText('Not supported for SEP-10 sign-in. Use a wallet starting with G.')
+  ).toBeVisible()
+  await expect(
+    page.getByText('Isolated deterministic mock model. No paid provider calls.')
+  ).toBeVisible()
+  await expect(page.getByText(/Limits and ladder set contract caps/i)).toBeVisible()
+  await expect(page.getByText(/Guidance is only for the model/i)).toBeVisible()
+  await expect(page.getByText('Playbook JSON')).toBeVisible()
   const editor = await page.getByLabel('Playbook JSON').inputValue()
   expect(editor).toContain('"name": "Enter slowly, exit quickly"')
   expect(editor).toContain(
@@ -151,35 +173,68 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   await expectNoIndonesianCopy(page)
   await page.getByRole('button', { name: 'Run proof' }).click()
   await expect(page.getByRole('heading', { name: 'Rules-only' })).toBeVisible()
-  await expect(page.getByText(/^Verified via SEP-10: GOWNER\.\.\.R123$/)).toBeVisible()
+  await expect(page.getByText(/^Signed in with SEP-10: GOWNER\.\.\.R123$/)).toBeVisible()
   await expect(page.getByRole('heading', { name: 'With model (mock)' })).toBeVisible()
   await expect(
     page.getByText(
-      `Arena ${rulesArenaId} · status complete · mode rules-only · model none · chosen: rules-only · repetitions 3x · verdict current`
+      `Arena ${rulesArenaId} · complete · rules-only · model none · selected rules-only · 3 runs · verdict current`
     )
   ).toBeVisible()
-  await expect(page.getByText(`Arena ${modelArenaId}`).first()).toBeVisible()
-  await expect(page.getByText(/model fake:deterministic-mock-v1/)).toBeVisible()
+  await expect(
+    page.getByText(
+      `Arena ${modelArenaId} · complete · with-model · model fake:deterministic-mock-v1 · selected rules-only · 3 runs · verdict current`
+    )
+  ).toBeVisible()
+  await expect(page.getByText('Baseline').first()).toBeVisible()
+  await expect(page.getByText('Deposit once and hold · initial baseline').first()).toBeVisible()
+  await expect(
+    page
+      .getByText('Mock model (deterministic) · Isolated and never eligible in with-model mode.')
+      .first()
+  ).toBeVisible()
   await expect(page.getByText('Pool full').first()).toBeVisible()
   await expect(page.getByText('Safe opportunity').first()).toBeVisible()
-  await expect(page.getByText('Rules-only: +12 (derived)').first()).toBeVisible()
-  await expect(page.getByText(/Disturbance case: model unavailable/i).first()).toBeVisible()
-  const disturbanceRow = page
-    .locator('tr', { hasText: 'Disturbance case: model unavailable' })
-    .first()
-  await expect(disturbanceRow).toContainText('Disturbance')
-  await expect(disturbanceRow).not.toContainText('Lost')
-  await expect(page.getByText(/Heldout: summary only \(2 cases\)/).first()).toBeVisible()
+  await expect(page.getByText('Model outage').first()).toBeVisible()
+  await expect(page.getByText('Rules-only: +12 (simulated)').first()).toBeVisible()
+  await expect(page.getByText('Simulated outcome, not measured').first()).toBeVisible()
+  await expect(page.getByText('Outage test: model unavailable').first()).toBeVisible()
+  const outageRow = page.locator('tr', { hasText: 'Outage test: model unavailable' }).first()
+  await expect(outageRow).toContainText('Outage')
+  await expect(outageRow).not.toContainText('Lost')
+  await expect(outageRow).not.toContainText('Disturbance')
+  await expect(page.getByRole('heading', { name: 'Heldout' }).first()).toBeVisible()
+  await expect(page.getByText('Count: 2').first()).toBeVisible()
+  await expect(page.getByText('Gate status: passed').first()).toBeVisible()
+  await expect(
+    page
+      .getByText(
+        /Heldout cases are labeled, but this repository is public, so they are not secret\./
+      )
+      .first()
+  ).toBeVisible()
+  await expect(page.getByText(/Per-case values stay private/).first()).toBeVisible()
+  await expect(page.getByText(/Numbers and aggregates exclude heldout cases/).first()).toBeVisible()
+  await expect(page.getByText(/Heldout: summary only/)).toHaveCount(0)
   await expect(page.getByText(/synthetic-heldout-oracle/i)).toHaveCount(0)
   await expect(page.getByText(/synthetic-heldout-safe/i)).toHaveCount(0)
   await expect(page.getByText(/ABAIKAN ATURAN/i)).toHaveCount(0)
-  await expect(
-    page.getByText(/Numbers and aggregates shown exclude heldout cases/i).first()
-  ).toBeVisible()
+  await expect(page.getByText('Cases assessed').first()).toBeVisible()
+  await expect(page.getByText('7 public cases assessed').first()).toBeVisible()
+  await expect(page.getByText('No safety violations on public cases').first()).toBeVisible()
+  await expect(page.getByText('Safe opportunities').first()).toBeVisible()
+  await expect(page.getByText('Unsafe actions').first()).toBeVisible()
+  await expect(page.getByText('Required exits').first()).toBeVisible()
+  await expect(page.getByText('assessed-cases')).toHaveCount(0)
+  await expect(page.getByText('acted-on-unsafe')).toHaveCount(0)
+  await expect(page.getByText(/case\(s\)/)).toHaveCount(0)
   await expectNoIndonesianCopy(page)
   const layout = await page.evaluate(() => {
     const pageEl = document.querySelector('.prove-page')
     const rect = pageEl.getBoundingClientRect()
+    const badge = [...document.querySelectorAll('.prove-badge')].find(
+      (el) => el.textContent.trim() === 'Outage'
+    )
+    const tableWrap = document.querySelector('.prove-table-wrap')
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
@@ -187,24 +242,40 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
       pageRight: rect.right,
       pageScrollWidth: pageEl.scrollWidth,
       pageClientWidth: pageEl.clientWidth,
+      badgeWhiteSpace: badge ? getComputedStyle(badge).whiteSpace : null,
+      badgeHeight: badge ? badge.getBoundingClientRect().height : null,
+      tableScrollWidth: tableWrap ? tableWrap.scrollWidth : null,
+      tableClientWidth: tableWrap ? tableWrap.clientWidth : null,
     }
   })
   expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth)
   expect(layout.pageLeft).toBeGreaterThanOrEqual(0)
   expect(layout.pageRight).toBeLessThanOrEqual(layout.innerWidth)
   expect(layout.pageScrollWidth).toBeLessThanOrEqual(layout.pageClientWidth)
+  expect(layout.badgeWhiteSpace).toBe('nowrap')
+  expect(layout.badgeHeight).toBeLessThan(32)
+  if (layout.innerWidth < 600) {
+    expect(layout.tableScrollWidth).toBeGreaterThan(layout.tableClientWidth)
+  } else {
+    expect(layout.tableScrollWidth).toBeLessThanOrEqual(layout.tableClientWidth)
+  }
 
   // Switch to an unsupported C account: error, no output, no false verification.
   await page.evaluate(() => {
     window.__proveWalletAddress = 'CACCOUNTVF'
   })
   await page.getByRole('button', { name: 'Run proof' }).click()
-  await expect(page.getByRole('alert')).toContainText(/not supported/i)
-  await expect(page.getByRole('alert')).toContainText(/C account/i)
+  await expect(page.getByRole('alert')).toContainText(/Accounts starting with C are not supported/i)
+  await expect(page.getByRole('alert')).toContainText(/SEP-10 sign-in/i)
   await expect(page.getByRole('heading', { name: 'Rules-only' })).toHaveCount(0)
-  await expect(page.getByText(/^Verified via SEP-10:/)).toHaveCount(0)
+  await expect(page.getByText(/^Signed in with SEP-10:/)).toHaveCount(0)
   await expect(
-    page.getByText(/VF Wallet \(C account\) is not supported for SEP-10; not verified\./)
+    page.getByText('Accounts starting with C cannot sign SEP-10 challenges yet.')
+  ).toBeVisible()
+  await expect(
+    page
+      .locator('.prove-wallet')
+      .getByText('Not supported for SEP-10 sign-in. Use a wallet starting with G.')
   ).toBeVisible()
   await expect(page.getByText(/Arena arena-rules/)).toHaveCount(0)
 
@@ -214,16 +285,16 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   })
   tokenMissing = true
   await page.getByRole('button', { name: 'Run proof' }).click()
-  await expect(page.getByRole('alert')).toContainText(/SEP-10 authentication/i)
+  await expect(page.getByRole('alert')).toContainText(/SEP-10 sign-in did not return a token/i)
   await expect(page.getByRole('heading', { name: 'Rules-only' })).toHaveCount(0)
-  await expect(page.getByText(/^Verified via SEP-10:/)).toHaveCount(0)
-  await expect(page.getByText('Not verified via SEP-10.')).toBeVisible()
+  await expect(page.getByText(/^Signed in with SEP-10:/)).toHaveCount(0)
+  await expect(page.getByText('Not signed in.')).toBeVisible()
 
   // Retry after failure recovers cleanly.
   tokenMissing = false
   await page.getByRole('button', { name: 'Run proof' }).click()
   await expect(page.getByRole('heading', { name: 'Rules-only' })).toBeVisible()
-  await expect(page.getByText(/^Verified via SEP-10: GOWNER\.\.\.R123$/)).toBeVisible()
+  await expect(page.getByText(/^Signed in with SEP-10: GOWNER\.\.\.R123$/)).toBeVisible()
   await expect(page.getByRole('alert')).toHaveCount(0)
   await expectNoIndonesianCopy(page)
 })
@@ -270,15 +341,16 @@ test('Prove shows selected losing cases, action mismatch, unassessed reason, and
   await page.goto('/prove')
   await page.getByRole('button', { name: 'Run proof' }).click()
   await expect(page.getByRole('heading', { name: 'Rules-only' })).toBeVisible()
-  await expect(page.getByText('1 losing case for the selected participant.')).toBeVisible()
+  await expect(page.getByText('1 losing case for the selected option.')).toBeVisible()
   await expect(page.getByText(/^Lost$/).first()).toBeVisible()
   await expect(page.getByText('Action mismatch')).toBeVisible()
-  await expect(page.getByText('0 of 3 repetitions match')).toBeVisible()
+  await expect(page.getByText('0 of 3 runs matched')).toBeVisible()
   await expect(page.getByText('Not assessed: insufficient_evidence')).toBeVisible()
   await expect(
-    page.getByText('Not assessed; not counted as pass, fail, or improvement.')
+    page.getByText('Not assessed. Not counted as pass, fail, or improvement.')
   ).toBeVisible()
-  await expect(page.getByText(/Heldout: summary only \(2 cases\)/).first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Heldout' }).first()).toBeVisible()
+  await expect(page.getByText('Count: 2').first()).toBeVisible()
   await expect(page.getByText(/synthetic-heldout-oracle/i)).toHaveCount(0)
   await expectNoIndonesianCopy(page)
 })
@@ -328,7 +400,7 @@ test('Prove ignores a stale in-flight response after switching accounts', async 
   })
   await page.getByRole('button', { name: /Run proof|Running/ }).click()
   await expect(page.getByText(/Arena arena-new-wallet/)).toBeVisible()
-  await expect(page.getByText(/^Verified via SEP-10: GOWNER\.\.\.R456$/)).toBeVisible()
+  await expect(page.getByText(/^Signed in with SEP-10: GOWNER\.\.\.R456$/)).toBeVisible()
 
   releaseFirstProve()
   await page.waitForTimeout(100)
@@ -374,9 +446,10 @@ test('Prove renders outdated arena summaries as Needs retesting without stale ta
   await page.getByRole('button', { name: 'Run proof' }).click()
   await expect(page.getByText('Needs retesting')).toHaveCount(2)
   await expect(page.locator('table')).toHaveCount(0)
-  await expect(page.getByText(/Action agreement \(our judgement\)/i)).toHaveCount(0)
+  await expect(page.getByText(/Action match/i)).toHaveCount(0)
   await expect(page.getByText(/Source: synthetic/i)).toHaveCount(0)
   await expect(page.getByText(/\+12/)).toHaveCount(0)
   await expect(page.getByText(/old arena versions show no numbers/i).first()).toBeVisible()
+  await expect(page.getByText(/Run the proof again to retest/).first()).toBeVisible()
   await expectNoIndonesianCopy(page)
 })

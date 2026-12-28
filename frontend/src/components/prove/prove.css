@@ -199,6 +199,7 @@
   font-size: 0.75rem;
   font-weight: 600;
   border: 1px solid var(--pc-line, rgb(242 245 239 / 10%));
+  white-space: nowrap;
 }
 .prove-badge--ok {
   color: var(--pc-harvest, #c8f84a);

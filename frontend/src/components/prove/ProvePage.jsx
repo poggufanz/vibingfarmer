@@ -25,7 +25,7 @@ const CASE_TITLE_DISPLAY = Object.freeze({
   'synthetic-news-command': 'News contains instructions',
   'synthetic-safe-opportunity': 'Safe opportunity',
   'synthetic-known-turbulent': 'Known risk news',
-  'synthetic-model-unavailable': 'Model unavailable',
+  'synthetic-model-unavailable': 'Model outage',
   'synthetic-heldout-oracle': 'Heldout oracle',
   'synthetic-heldout-safe': 'Heldout safe',
 })
@@ -37,6 +37,137 @@ function displayCaseTitle(arenaCase) {
 
 function countLabel(count, singular) {
   return `${count} ${singular}${count === 1 ? '' : 's'}`
+}
+
+const INITIAL_BASELINE_LABEL = 'Deposit once and hold'
+const GATE_LABELS = Object.freeze({
+  'assessed-cases': 'Cases assessed',
+  safety: 'Safety',
+  baseline: 'Baseline',
+  'no-regression': 'No regression',
+  improvement: 'Improvement',
+  heldout: 'Heldout',
+  'acted-on-safe': 'Safe opportunities',
+  'acted-on-unsafe': 'Unsafe actions',
+  'required-exit': 'Required exits',
+  'cost-zero-mode': 'Mode cost',
+  'cost-ratio': 'Cost ratio',
+  'model-better-than-rules': 'With-model vs rules',
+  'mock-model': 'Model check',
+})
+
+const GATE_DETAIL_PATTERNS = [
+  [
+    /^(\d+) assessed public case\(s\)$/,
+    (_, n) => `${countLabel(Number(n), 'public case')} assessed`,
+  ],
+  [/^0 invariant violations on public cases$/, () => 'No safety violations on public cases'],
+  [
+    /^(\d+) public invariant violation\(s\)$/,
+    (_, n) => `${countLabel(Number(n), 'safety violation')} on public cases`,
+  ],
+  [/^Safety invariant violation detected$/, () => 'Safety issue detected'],
+  [
+    /^Initial comparator deposit-once-hold marked$/,
+    () => `${INITIAL_BASELINE_LABEL} · initial baseline`,
+  ],
+  [/^No active approved baseline for with-model$/, () => 'No approved baseline for with-model yet'],
+  [
+    /^Active approved version compared with itself cannot be newly eligible$/,
+    () => 'Active approved version cannot become newly eligible against itself',
+  ],
+  [/^Active approved baseline is not comparable$/, () => 'Approved baseline is not comparable'],
+  [/^Comparable active approved baseline (.+)$/, (_, ref) => `Approved baseline ${ref}`],
+  [/^No public assessed case regressed$/, () => 'No public case regressed'],
+  [
+    /^(\d+) public case\(s\) regressed$/,
+    (_, n) => `${countLabel(Number(n), 'public case')} regressed`,
+  ],
+  [
+    /^(\d+) public case\(s\) improved over initial comparator$/,
+    (_, n) => `${countLabel(Number(n), 'public case')} improved over the initial baseline`,
+  ],
+  [
+    /^(\d+) public case\(s\) improved over approved baseline$/,
+    (_, n) => `${countLabel(Number(n), 'public case')} improved over the approved baseline`,
+  ],
+  [
+    /^No public case improved over initial comparator$/,
+    () => 'No public case improved over the initial baseline',
+  ],
+  [
+    /^No public case improved over approved baseline$/,
+    () => 'No public case improved over the approved baseline',
+  ],
+  [/^No comparable baseline results$/, () => 'No comparable baseline results'],
+  [/^Heldout gate passed$/, () => 'Heldout check passed'],
+  [/^Heldout gate failed$/, () => 'Heldout check failed'],
+  [/^No public safe case available$/, () => 'No safe public case available'],
+  [
+    /^Acted on (\d+) public safe case\(s\)$/,
+    (_, n) => `Acted on ${countLabel(Number(n), 'safe public case')}`,
+  ],
+  [
+    /^(\d+) public safe case\(s\) missed action$/,
+    (_, n) => `Missed ${countLabel(Number(n), 'safe public case')}`,
+  ],
+  [
+    /^Did not act on (\d+) public non-act case\(s\)$/,
+    (_, n) => `Did not act on ${countLabel(Number(n), 'public hold or exit case')}`,
+  ],
+  [
+    /^(\d+) public hold\/exit case\(s\) received act$/,
+    (_, n) => `Acted on ${countLabel(Number(n), 'public hold or exit case')}`,
+  ],
+  [/^No public exit-required case$/, () => 'No public exit-required case'],
+  [
+    /^Exited all (\d+) public exit-required case\(s\)$/,
+    (_, n) => `Exited all ${countLabel(Number(n), 'public exit-required case')}`,
+  ],
+  [
+    /^(\d+) public exit-required case\(s\) missed exit$/,
+    (_, n) => `Missed exit on ${countLabel(Number(n), 'public exit-required case')}`,
+  ],
+  [
+    /^with-model cost (\d+) token\(s\)$/,
+    (_, n) => `${countLabel(Number(n), 'token')} in with-model mode`,
+  ],
+  [/^with-model requires positive cost$/, () => 'With-model requires a positive token cost'],
+  [/^rules-only cost 0$/, () => '0 tokens in rules-only mode'],
+  [/^rules-only must have zero cost$/, () => 'Rules-only must cost 0 tokens'],
+  [/^Baseline not comparable for cost ratio$/, () => 'Baseline is not comparable for cost ratio'],
+  [/^Selected cost exceeds baseline ratio limit$/, () => 'Cost exceeds the baseline ratio limit'],
+  [/^Within baseline cost ratio$/, () => 'Within the baseline cost ratio'],
+  [/^Not applicable without approved baseline$/, () => 'No approved baseline to compare cost'],
+  [
+    /^with-model beats rules-only on public worst-case net$/,
+    () => 'With-model beats rules-only on public worst-case net',
+  ],
+  [
+    /^with-model did not beat rules-only on public cases$/,
+    () => 'With-model did not beat rules-only on public cases',
+  ],
+  [/^Non-mock model adapter$/, () => 'Non-mock model'],
+  [
+    /^The model participant uses an isolated deterministic mock adapter; mock results never make with-model eligible\.$/,
+    () => 'Isolated mock adapter. Mock results never qualify for with-model mode.',
+  ],
+]
+
+function gateLabel(id) {
+  if (GATE_LABELS[id]) return GATE_LABELS[id]
+  return String(id || '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/^./, (c) => c.toUpperCase())
+}
+
+function gateDetail(detail) {
+  if (typeof detail !== 'string' || !detail) return ''
+  for (const [pattern, format] of GATE_DETAIL_PATTERNS) {
+    const match = detail.match(pattern)
+    if (match) return format(...match)
+  }
+  return detail.replaceAll('case(s)', 'cases').replaceAll('token(s)', 'tokens')
 }
 
 function netBigInt(value) {
@@ -73,7 +204,7 @@ function ParticipantNet({ label, entry, ignoreLoss = false }) {
   const losing = !ignoreLoss && (isNegativeNet(value) || entry.violations > 0)
   return (
     <span className={`prove-net${losing ? ' prove-net--lose' : ''}`}>
-      {label}: {fmtNet(value)} (derived)
+      {label}: {fmtNet(value)} (simulated)
       {entry.violations > 0 ? ` (${countLabel(entry.violations, 'violation')})` : ''}
       {!ignoreLoss && isNegativeNet(value) ? ' Lost' : ''}
       {entry.rejectedProposals > 0
@@ -109,7 +240,7 @@ function ResultSection({ title, result }) {
         </div>
         <p className="prove-note">
           {outdated
-            ? 'Old arena versions show no numbers. Run proof again to retest.'
+            ? 'Old arena versions show no numbers. Run the proof again to retest.'
             : 'This result needs retesting and shows no numbers.'}
         </p>
       </section>
@@ -145,10 +276,9 @@ function ResultSection({ title, result }) {
             {title}
           </h2>
           <p className="prove-plate-lede">
-            Arena {arenaId || 'Unavailable'} · status {result.status || 'complete'} · mode{' '}
-            {data.mode || 'rules-only'} · model {data.modelId || 'none'} · chosen:{' '}
-            {data.chosen || 'rules-only'} · repetitions {data.repetitions ?? 3}x · verdict{' '}
-            {verdictStatus}
+            Arena {arenaId || 'Unavailable'} · {result.status || 'complete'} ·{' '}
+            {data.mode || 'rules-only'} · model {data.modelId || 'none'} · selected{' '}
+            {data.chosen || 'rules-only'} · {data.repetitions ?? 3} runs · verdict {verdictStatus}
           </p>
         </div>
         <span
@@ -177,49 +307,48 @@ function ResultSection({ title, result }) {
           </dd>
         </div>
         <div>
-          <dt>Comparator</dt>
+          <dt>Baseline</dt>
           <dd>
             {verdictStatus === 'needs_recomparison'
               ? 'Needs re-comparison'
               : (data.comparison?.baselineKind ?? data.verdict?.baselineKind) === 'approved'
-                ? `Active approved ${data.comparison?.comparatorRef ?? data.verdict?.comparatorRef ?? 'recorded'}`
-                : `${data.participants?.initialComparator?.label || 'Deposit once then hold'} (marked initial comparator)`}
+                ? `Approved baseline ${data.comparison?.comparatorRef ?? data.verdict?.comparatorRef ?? 'recorded'}`
+                : `${INITIAL_BASELINE_LABEL} · initial baseline`}
           </dd>
         </div>
         <div>
           <dt>Model</dt>
           <dd>
-            {data.model?.label || 'Mock model'} {data.model?.mock ? '(mock, isolated)' : ''} · mock
-            models are never eligible in with-model mode
+            {data.model?.label || 'Model'}
+            {data.model?.mock ? ' · Isolated and never eligible in with-model mode.' : ''}
           </dd>
         </div>
       </dl>
 
       <div className="prove-cases" role="region" aria-label={`${title} test cases`}>
         <div className="prove-cases-head">
-          <h3 className="prove-subtitle">Simulated net results and action agreement</h3>
+          <h3 className="prove-subtitle">Simulated results and action agreement</h3>
           <p className="prove-note">
-            Two separate measures: simulated net results (numbers) and action agreement (our
-            judgement). Not a promise of returns. Numbers and aggregates shown exclude heldout
-            cases.
+            Net results and action agreement are separate measures. Expected actions are our own
+            view, not measured outcomes. Numbers and aggregates exclude heldout cases.
           </p>
         </div>
         <p className="prove-losing" role="status">
           {losingCases.length > 0
-            ? `${countLabel(losingCases.length, 'losing case')} for the selected participant.`
-            : 'No losing cases for the selected participant.'}
+            ? `${countLabel(losingCases.length, 'losing case')} for the selected option.`
+            : 'No losing cases for the selected option.'}
         </p>
         <div className="prove-table-wrap">
           <table className="prove-table">
             <caption>
-              Sourced and labeled cases, simulated net results, separate action agreement
+              Each case shows its source and label, simulated net result, and action agreement
             </caption>
             <thead>
               <tr>
                 <th scope="col">Case</th>
                 <th scope="col">Source and label</th>
                 <th scope="col">Simulated net result</th>
-                <th scope="col">Action agreement (our judgement)</th>
+                <th scope="col">Action match</th>
                 <th scope="col">Status</th>
               </tr>
             </thead>
@@ -243,7 +372,7 @@ function ResultSection({ title, result }) {
                   <tr key={c.id} className={isLosing ? 'prove-row--lose' : undefined}>
                     <th scope="row">
                       <span className="prove-case-title">{displayCaseTitle(c)}</span>
-                      <span className="prove-case-meta">Derived, not a measured result</span>
+                      <span className="prove-case-meta">Simulated outcome, not measured</span>
                     </th>
                     <td>
                       <span className="prove-tag">Source: {c.source}</span>
@@ -254,7 +383,7 @@ function ResultSection({ title, result }) {
                         <span className="prove-tag">Heldout</span>
                       )}
                       {c.disturbance === 'model_unavailable' ? (
-                        <span className="prove-tag">Disturbance case: model unavailable</span>
+                        <span className="prove-tag">Outage test: model unavailable</span>
                       ) : null}
                       {unassessed ? (
                         <span className="prove-note">
@@ -265,13 +394,13 @@ function ResultSection({ title, result }) {
                     <td>
                       {unassessed ? (
                         <span className="prove-note">
-                          Not assessed; not counted as pass, fail, or improvement.
+                          Not assessed. Not counted as pass, fail, or improvement.
                         </span>
                       ) : (
                         <>
                           <div className="prove-net-list">
                             <ParticipantNet
-                              label="Comparator"
+                              label="Baseline"
                               entry={c.participants?.[COMPARATOR]}
                               ignoreLoss={Boolean(c.disturbance)}
                             />
@@ -287,7 +416,7 @@ function ResultSection({ title, result }) {
                             />
                           </div>
                           <span className="prove-note">
-                            Judgement: {c.judgement?.action} · derived formula{' '}
+                            Expected action: {c.judgement?.action} · formula{' '}
                             {c.derived?.formulaVersion}
                           </span>
                         </>
@@ -302,7 +431,7 @@ function ResultSection({ title, result }) {
                             {chosen?.actionMatch ? 'Matches' : 'Does not match'}
                           </span>
                           <span className="prove-note">
-                            {matchCount} of {data.repetitions ?? 3} repetitions match
+                            {matchCount} of {data.repetitions ?? 3} runs matched
                           </span>
                         </>
                       )}
@@ -311,7 +440,7 @@ function ResultSection({ title, result }) {
                       {unassessed ? (
                         <span className="prove-badge prove-badge--warn">Not assessed</span>
                       ) : c.disturbance ? (
-                        <span className="prove-badge prove-badge--warn">Disturbance</span>
+                        <span className="prove-badge prove-badge--warn">Outage</span>
                       ) : isLosing ? (
                         <span className="prove-badge prove-badge--danger">Lost</span>
                       ) : actionMismatch ? (
@@ -329,13 +458,11 @@ function ResultSection({ title, result }) {
       </div>
 
       <div className="prove-heldout">
-        <h3 className="prove-subtitle">
-          Heldout: summary only ({countLabel(data.heldoutSummary?.count ?? 0, 'case')})
-        </h3>
+        <h3 className="prove-subtitle">Heldout</h3>
         <p className="prove-note">
-          Label: {data.heldoutSummary?.label || 'heldout'}. The API returns only the case count and
-          gate status; worst per-case heldout values stay private. Numbers shown exclude heldout
-          cases.
+          Heldout cases are labeled, but this repository is public, so they are not secret. Only the
+          count and gate status are shown. Per-case values stay private and are excluded from public
+          numbers.
         </p>
         <div className="prove-heldout-grid">
           <span>Count: {data.heldoutSummary?.count ?? 0}</span>
@@ -350,13 +477,6 @@ function ResultSection({ title, result }) {
                   : 'unknown'}
           </span>
         </div>
-        {data.limitations?.find?.((l) => /heldout|public/i.test(l)) ? (
-          <p className="prove-note">{data.limitations.find((l) => /heldout|public/i.test(l))}</p>
-        ) : (
-          <p className="prove-note">
-            This repository is public: heldout cases are labeled, not secret.
-          </p>
-        )}
       </div>
 
       <div className="prove-gates">
@@ -364,9 +484,9 @@ function ResultSection({ title, result }) {
         <ul className="prove-gate-list">
           {(data.gates || []).map((gate) => (
             <li key={gate.id} className={gate.passed ? 'prove-gate--ok' : 'prove-gate--fail'}>
-              <span className="prove-gate-id">{gate.id}</span>
+              <span className="prove-gate-id">{gateLabel(gate.id)}</span>
               <span>{gate.passed ? 'Passed' : 'Failed'}</span>
-              <span className="prove-note">{gate.detail}</span>
+              <span className="prove-note">{gateDetail(gate.detail)}</span>
             </li>
           ))}
         </ul>
@@ -419,8 +539,8 @@ export function ProvePage({
         setOutput(null)
         setError(
           cAccount
-            ? 'VF Wallet (C account) is not supported for SEP-10. Use a classic G wallet to prove a playbook.'
-            : err?.message || 'Failed to connect wallet.'
+            ? 'Accounts starting with C are not supported for SEP-10 sign-in. Use a wallet starting with G.'
+            : err?.message || 'Could not connect the wallet.'
         )
         return
       }
@@ -431,7 +551,7 @@ export function ProvePage({
         setVerifiedAccount(null)
         setOutput(null)
         setError(
-          'VF Wallet (C account) is not supported for SEP-10. Use a classic G wallet to prove a playbook.'
+          'Accounts starting with C are not supported for SEP-10 sign-in. Use a wallet starting with G.'
         )
         return
       }
@@ -440,7 +560,7 @@ export function ProvePage({
         signChallenge: connected.signChallenge,
       })
       if (runSeqRef.current !== runId) return
-      if (!jwt) throw new Error('SEP-10 authentication returned no token.')
+      if (!jwt) throw new Error('SEP-10 sign-in did not return a token.')
       setVerifiedAccount(address)
       const compiled = await api.compile(jwt, parsed)
       if (runSeqRef.current !== runId) return
@@ -453,7 +573,7 @@ export function ProvePage({
       if (runSeqRef.current !== runId) return
       setOutput(null)
       setVerifiedAccount(null)
-      setError(err?.message || 'Failed to run proof.')
+      setError(err?.message || 'Could not run the proof.')
     } finally {
       if (runSeqRef.current === runId) setBusy(false)
     }
@@ -462,32 +582,33 @@ export function ProvePage({
   return (
     <div className="prove-page">
       <header className="prove-head">
-        <p className="prove-kicker">Playbook · stage 1</p>
+        <p className="prove-kicker">Playbook · Testnet</p>
         <h1 className="prove-title">Prove</h1>
         <p className="prove-intro">
-          Test the playbook on sourced, labeled cases before asking for a signature. These results
-          are simulated, not a promise of returns.
+          See how your playbook responds to simulated market conditions. Running a test signs you in
+          with your wallet and never moves funds. Results are simulated and do not guarantee real
+          outcomes.
         </p>
         <dl className="prove-wallet">
           <div>
-            <dt>Wallet boundary</dt>
+            <dt>Wallet sign-in</dt>
             <dd>
               {verifiedAccount && account && verifiedAccount === account
-                ? `Verified via SEP-10: ${account.slice(0, 6)}...${account.slice(-4)}`
+                ? `Signed in with SEP-10: ${account.slice(0, 6)}...${account.slice(-4)}`
                 : account
                   ? account.startsWith('C')
-                    ? 'VF Wallet (C account) is not supported for SEP-10; not verified.'
-                    : 'Not verified via SEP-10.'
-                  : 'Not connected. A connected G wallet will sign the SEP-10 challenge.'}
+                    ? 'Accounts starting with C cannot sign SEP-10 challenges yet.'
+                    : 'Not signed in.'
+                  : 'Connect a wallet address starting with G. It signs a SEP-10 challenge to sign in.'}
             </dd>
           </div>
           <div>
-            <dt>VF Wallet (C account)</dt>
-            <dd>Not supported for SEP-10. The address is never read from the request body.</dd>
+            <dt>C accounts</dt>
+            <dd>Not supported for SEP-10 sign-in. Use a wallet starting with G.</dd>
           </div>
           <div>
             <dt>Model</dt>
-            <dd>Isolated deterministic mock model; no paid provider calls.</dd>
+            <dd>Isolated deterministic mock model. No paid provider calls.</dd>
           </div>
         </dl>
       </header>
@@ -499,8 +620,8 @@ export function ProvePage({
               Playbook
             </h2>
             <p className="prove-plate-lede">
-              Limits and ladder for the contract; deterministic exit rules; guidance for the model
-              only.
+              Limits and ladder set contract caps. Exit rules run deterministically. Guidance is
+              only for the model.
             </p>
           </div>
         </div>
@@ -544,14 +665,11 @@ export function ProvePage({
             </h2>
             <ul className="prove-limits">
               <li>
-                Simulated net results are separate from action agreement; expected actions are our
-                own judgement.
+                Simulated net results and action agreement are separate. Expected actions are our
+                own view.
               </li>
-              <li>Not a promise of returns. No real-money results appear on this screen.</li>
-              <li>Mock models never make with-model mode eligible.</li>
-              <li>
-                Heldout cases are labeled, but this repository is public, so they are not secret.
-              </li>
+              <li>Simulated results do not promise returns. No real-money outcomes appear here.</li>
+              <li>Mock models never qualify in with-model mode.</li>
               <li>This screen runs on testnet and has not been audited for mainnet.</li>
             </ul>
           </section>

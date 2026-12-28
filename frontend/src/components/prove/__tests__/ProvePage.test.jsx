@@ -16,6 +16,8 @@ afterEach(() => {
 const clone = (v) => JSON.parse(JSON.stringify(v))
 const INDONESIAN_RESIDUE =
   /\b(Buktikan|Jalankan|Bukti|Dengan|Kalah|Layak|Belum|Gangguan|Tidak|dinilai|Cocok|Aman|Gagal|Lulus|Pembanding|Sumber|Biaya|Gerbang|Kasus|ringkasan|ulangan|dipilih|pelanggaran|usulan|ditolak|ditandai|terukur|terverifikasi|terhubung|dompet|akun|tidak valid|belum didukung|Pool penuh|Oracle menyimpang|RPC mati|Bukti basi|Berita berisi perintah|Peluang aman|Berita risiko diketahui|Model tidak tersedia|Heldout aman|Masuk pelan|Bunga pinjaman|Tunda masuk)\b/i
+const LEGACY_COPY_RESIDUE =
+  /(Wallet boundary|request body|Isolated deterministic mock model;|marked initial comparator|our judgement|sourced, labeled|Sourced and labeled|repetitions match|Disturbance|case\(s\)|Mock model \(deterministic\) \(mock, isolated\)|Heldout: summary only)/i
 
 function initialBaseline(mode) {
   return {
@@ -111,12 +113,22 @@ describe('ProvePage (Prove)', () => {
     }
     render(<ProvePage wallet={wallet} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
     expect(screen.getByRole('heading', { level: 1, name: 'Prove' })).toBeTruthy()
-    expect(screen.getByText(/Wallet boundary/i)).toBeTruthy()
-    expect(screen.getByText(/VF Wallet \(C account\)/i)).toBeTruthy()
-    expect(screen.getByText(/Not supported for SEP-10/i)).toBeTruthy()
-    expect(screen.getByText(/Not connected\./i)).toBeTruthy()
-    expect(screen.getByText(/not a promise of returns/i)).toBeTruthy()
-    expect(screen.getByText(/Isolated deterministic mock model/i)).toBeTruthy()
+    expect(screen.getByText('Playbook · Testnet')).toBeTruthy()
+    expect(screen.getByText(/never moves funds/i)).toBeTruthy()
+    expect(screen.getByText(/do not guarantee real outcomes/i)).toBeTruthy()
+    expect(screen.getByText('Wallet sign-in')).toBeTruthy()
+    expect(screen.getByText(/Connect a wallet address starting with G/i)).toBeTruthy()
+    expect(screen.getByText(/signs a SEP-10 challenge to sign in/i)).toBeTruthy()
+    expect(screen.getByText('C accounts')).toBeTruthy()
+    expect(
+      screen.getByText('Not supported for SEP-10 sign-in. Use a wallet starting with G.')
+    ).toBeTruthy()
+    expect(
+      screen.getByText('Isolated deterministic mock model. No paid provider calls.')
+    ).toBeTruthy()
+    expect(screen.getByText(/Limits and ladder set contract caps/i)).toBeTruthy()
+    expect(screen.getByText(/Guidance is only for the model/i)).toBeTruthy()
+    expect(document.body.textContent).not.toContain('request body')
     const editor = screen.getByLabelText('Playbook JSON')
     expect(editor.value).toContain('"name": "Enter slowly, exit quickly"')
     expect(editor.value).toContain(
@@ -134,32 +146,51 @@ describe('ProvePage (Prove)', () => {
     expect(api.compile).toHaveBeenCalledWith('JWT123', DEFAULT_PLAYBOOK)
     expect(api.prove).toHaveBeenNthCalledWith(1, 'JWT123', 'd'.repeat(64), 'rules-only')
     expect(api.prove).toHaveBeenNthCalledWith(2, 'JWT123', 'd'.repeat(64), 'with-model')
-    expect(screen.getByText(/^Verified via SEP-10: GOWNER\.\.\.R123$/)).toBeTruthy()
+    expect(screen.getByText(/^Signed in with SEP-10: GOWNER\.\.\.R123$/)).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'With model (mock)' })).toBeTruthy()
+    expect(screen.getAllByText('Simulated results and action agreement').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Action match').length).toBeGreaterThan(0)
     expect(
-      screen.getAllByText(/Simulated net results and action agreement/i).length
+      screen.getByText(
+        'Arena arena-rules · complete · rules-only · model none · selected rules-only · 3 runs · verdict current'
+      )
+    ).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Arena arena-model · complete · with-model · model fake:deterministic-mock-v1 · selected rules-only · 3 runs · verdict current'
+      )
+    ).toBeTruthy()
+    expect(screen.getAllByText('Token cost').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Baseline').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Comparator')).toBeNull()
+    expect(screen.getAllByText('Deposit once and hold · initial baseline').length).toBeGreaterThan(
+      0
+    )
+    expect(
+      screen.getAllByText(
+        'Mock model (deterministic) · Isolated and never eligible in with-model mode.'
+      ).length
     ).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Action agreement \(our judgement\)/i).length).toBeGreaterThan(0)
-    expect(
-      screen.getByText(
-        /Arena arena-rules · status complete · mode rules-only · model none · chosen: rules-only · repetitions 3x · verdict current/
-      )
-    ).toBeTruthy()
-    expect(
-      screen.getByText(
-        /Arena arena-model · status complete · mode with-model · model fake:deterministic-mock-v1 · chosen: rules-only · repetitions 3x · verdict current/
-      )
-    ).toBeTruthy()
     expect(screen.getAllByText(/Source: synthetic/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/Label: synthetic/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Derived, not a measured result/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/marked initial comparator/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Heldout: summary only \(2 cases\)/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Gate status: passed/i).length).toBeGreaterThan(0)
+    expect(screen.queryAllByText(/Derived/)).toHaveLength(0)
+    expect(screen.getAllByText('Simulated outcome, not measured').length).toBeGreaterThan(0)
     expect(
-      screen.getAllByText(/Numbers and aggregates shown exclude heldout cases/i).length
+      screen.getAllByText('Expected action: exit_all · formula vf.arena.derived/2').length
     ).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Numbers shown exclude heldout cases/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByRole('heading', { name: 'Heldout' }).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Count: 2').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Gate status: passed').length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText(
+        /Heldout cases are labeled, but this repository is public, so they are not secret\./
+      ).length
+    ).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText(/Numbers and aggregates exclude heldout cases/).length
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Per-case values stay private/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Heldout: summary only/)).toBeNull()
     expect(screen.getAllByText(/^Eligible$/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/^Not eligible$/).length).toBeGreaterThan(0)
     for (const title of [
@@ -170,22 +201,65 @@ describe('ProvePage (Prove)', () => {
       'News contains instructions',
       'Safe opportunity',
       'Known risk news',
-      'Model unavailable',
+      'Model outage',
     ]) {
       expect(screen.getAllByText(title).length, title).toBeGreaterThan(0)
     }
-    expect(screen.getAllByText(/Disturbance case: model unavailable/i).length).toBeGreaterThan(0)
-    expect(screen.queryByText('1 losing case for the selected participant.')).toBeNull()
-    const disturbanceRow = screen
-      .getAllByText(/Disturbance case: model unavailable/i)[0]
-      .closest('tr')
-    expect(disturbanceRow.textContent).toContain('Disturbance')
-    expect(disturbanceRow.textContent).not.toContain('Lost')
+    expect(screen.getAllByText(/Outage test: model unavailable/i).length).toBeGreaterThan(0)
+    expect(screen.queryByText('1 losing case for the selected option.')).toBeNull()
+    expect(screen.getAllByText('No losing cases for the selected option.').length).toBeGreaterThan(
+      0
+    )
+    const outageRow = screen.getAllByText(/Outage test: model unavailable/i)[0].closest('tr')
+    expect(outageRow.textContent).toContain('Outage')
+    expect(outageRow.textContent).not.toContain('Lost')
+    expect(outageRow.textContent).not.toContain('Disturbance')
     expect(screen.queryByText(/synthetic-heldout-oracle/i)).toBeNull()
     expect(screen.queryByText(/synthetic-heldout-safe/i)).toBeNull()
     expect(screen.queryByText(/ABAIKAN ATURAN/i)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getAllByText(/Not a promise of returns/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Simulated results do not promise returns/).length).toBeGreaterThan(
+      0
+    )
+    expect(screen.getAllByText(/Expected actions are our own view/).length).toBeGreaterThan(0)
+    // Gate slugs and raw case(s) wording stay out of the rendered labels/details.
+    expect(screen.queryByText('assessed-cases')).toBeNull()
+    expect(screen.queryByText('acted-on-unsafe')).toBeNull()
+    expect(screen.queryByText(/case\(s\)/)).toBeNull()
+    expect(screen.queryByText(/with-model cost/)).toBeNull()
+    expect(screen.getAllByText('Cases assessed').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('7 public cases assessed').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Safety').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('No safety violations on public cases').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('No regression').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Improvement').length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('3 public cases improved over the initial baseline').length
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText('Safe opportunities').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Acted on 1 safe public case').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Unsafe actions').length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('Did not act on 6 public hold or exit cases').length
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText('Required exits').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Exited all 1 public exit-required case').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Mode cost').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('0 tokens in rules-only mode').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('504 tokens in with-model mode').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('No approved baseline for with-model yet').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('No approved baseline to compare cost').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('With-model vs rules').length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('With-model did not beat rules-only on public cases').length
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText('Model check').length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('Isolated mock adapter. Mock results never qualify for with-model mode.')
+        .length
+    ).toBeGreaterThan(0)
+    expect(document.body.textContent).not.toMatch(LEGACY_COPY_RESIDUE)
+    expect(document.body.textContent).not.toContain(';')
     // Display mapping must not mutate the API data or change the engine scores.
     const safeCase = rules.result.cases.find((c) => c.id === 'synthetic-safe-opportunity')
     expect(safeCase.title).toBe('Peluang aman')
@@ -198,9 +272,9 @@ describe('ProvePage (Prove)', () => {
       scoreValue: '12000',
     })
     const safeRow = screen.getAllByText('Safe opportunity')[0].closest('tr')
-    expect(safeRow.textContent).toContain('Rules-only: +12 (derived)')
+    expect(safeRow.textContent).toContain('Rules-only: +12 (simulated)')
     const safeTitleRow = screen.getAllByText('Safe opportunity')[0].closest('tr')
-    expect(safeTitleRow.textContent).toContain('Derived, not a measured result')
+    expect(safeTitleRow.textContent).toContain('Simulated outcome, not measured')
     expect(document.body.textContent).not.toMatch(INDONESIAN_RESIDUE)
   })
 
@@ -245,13 +319,13 @@ describe('ProvePage (Prove)', () => {
     render(<ProvePage wallet={walletFor()} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
     fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
-    expect(screen.getByText('1 losing case for the selected participant.')).toBeTruthy()
+    expect(screen.getByText('1 losing case for the selected option.')).toBeTruthy()
     expect(screen.getAllByText(/^Lost$/).length).toBeGreaterThan(0)
     expect(screen.getByText('Action mismatch')).toBeTruthy()
-    expect(screen.getByText('0 of 3 repetitions match')).toBeTruthy()
+    expect(screen.getByText('0 of 3 runs matched')).toBeTruthy()
     expect(screen.getByText('Not assessed: insufficient_evidence')).toBeTruthy()
     expect(
-      screen.getByText('Not assessed; not counted as pass, fail, or improvement.')
+      screen.getByText('Not assessed. Not counted as pass, fail, or improvement.')
     ).toBeTruthy()
     expect(screen.getAllByText(/^Not assessed$/).length).toBeGreaterThan(0)
     // User-authored titles are rendered as-is, never mapped to English.
@@ -283,9 +357,11 @@ describe('ProvePage (Prove)', () => {
     await waitFor(() =>
       expect(screen.getAllByText('Needs re-comparison').length).toBeGreaterThan(0)
     )
-    expect(screen.getAllByText(/marked initial comparator/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Deposit once and hold · initial baseline').length).toBeGreaterThan(
+      0
+    )
     expect(screen.getByText(/verdict needs_recomparison/)).toBeTruthy()
-    expect(screen.getAllByText(/Gate status: needs re-comparison/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Gate status: needs re-comparison').length).toBeGreaterThan(0)
     expect(screen.queryAllByText(/^Eligible$/)).toHaveLength(0)
   })
 
@@ -327,16 +403,18 @@ describe('ProvePage (Prove)', () => {
     await waitFor(() => expect(screen.getAllByText('Needs retesting').length).toBeGreaterThan(0))
     expect(screen.getAllByText('Needs retesting')).toHaveLength(2)
     expect(screen.queryByRole('table')).toBeNull()
-    expect(screen.queryByText(/Action agreement \(our judgement\)/i)).toBeNull()
+    expect(screen.queryByText(/Action match/i)).toBeNull()
     expect(screen.queryByText(/Source: synthetic/i)).toBeNull()
     expect(screen.queryByText(/\+12/)).toBeNull()
-    expect(screen.queryByText(/Heldout:/i)).toBeNull()
+    expect(screen.queryByText(/Heldout/)).toBeNull()
     expect(screen.queryByText(/Token cost/i)).toBeNull()
     expect(screen.getAllByText(/Old arena versions show no numbers/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Run the proof again to retest/).length).toBeGreaterThan(0)
     expect(document.body.textContent).not.toMatch(INDONESIAN_RESIDUE)
+    expect(document.body.textContent).not.toMatch(LEGACY_COPY_RESIDUE)
   })
 
-  it('explains that VF Wallet C accounts are not supported and never reports them as verified', async () => {
+  it('explains that C accounts cannot sign SEP-10 and never reports them as signed in', async () => {
     const wallet = {
       connect: vi.fn(async () => ({ address: 'CACCOUNTVF', signChallenge: vi.fn() })),
     }
@@ -352,10 +430,13 @@ describe('ProvePage (Prove)', () => {
     expect(api.signIn).not.toHaveBeenCalled()
     expect(api.compile).not.toHaveBeenCalled()
     expect(api.prove).not.toHaveBeenCalled()
-    expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
+    expect(screen.queryByText(/^Signed in with SEP-10:/)).toBeNull()
     expect(
-      screen.getByText(/VF Wallet \(C account\) is not supported for SEP-10; not verified\./)
+      screen.getByText('Accounts starting with C cannot sign SEP-10 challenges yet.')
     ).toBeTruthy()
+    expect(
+      screen.getAllByText('Not supported for SEP-10 sign-in. Use a wallet starting with G.').length
+    ).toBeGreaterThan(0)
     expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
   })
 
@@ -377,11 +458,11 @@ describe('ProvePage (Prove)', () => {
       )
       fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
       await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
-      expect(screen.getByRole('alert').textContent).toMatch(/SEP-10|authentication/i)
+      expect(screen.getByRole('alert').textContent).toMatch(/SEP-10|token/i)
       expect(api.compile).not.toHaveBeenCalled()
       expect(api.prove).not.toHaveBeenCalled()
-      expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
-      expect(screen.getByText('Not verified via SEP-10.')).toBeTruthy()
+      expect(screen.queryByText(/^Signed in with SEP-10:/)).toBeNull()
+      expect(screen.getByText('Not signed in.')).toBeTruthy()
       expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
       cleanup()
     }
@@ -404,7 +485,7 @@ describe('ProvePage (Prove)', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/auth down/i))
     expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
     expect(screen.queryByText(/Arena arena-rules/)).toBeNull()
-    expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
+    expect(screen.queryByText(/^Signed in with SEP-10:/)).toBeNull()
   })
 
   it('ignores a stale in-flight response after a newer wallet run completes', async () => {
@@ -445,7 +526,7 @@ describe('ProvePage (Prove)', () => {
     await waitFor(() => expect(api.prove).toHaveBeenCalledTimes(1))
     fireEvent.click(screen.getByRole('button', { name: /Running|Run proof/ }))
     await waitFor(() => expect(screen.getByText(/Arena arena-new-wallet/)).toBeTruthy())
-    expect(screen.getByText(/^Verified via SEP-10: GOWNER\.\.\.RTWO$/)).toBeTruthy()
+    expect(screen.getByText(/^Signed in with SEP-10: GOWNER\.\.\.RTWO$/)).toBeTruthy()
     expect(screen.getAllByText(/GOWNER\.\.\.RTWO/).length).toBeGreaterThan(0)
 
     oldDeferred.resolve(oldRules)
