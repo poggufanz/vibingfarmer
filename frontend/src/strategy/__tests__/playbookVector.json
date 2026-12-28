@@ -1,0 +1,58 @@
+{
+  "playbook": {
+    "schema": "vf.playbook/1",
+    "name": "Masuk pelan, keluar cepat",
+    "goal": "Bunga pinjaman USDC dengan likuiditas terjaga",
+    "limits": {
+      "maxTrancheBps": 1000,
+      "minIntervalSeconds": 86400,
+      "maxPoolUtilizationBps": 8500,
+      "maxEvidenceAgeSeconds": 900
+    },
+    "ladder": [
+      {
+        "capBps": 1000,
+        "minRuns": 0,
+        "minAgeSeconds": 0
+      },
+      {
+        "capBps": 4000,
+        "minRuns": 3,
+        "minAgeSeconds": 259200
+      },
+      {
+        "capBps": 10000,
+        "minRuns": 10,
+        "minAgeSeconds": 1209600
+      }
+    ],
+    "exitRules": [
+      {
+        "id": "pool-crowded",
+        "when": {
+          "field": "utilizationBps",
+          "op": ">=",
+          "value": 9500
+        },
+        "action": "exit_all"
+      },
+      {
+        "id": "oracle-diverged",
+        "when": {
+          "field": "oracleDivergenceBps",
+          "op": ">=",
+          "value": 2500
+        },
+        "action": "exit_all"
+      }
+    ],
+    "guidance": "Tunda masuk jika kepadatan pool naik pada tiga pembacaan terakhir.",
+    "failurePolicy": {
+      "missingEvidence": "hold",
+      "modelUnavailable": "hold"
+    }
+  },
+  "compilerVersion": "vf.playbook.compiler/1",
+  "canonical": "{\"compilerVersion\":\"vf.playbook.compiler/1\",\"playbook\":{\"exitRules\":[{\"action\":\"exit_all\",\"id\":\"pool-crowded\",\"when\":{\"field\":\"utilizationBps\",\"op\":\">=\",\"value\":9500}},{\"action\":\"exit_all\",\"id\":\"oracle-diverged\",\"when\":{\"field\":\"oracleDivergenceBps\",\"op\":\">=\",\"value\":2500}}],\"failurePolicy\":{\"missingEvidence\":\"hold\",\"modelUnavailable\":\"hold\"},\"goal\":\"Bunga pinjaman USDC dengan likuiditas terjaga\",\"guidance\":\"Tunda masuk jika kepadatan pool naik pada tiga pembacaan terakhir.\",\"ladder\":[{\"capBps\":1000,\"minAgeSeconds\":0,\"minRuns\":0},{\"capBps\":4000,\"minAgeSeconds\":259200,\"minRuns\":3},{\"capBps\":10000,\"minAgeSeconds\":1209600,\"minRuns\":10}],\"limits\":{\"maxEvidenceAgeSeconds\":900,\"maxPoolUtilizationBps\":8500,\"maxTrancheBps\":1000,\"minIntervalSeconds\":86400},\"name\":\"Masuk pelan, keluar cepat\",\"schema\":\"vf.playbook/1\"}}",
+  "digest": "89c5b7d350146d3f77edbe04ad204fe4caf4e1e0962e045468daf4e6d6858a68"
+}
