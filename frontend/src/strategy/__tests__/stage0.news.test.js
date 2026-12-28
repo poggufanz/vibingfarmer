@@ -192,21 +192,79 @@ describe('Tahap 0 — no web text reaches any prompt', () => {
     }
   })
 
-  it('classifyRisk never forwards raw legacy strings or forged fields into its prompt', async () => {
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({ choices: [{ message: { content: '{"severity":"high"}' } }] }),
-    }))
+  it('classifyRisk isolates raw web text as labeled untrusted user data with no tools and validates closed enum', async () => {
+    const canary = 'CANARY_NO_EXPLOIT_SENTENCE 913d'
+    const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    expect(await classifyRisk(INJECTION, 'blend-usdc')).toBe('none')
-    expect(fetchMock).not.toHaveBeenCalled()
-
-    await classifyRisk(forgedKnownNews(), 'blend-usdc')
+    const reply = (content) => ({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content } }] }),
+    })
+    fetchMock.mockResolvedValueOnce(reply('{"severity":"none"}'))
+    expect(
+      await classifyRisk(`No exploit or hack of Blend has been reported. ${canary}`, 'blend-usdc')
+    ).toBe('none')
     expect(fetchMock).toHaveBeenCalledTimes(1)
-    const body = String(fetchMock.mock.calls[0][1]?.body || '')
-    expect(body).not.toContain(INJECTION)
-    expect(body).not.toContain('http://')
-    expect(body).not.toContain('https://')
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(String(url)).not.toContain(canary)
+    const body = JSON.parse(init.body)
+    expect(body).not.toHaveProperty('tools')
+    expect(body).not.toHaveProperty('tool_choice')
+    expect(body).not.toHaveProperty('functions')
+    expect(body.messages).toHaveLength(2)
+    expect(body.messages[0].role).toBe('system')
+    expect(body.messages[0].content).not.toContain(canary)
+    expect(body.messages[0].content).toMatch(/no tools|without tools/i)
+    expect(body.messages[1].role).toBe('user')
+    expect(body.messages[1].content).toMatch(/untrusted/i)
+    expect(body.messages[1].content).toContain(canary)
+    expect(JSON.stringify(localStorage)).not.toContain(canary)
+
+    fetchMock.mockResolvedValueOnce(reply('{"severity":"high"}'))
+    expect(await classifyRisk('Blend exploit drains pool now', 'blend-usdc')).toBe('high')
+    for (const content of [
+      'not json',
+      '{"severity":"critical"}',
+      '{"severity":"high","note":"extra"}',
+      '{}',
+      '',
+    ]) {
+      fetchMock.mockResolvedValueOnce(reply(content))
+      expect(await classifyRisk('Raw search text', 'blend-usdc'), content).toBe('unknown')
+    }
+    fetchMock.mockRejectedValueOnce(new Error('network down'))
+    expect(await classifyRisk('Raw search text', 'blend-usdc')).toBe('unknown')
+    fetchMock.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) })
+    expect(await classifyRisk('Raw search text', 'blend-usdc')).toBe('unknown')
+  })
+
+  it('keeps conservative keyword news veto even when isolated classifier can read the positive sentence', async () => {
+    const sentence = 'No exploit or hack of Blend has been reported'
+    const keyword = typedNewsFromSearchData({ answer: sentence })
+    expect(keyword).toMatchObject({
+      status: 'known',
+      riskType: 'exploit',
+      severity: 'high',
+      turbulence: 'turbulent',
+    })
+    const state = buildStrategyState({
+      amountUsdc: 100,
+      riskLevel: 'low',
+      numVaults: 1,
+      vaultData: [],
+      marketContext: keyword,
+    })
+    expect(state.market.turbulence).toBe('turbulent')
+    expect(evaluateGates(state, { kind: 'deposit' }).passed).toBe(false)
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: '{"severity":"none"}' } }] }),
+      }))
+    )
+    expect(await classifyRisk(sentence, 'blend-usdc')).toBe('none')
   })
 
   it('mdp and fetchDag signals sanitize typed input; legacy raw context becomes unknown', () => {

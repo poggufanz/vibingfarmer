@@ -14,6 +14,7 @@ const ALERT_META = {
   rebalance_proposal: { tone: 'info', title: 'Rebalance opportunity' },
   apy_drift: { tone: 'warn', title: 'APY drop' },
   risk_alert: { tone: 'danger', title: 'Risk detected' },
+  risk_scan_unavailable: { tone: 'warn', title: 'Risk scan unavailable' },
   // vf-autofarm keeper feed: keeper Worker compound/rebalance calls, surfaced
   // read-only. These are facts the keeper already acted on, not proposals awaiting a decision.
   compound_executed: { tone: 'ok', title: 'Compounded' },
@@ -57,6 +58,8 @@ const alertLine = (a) => {
       return `${a.vaultName}, ${a.baselineApy}% to ${a.currentApy}% (${a.driftPct}%)`
     case 'risk_alert':
       return `${a.vaultName}, security signal detected`
+    case 'risk_scan_unavailable':
+      return `${a.vaultName}, risk scan unavailable (pemindaian risiko tidak tersedia)`
     case 'compound_executed':
       return `${a.vaultName}, ${a.totalGainUsdc} USDC gained, price/share ${a.pricePerShare}`
     case 'rebalance_executed':
@@ -86,6 +89,8 @@ const whyText = (a) => {
         ? `Severity ${a.severity}. Typed news: ${news.riskType}, ${news.severity}, ${news.turbulence}.`
         : `Severity ${a.severity}. Typed news is unavailable; treat the market as unknown.`
     }
+    case 'risk_scan_unavailable':
+      return 'Pemindaian risiko tidak tersedia: model gagal atau mengembalikan hasil yang tidak valid. Tidak ada push notification yang dikirim; perlakukan pemindaian sebagai tidak diketahui.'
     case 'harvest_ready':
       return `${a.rewardsUsdc} USDC of yield has accrued and is ready to claim. Claiming resets the accrual clock.`
     case 'compound_executed':

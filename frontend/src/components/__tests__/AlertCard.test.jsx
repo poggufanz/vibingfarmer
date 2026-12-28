@@ -199,6 +199,26 @@ describe('AlertCard', () => {
     expect(screen.queryByText(/Too long/i)).toBeNull()
   })
 
+  it('renders risk_scan_unavailable as a status without an emergency withdrawal action', () => {
+    render(
+      <AlertCard
+        alert={{
+          id: 'scan-1',
+          kind: 'risk_scan_unavailable',
+          severity: 'unknown',
+          vaultName: 'Blend USDC',
+          timestamp: 456,
+        }}
+        {...baseHandlers}
+      />
+    )
+    expect(screen.getByText('Risk scan unavailable')).toBeTruthy()
+    expect(screen.getByText(/Blend USDC.*risk scan unavailable/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Why?' }))
+    expect(screen.getAllByText(/tidak tersedia/i).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('button', { name: 'Emergency withdraw' })).toBeNull()
+  })
+
   it('supports object sources from controllers and ignores malformed entries', () => {
     render(
       <AlertCard

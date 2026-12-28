@@ -8,6 +8,7 @@
 // reconcilePositionsFromChain).
 
 import { typedNewsFromSearchData } from '../strategy/newsSignal.js'
+import { classifyRiskAlert } from '../strategy/riskAlertClassifier.js'
 
 const INTERVALS = {
   facts: 10 * 60 * 1000, // 10 min — canonical protocol facts for the owner's real positions
@@ -174,10 +175,17 @@ async function runRiskCheck() {
     // A failed search must never be emitted as a safe ("no findings") scan result.
     if (!scans.has(query)) continue
     const data = scans.get(query) || {}
-    // Convert raw web output into the typed boundary record here; raw prose never
-    // leaves the worker toward a prompt or alert.
+    // Convert raw web output into the typed boundary record for keyword veto/display,
+    // while the isolated classifier reads the raw sentence only as untrusted user data.
+    // Raw prose never travels in the posted payload, UI events, logs, or storage.
     const now = Date.now()
     const news = typedNewsFromSearchData(data, { now, source: 'tavily' })
+    const classification = await classifyRiskAlert({
+      input: data,
+      protocol: vault.protocol,
+      provider: config?.riskClassifierProvider,
+      fetchImpl: fetch,
+    })
     self.postMessage({
       type: 'RISK_SCAN_RESULT',
       payload: {
@@ -185,6 +193,8 @@ async function runRiskCheck() {
         vaultAddress: vault.address,
         protocol: vault.protocol,
         news,
+        classification,
+        scanStatus: classification === 'unknown' ? 'unavailable' : 'available',
         source: 'tavily',
         checkedAt: now,
         timestamp: now,

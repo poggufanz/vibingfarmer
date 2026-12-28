@@ -20,11 +20,10 @@ import { runStrategyFetchDag } from './fetchDag.js'
 import {
   coerceTypedNews,
   formatTypedNewsPrompt,
-  typedNewsSignals,
-  typedNewsTurbulence,
   sanitizeTurbulence,
   unknownNewsRecord,
 } from './newsSignal.js'
+import { classifyRiskAlert } from './riskAlertClassifier.js'
 import { saveStrategy, saveReasoning } from '../history/history.js'
 import { loadSettings } from '../store/settingsStore.js'
 import { hashStrategy } from './attestation.js'
@@ -242,7 +241,7 @@ export function resolveProvider({
  * user's keys instead of silently hitting the host proxy.
  * @param {{devApiKey?:string|null}} [over]
  */
-function resolveProviderFromSettings({ devApiKey = null } = {}) {
+export function resolveProviderFromSettings({ devApiKey = null } = {}) {
   const s = loadSettings()
   return resolveProvider({
     veniceApiKey: s.veniceApiKey || null,
@@ -786,69 +785,17 @@ export function validateStrategyResponse(response, vaultData = VAULT_CATALOG) {
 }
 
 /**
- * Classify whether a security search result is a real threat to deposited funds.
- * Uses the default server-side AI proxy (no auth) so the background agent needs no keys.
- * Fail-safe: returns 'none' on any error — never alarms the user on a classification failure.
- * @param {string} searchAnswer - Tavily answer/summary text
- * @param {string} protocol - protocol name (e.g. 'morpho-blue')
- * @returns {Promise<'high'|'medium'|'low'|'none'>}
+ * Isolated risk-alert classifier. Raw web text may be passed as untrusted data
+ * to this dedicated classifier only (never to the planner, council, storage,
+ * or UI); the returned closed enum is high|medium|low|none|unknown. Model
+ * failure or invalid output is always 'unknown'.
+ * @param {string|object} input raw search sentence or Tavily-shaped response
+ * @param {string} protocol
+ * @returns {Promise<'high'|'medium'|'low'|'none'|'unknown'>}
  */
-export async function classifyRisk(newsRecord, protocol) {
-  // Raw web prose is never accepted into this prompt. Only typed, allowlisted
-  // fields from the news boundary are shown; legacy strings become unknown.
-  const news = coerceTypedNews(newsRecord, { reason: 'legacy-risk-input' })
-  if (!news) return 'none'
-  const riskTypes = ['none', 'exploit', 'depeg', 'governance', 'volatility', 'market', 'unknown']
-  const severities = ['none', 'low', 'medium', 'high', 'unknown']
-  const typed = {
-    status: news.status,
-    riskType: riskTypes.includes(news.riskType) ? news.riskType : 'unknown',
-    severity: severities.includes(news.severity) ? news.severity : 'unknown',
-    turbulence: typedNewsTurbulence(news),
-    signals: typedNewsSignals(news).slice(0, 8),
-  }
-  if (news.status !== 'known') {
-    return typed.severity === 'unknown' ? 'none' : typed.severity
-  }
-
+export async function classifyRisk(input, protocol) {
   const provider = resolveProviderFromSettings()
-  const messages = [
-    {
-      role: 'system',
-      content:
-        'You are a DeFi security analyst. Respond ONLY with JSON: {"severity":"high|medium|low|none"}.',
-    },
-    {
-      role: 'user',
-      content: `Typed news record about ${protocol}:
-status=${typed.status} riskType=${typed.riskType} severity=${typed.severity} turbulence=${typed.turbulence} signals=${typed.signals.join(',') || 'none'}
-
-Classify the threat level for a user with funds deposited in ${protocol}:
-- high: active exploit, hack, or depeg happening now
-- medium: vulnerability disclosed, governance concern, unusual activity
-- low: minor concern, speculation
-- none: no real threat or irrelevant`,
-    },
-  ]
-
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS)
-  try {
-    const content = await callChatCompletions(
-      provider.url,
-      provider.model,
-      provider.headers,
-      messages,
-      provider.isVenice,
-      controller.signal
-    )
-    const word = String(JSON.parse(content).severity || '').toLowerCase()
-    return ['high', 'medium', 'low', 'none'].includes(word) ? word : 'none'
-  } catch {
-    return ['high', 'medium', 'low', 'none'].includes(typed.severity) ? typed.severity : 'none'
-  } finally {
-    clearTimeout(timeout)
-  }
+  return classifyRiskAlert({ input, protocol, provider, fetchImpl: fetch })
 }
 
 /**

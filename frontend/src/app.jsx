@@ -62,7 +62,7 @@ import {
   revokeAgentOnChain,
   subscribeAgentRevoked,
 } from './stellar/index.js'
-import { generateStrategy } from './strategy/strategist.js'
+import { generateStrategy, resolveProviderFromSettings } from './strategy/strategist.js'
 import { toDisplay, toBaseUnits } from './stellar/format.js'
 import {
   queryAgentsByOwner,
@@ -2066,19 +2066,21 @@ const App = () => {
       ev.kind === 'rebalance_proposal'
         ? `Venice AI flagged ${ev.toProtocol} at ${ev.toApy}% vs your ${ev.fromVault} at ${ev.fromApy}%, capture +${ev.apyGain}% by rebalancing.`
         : ev.kind === 'risk_alert'
-          ? `Severity ${ev.severity}, classified by Venice AI. Signal on ${ev.vaultName}. Action: alert surfaced, awaiting your decision.`
-          : ev.kind === 'apy_drift'
-            ? `APY on ${ev.vaultName} dropped to ${ev.currentApy}% (from ${ev.baselineApy}%, ${ev.driftPct}%).`
-            : ev.kind === 'harvest_ready'
-              ? `${ev.rewardsUsdc} USDC accrued on ${ev.vaultName}, ready to claim.`
-              : ev.kind === 'compound_executed'
-                ? `Keeper compounded ${ev.vaultName}, +${ev.totalGainUsdc} USDC, price/share ${ev.pricePerShare}.`
-                : ev.kind === 'rebalance_executed'
-                  ? `Keeper rebalanced ${ev.vaultName}, ${ev.fromLabel} to ${ev.toLabel}, ${ev.amountUsdc} USDC moved.`
-                  : ''
+          ? `Severity ${ev.severity}, classified by isolated risk classifier. Signal on ${ev.vaultName}. Action: alert surfaced, awaiting your decision.`
+          : ev.kind === 'risk_scan_unavailable'
+            ? `Pemindaian risiko tidak tersedia untuk ${ev.vaultName}.`
+            : ev.kind === 'apy_drift'
+              ? `APY on ${ev.vaultName} dropped to ${ev.currentApy}% (from ${ev.baselineApy}%, ${ev.driftPct}%).`
+              : ev.kind === 'harvest_ready'
+                ? `${ev.rewardsUsdc} USDC accrued on ${ev.vaultName}, ready to claim.`
+                : ev.kind === 'compound_executed'
+                  ? `Keeper compounded ${ev.vaultName}, +${ev.totalGainUsdc} USDC, price/share ${ev.pricePerShare}.`
+                  : ev.kind === 'rebalance_executed'
+                    ? `Keeper rebalanced ${ev.vaultName}, ${ev.fromLabel} to ${ev.toLabel}, ${ev.amountUsdc} USDC moved.`
+                    : ''
     addLog({
       event:
-        ev.kind === 'risk_alert'
+        ev.kind === 'risk_alert' || ev.kind === 'risk_scan_unavailable'
           ? 'AgentFailed'
           : ev.kind === 'compound_executed'
             ? 'AgentCompleted'
@@ -2122,6 +2124,8 @@ const App = () => {
       activeVaults,
       // Tavily key no longer passed to client — risk scan routes through /api/search proxy.
       supportedProtocols: ['aave-v3', 'morpho-blue', 'spark', 'fluid'],
+      // BYOK/host provider snapshot for the isolated risk-alert classifier in the worker.
+      riskClassifierProvider: resolveProviderFromSettings(),
       thresholds: { ...agentSettings, autoHarvest: false },
     })
     const unsub = onAgentEvent((ev) => handleAgentEventRef.current?.(ev))
