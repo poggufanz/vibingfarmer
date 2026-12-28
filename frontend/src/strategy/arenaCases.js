@@ -795,10 +795,24 @@ function sameSnapshotKey(a, b) {
   return (
     Boolean(a) &&
     Boolean(b) &&
-    a.network === b.network &&
-    a.pool === b.pool &&
-    a.vault === b.vault &&
+    sameSnapshotResource(a, b) &&
     snapshotKeyTime(a) === snapshotKeyTime(b)
+  )
+}
+
+function sameSnapshotResource(a, b) {
+  return (
+    Boolean(a) && Boolean(b) && a.network === b.network && a.pool === b.pool && a.vault === b.vault
+  )
+}
+
+function rawSnapshotMatchesKey(row, key) {
+  if (!row || typeof row !== 'object' || Array.isArray(row) || !key) return false
+  return (
+    row.network_id === key.network &&
+    row.pool_address === key.pool &&
+    row.vault_address === key.vault &&
+    row.scheduled_at === snapshotKeyTime(key)
   )
 }
 
@@ -1027,7 +1041,7 @@ export function digestSyntheticSnapshotRef(ref) {
   return sha256Hex(canonicalJson({ key: ref.key, observation: ref.observation }))
 }
 
-function validateSnapshotRef(ref) {
+function validateSnapshotRef(ref, { allowRawSnapshotKeyMismatch = false } = {}) {
   if (!ref || typeof ref !== 'object' || Array.isArray(ref)) fail('snapshot ref must be an object')
   const keys = Object.keys(ref)
   const required = ['key', 'digest']
@@ -1048,12 +1062,7 @@ function validateSnapshotRef(ref) {
       fail('rawSnapshot must be an object')
     }
     const r = ref.rawSnapshot
-    if (
-      r.network_id !== key.network ||
-      r.pool_address !== key.pool ||
-      r.vault_address !== key.vault ||
-      r.scheduled_at !== snapshotKeyTime(key)
-    ) {
+    if (!rawSnapshotMatchesKey(r, key) && !allowRawSnapshotKeyMismatch) {
       fail('rawSnapshot key does not match evidence key')
     }
     rawSnapshot = snapshotContent(r)
@@ -1084,7 +1093,9 @@ function validateEvidence(evidence, kindHint) {
   if (evidence.sufficient && evidence.snapshotRefs.length === 0) {
     fail('evidence.snapshotRefs required when sufficient')
   }
-  const snapshotRefs = evidence.snapshotRefs.map(validateSnapshotRef)
+  const snapshotRefs = evidence.snapshotRefs.map((ref) =>
+    validateSnapshotRef(ref, { allowRawSnapshotKeyMismatch: evidence.kind === 'recorded' })
+  )
   if (kindHint === 'synthetic' && evidence.sufficient) {
     if (snapshotRefs.some((ref) => !ref.observation))
       fail('synthetic snapshot observation required')
@@ -1220,6 +1231,9 @@ export function validateArenaCase(input, { allowExternalSource = true } = {}) {
       ...evidence,
       snapshotRefs: evidence.snapshotRefs.map((ref) => {
         if (!ref.rawSnapshot) return ref
+        if (!rawSnapshotMatchesKey(ref.rawSnapshot, ref.key)) {
+          invalidReason = invalidReason || 'snapshot_key_mismatch'
+        }
         let observation = ref.observation
         if (!observation)
           observation = defaultRecordedObservation(ref.rawSnapshot, evidence.decisionAt)
@@ -1292,6 +1306,9 @@ function validateRecordedDerivedAgainstEvidence(derivedInput, evidence) {
   const evidencePps = []
   for (const ref of evidence.snapshotRefs) {
     if (!ref.rawSnapshot) return { reason: 'snapshot_unavailable' }
+    if (!rawSnapshotMatchesKey(ref.rawSnapshot, ref.key)) {
+      return { reason: 'snapshot_key_mismatch' }
+    }
     const pps = recordedPpsFromRow(ref.rawSnapshot)
     if (!pps) return { reason: 'pps_unavailable' }
     evidencePps.push({ ref, pps })
@@ -1310,6 +1327,9 @@ function validateRecordedDerivedAgainstEvidence(derivedInput, evidence) {
   const startRef = evidence.snapshotRefs.find((ref) => sameSnapshotKey(ref.key, derived.startKey))
   const endRef = evidence.snapshotRefs.find((ref) => sameSnapshotKey(ref.key, derived.endKey))
   if (!startRef || !endRef) return { reason: 'derived_snapshot_mismatch' }
+  if (!sameSnapshotResource(startRef.key, endRef.key)) {
+    return { reason: 'snapshot_series_mismatch' }
+  }
   const startPps = recordedPpsFromRow(startRef.rawSnapshot)
   const endPps = recordedPpsFromRow(endRef.rawSnapshot)
   if (!startPps || !endPps) return { reason: 'pps_unavailable' }
@@ -1324,10 +1344,10 @@ function validateRecordedDerivedAgainstEvidence(derivedInput, evidence) {
   ) {
     return { reason: 'derived_snapshot_mismatch' }
   }
-  if (Date.parse(snapshotKeyTime(endRef.key)) < Date.parse(snapshotKeyTime(startRef.key)))
-    return { reason: 'snapshot_window_invalid' }
-  if (Date.parse(snapshotKeyTime(startRef.key)) > Date.parse(evidence.decisionAt))
-    return { reason: 'snapshot_future' }
+  const startMs = Date.parse(snapshotKeyTime(startRef.key))
+  const endMs = Date.parse(snapshotKeyTime(endRef.key))
+  if (!(endMs > startMs)) return { reason: 'snapshot_window_invalid' }
+  if (startMs > Date.parse(evidence.decisionAt)) return { reason: 'snapshot_future' }
   return { derived }
 }
 
@@ -1399,19 +1419,27 @@ function recordedCaseFromEntry(entry) {
       },
       { allowExternalSource: false }
     )
-  if (!startRef || !endRef || refs.length < 2 || sameSnapshotKey(startRef.key, endRef.key)) {
+  if (!startRef || !endRef || refs.length < 2) {
     return reject('insufficient_evidence')
   }
   for (const ref of refs) {
     if (!ref.rawSnapshot) return reject('snapshot_unavailable')
+    if (!rawSnapshotMatchesKey(ref.rawSnapshot, ref.key)) {
+      return reject('snapshot_key_mismatch')
+    }
     if (digestRecordedSnapshot(ref.rawSnapshot) !== ref.digest) {
       return reject('snapshot_digest_mismatch')
     }
   }
-  if (Date.parse(snapshotKeyTime(endRef.key)) < Date.parse(snapshotKeyTime(startRef.key))) {
+  if (!sameSnapshotResource(startRef.key, endRef.key)) {
+    return reject('snapshot_series_mismatch')
+  }
+  const startMs = Date.parse(snapshotKeyTime(startRef.key))
+  const endMs = Date.parse(snapshotKeyTime(endRef.key))
+  if (!(endMs > startMs)) {
     return reject('snapshot_window_invalid')
   }
-  if (Date.parse(snapshotKeyTime(startRef.key)) > Date.parse(evidence.decisionAt)) {
+  if (startMs > Date.parse(evidence.decisionAt)) {
     return reject('snapshot_future')
   }
   const startPps = recordedPpsFromRow(startRef.rawSnapshot)

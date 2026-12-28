@@ -1143,6 +1143,109 @@ describe('recorded PPS loader, BigInt derivation, digest binding, and privacy', 
     })
   })
 
+  it('marks cross-series, equal-time, and mismatched raw snapshots not assessed while mixed valid cases remain assessed', async () => {
+    const start = snapshotRow()
+    const end = snapshotRow({
+      scheduledAt: '2026-01-02T00:00:00.000Z',
+      ppsUnits: '10500000',
+    })
+    const valid = recordedEntry({ id: 'recorded-mixed-valid', start, end })
+    const crossSeries = recordedEntry({
+      id: 'recorded-mixed-cross-series',
+      start,
+      end: snapshotRow({
+        pool: 'OTHER-POOL',
+        scheduledAt: '2026-01-02T00:00:00.000Z',
+        ppsUnits: '10500000',
+      }),
+    })
+    const sameTime = recordedEntry({
+      id: 'recorded-mixed-same-time',
+      start,
+      end: snapshotRow({
+        scheduledAt: start.scheduled_at,
+        ppsUnits: '10500000',
+      }),
+    })
+    const rawMismatch = recordedEntry({ id: 'recorded-mixed-raw-mismatch', start, end })
+    rawMismatch.evidence.snapshotRefs[0].rawSnapshot = {
+      ...rawMismatch.evidence.snapshotRefs[0].rawSnapshot,
+      pool_address: 'DIFFERENT-POOL',
+    }
+    const missingRaw = recordedEntry({ id: 'recorded-mixed-missing-raw', start, end })
+    delete missingRaw.evidence.snapshotRefs[1].rawSnapshot
+    const ppsNull = recordedEntry({
+      id: 'recorded-mixed-pps-null',
+      start: snapshotRow({ ppsUnits: null }),
+      end,
+    })
+    const built = buildRecordedCases([
+      valid,
+      crossSeries,
+      sameTime,
+      rawMismatch,
+      missingRaw,
+      ppsNull,
+    ])
+    expect(built[0]).toMatchObject({ id: 'recorded-mixed-valid', assessmentStatus: 'assessed' })
+    for (const [index, reason] of [
+      [1, 'snapshot_series_mismatch'],
+      [2, 'snapshot_window_invalid'],
+      [3, 'snapshot_key_mismatch'],
+      [4, 'snapshot_unavailable'],
+      [5, 'pps_unavailable'],
+    ]) {
+      expect(built[index]).toMatchObject({
+        assessmentStatus: 'not_assessed',
+        assessmentReason: reason,
+      })
+      expect(built[index].derived).toBeUndefined()
+    }
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: built,
+    })
+    expect(out.measurement.caseCounts).toMatchObject({ recorded: 6, assessed: 1, notAssessed: 5 })
+    expect(out.measurement.cases[0]).toMatchObject({
+      id: 'recorded-mixed-valid',
+      assessmentStatus: 'assessed',
+    })
+
+    const directRaw = clone(built[0])
+    delete directRaw.assessmentStatus
+    delete directRaw.assessmentReason
+    const tamperedRaw = { ...directRaw.evidence.snapshotRefs[0].rawSnapshot, pool_address: 'OTHER' }
+    directRaw.evidence.snapshotRefs[0].rawSnapshot = tamperedRaw
+    directRaw.evidence.snapshotRefs[0].digest = digestRecordedSnapshot(tamperedRaw)
+    expect(validateArenaCase(directRaw)).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_key_mismatch',
+    })
+
+    const directCross = clone(built[0])
+    delete directCross.assessmentStatus
+    delete directCross.assessmentReason
+    const crossEndRow = snapshotRow({
+      pool: 'CROSS-POOL',
+      scheduledAt: '2026-01-02T00:00:00.000Z',
+      ppsUnits: '10500000',
+    })
+    const crossEndKey = keyOf(crossEndRow)
+    const crossEndDigest = digestRecordedSnapshot(crossEndRow)
+    directCross.evidence.snapshotRefs[1] = {
+      key: crossEndKey,
+      digest: crossEndDigest,
+      rawSnapshot: crossEndRow,
+    }
+    directCross.derived.endKey = crossEndKey
+    directCross.derived.endDigest = crossEndDigest
+    expect(validateArenaCase(directCross)).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_series_mismatch',
+    })
+  })
+
   it('loads trusted server mappings from lookup only, detects missing/wrong snapshots, and default list is empty', async () => {
     expect(await loadTrustedRecordedEntries({})).toEqual([])
     const start = snapshotRow()

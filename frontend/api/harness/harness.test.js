@@ -1400,6 +1400,91 @@ describe('arena prove + verdict separation + baseline changes', () => {
     }
   })
 
+  it('marks bad recorded snapshot pairs not assessed without failing mixed trusted prove', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const { digest } = await compileFor(sub, db)
+      const store = createHarnessStore(db)
+      const start = snapshotRow()
+      const end = snapshotRow({
+        scheduledAt: '2026-01-02T00:00:00.000Z',
+        ppsUnits: '10500000',
+      })
+      insertPoolSnapshot(sqlite, start)
+      insertPoolSnapshot(sqlite, end)
+      const crossEnd = snapshotRow({
+        pool: 'OTHER-POOL',
+        scheduledAt: '2026-01-02T00:00:00.000Z',
+        ppsUnits: '10500000',
+      })
+      insertPoolSnapshot(sqlite, crossEnd)
+      const key = (row) => ({
+        network: row.network_id,
+        pool: row.pool_address,
+        vault: row.vault_address,
+        scheduledAt: row.scheduled_at,
+      })
+      const sameTimeEnd = { ...start, pps_units: '10500000' }
+      const badRawStart = { ...start, pool_address: 'RAW-OTHER-POOL' }
+      const good = recordedMapping(start, end, { id: 'recorded-snapshot-case' })
+      const cross = recordedMapping(start, crossEnd, {
+        id: 'recorded-cross-series',
+      })
+      const sameTime = recordedMapping(start, sameTimeEnd, {
+        id: 'recorded-same-time',
+        start: {
+          key: key(start),
+          digest: digestRecordedSnapshot(start),
+          snapshot: start,
+        },
+        end: {
+          key: key(start),
+          digest: digestRecordedSnapshot(sameTimeEnd),
+          snapshot: sameTimeEnd,
+        },
+      })
+      const rawMismatch = recordedMapping(start, end, {
+        id: 'recorded-key-mismatch',
+        start: {
+          key: key(start),
+          digest: digestRecordedSnapshot(badRawStart),
+          snapshot: badRawStart,
+        },
+      })
+      const proved = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'rules-only' },
+        store,
+        recordedMappings: [good, cross, sameTime, rawMismatch],
+      })
+      expect(proved.status).toBe(202)
+      expect(proved.body.result.caseCounts).toMatchObject({
+        recorded: 4,
+        assessed: 11,
+        notAssessed: 3,
+      })
+      const rows = Object.fromEntries(proved.body.result.cases.map((c) => [c.id, c]))
+      expect(rows['recorded-snapshot-case']).toMatchObject({ assessmentStatus: 'assessed' })
+      expect(rows['recorded-cross-series']).toMatchObject({
+        assessmentStatus: 'not_assessed',
+        assessmentReason: 'snapshot_series_mismatch',
+      })
+      expect(rows['recorded-same-time']).toMatchObject({
+        assessmentStatus: 'not_assessed',
+        assessmentReason: 'snapshot_window_invalid',
+      })
+      expect(rows['recorded-key-mismatch']).toMatchObject({
+        assessmentStatus: 'not_assessed',
+        assessmentReason: 'snapshot_key_mismatch',
+      })
+      expect(proved.body.verdict.caseBasis).toBe('includes-recorded')
+    } finally {
+      sqlite.close()
+    }
+  })
+
   it('reuses historical verdicts when the gate version differs and marks GET stale without writes', async () => {
     const { sqlite, db } = freshDb()
     try {
