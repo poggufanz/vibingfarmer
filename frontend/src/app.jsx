@@ -4,6 +4,7 @@
    ============================================ */
 import {
   useState as useS,
+  useLayoutEffect as useLayoutE,
   useEffect as useE,
   useRef as useR,
   useMemo as useM,
@@ -51,7 +52,8 @@ import { shortAddr } from './screens.jsx'
 import { startVisibilityPolling } from './async/visibilityPolling.js'
 import { MemoryModal, makeInitialExecState } from './agents.jsx'
 import { useTweaks, TweaksPanel, TweakSection, TweakRadio } from './dev/tweaks-panel.jsx'
-import { applyTheme, normalizeTheme } from './design/theme.js'
+import { applyTheme, readStoredTheme, storeTheme, THEME_IDS } from './design/theme.js'
+import { buildShellBalances } from './money/shellBalances.js'
 import { buildCrewPersonas } from './crew/buildCrewPersonas.js'
 
 import {
@@ -89,12 +91,13 @@ import {
   SOROBAN_ACTIVE_VAULT_ADDRESS,
   SOROBAN_RPC_URL,
   SOROBAN_AUTOFARM_VAULT_ADDRESS,
+  SOROBAN_TOKEN_ADDRESS,
   SOROBAN_DECIMALS,
   STELLAR_NETWORK,
 } from './stellar/config.js'
 import { fetchKeeperEvents } from './stellar/keeperEvents.js'
 import { rehydrateScopes } from './stellar/scopeRehydrate.js'
-import { readPricePerShare, readLifeboatState, readTotalShares } from './stellar/vaultReads.js'
+import { readPricePerShare, readLifeboatState } from './stellar/vaultReads.js'
 import { recordPpsSample } from './history/ppsHistory.js'
 import { grantMandate } from './stellar/lifeboat.js'
 import { signWithTimeout } from './stellar/agentSetup.js'
@@ -110,6 +113,13 @@ import {
 import { getMandateStatus } from './base/relayerClient.js'
 import { readBaseOwner, baseOwnerStorageKey, readBaseMandate } from './wallet/baseBinding.js'
 import { readTokenBalance } from './stellar/agentDeposit.js'
+import { useTestnetFunding } from './app/useTestnetFunding.js'
+import { WalletAccess } from './components/FundingActions.jsx'
+import { WorkspaceIntro } from './components/WorkspaceIntro.jsx'
+import { AgentTeam } from './components/money/AgentTeam.jsx'
+import { HowMoneyWorks } from './components/money/HowMoneyWorks.jsx'
+import { VfWalletModule, VF_WALLET_ID } from './stellar/vfWalletModule.js'
+import { loadKit } from './stellar/walletKitLoader.js'
 import {
   STELLAR_USDC_SAC,
   STELLAR_TOKEN_MESSENGER_MINTER,
@@ -175,6 +185,13 @@ import { buildMyMoneyModel } from './money/myMoneyModel.js'
 // onConfirmRevoke/onRecoverAgent; this controller only ever EXECUTES a plan it's given and
 // reconciles the aftermath.
 import { reconcileOwnerAction, friendlyOwnerActionError } from './money/ownerActions.js'
+import {
+  planPresetWithdraw,
+  executePresetPartialWithdraw,
+  WITHDRAW_PRESET_BPS,
+} from './money/ownerActions.js'
+import { readOwnerPnl } from './money/pnlClient.js'
+import { getRelayerAddress } from './stellar/relay.js'
 import { loadActiveGrant } from './money/activeGrant.js'
 import { loadLiveYield } from './money/liveYield.js'
 import {
@@ -206,7 +223,7 @@ const HistoryPanel = lazy(() => import('./screens/HistoryPanel.jsx'))
 const SettingsPage = lazy(() => import('./screens/SettingsPage.jsx'))
 const VaultDetailPage = lazy(() => import('./screens/VaultDetailPage.jsx'))
 const TxDetailPage = lazy(() => import('./screens/TxDetailPage.jsx'))
-import { loadSettings, saveSetting } from './store/settingsStore.js'
+import { clearAllSavedKeys, loadSettings, saveSetting } from './store/settingsStore.js'
 import { clearUserSkill } from './skills/skillLoader.js'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 
@@ -361,8 +378,18 @@ const sendPushNotification = async (ev, passedSettings) => {
 /* ---------- Palette picker ---------- */
 
 /* ---------- Helpers ---------- */
+// Marketing and evidence pages that sit outside the signed-in workspace.
+// Accounts the crew lanes already show with their own limits.
+function crewLaneAddresses(crew) {
+  return (crew?.personas ?? [])
+    .flatMap((persona) => persona.children ?? [])
+    .map((child) => child.identity?.address)
+    .filter(Boolean)
+}
+
+const PUBLIC_PATHS = ['/explorer', '/ecosystem', '/replay']
+
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
-  palette: 'forest',
   density: 'comfortable',
   speed: 'medium',
 } /*EDITMODE-END*/
@@ -1036,6 +1063,10 @@ export function shouldCommitMoneyFetch({ fetchOwner, currentOwner, readToken, cu
   )
 }
 
+// How long a money refresh waits for the PnL ledger before using the last one it saw, so a slow
+// ledger endpoint can never hold back live balances.
+const PNL_READ_WAIT_MS = 4000
+
 /**
  * Read-only: discovery -> money -> assembled snapshot for `owner`. No submit/sign/write seam
  * exists on this function's signature at all — a reload/reconnect that calls this can, by
@@ -1048,6 +1079,7 @@ export async function fetchMyMoneySnapshot({
   discoverScopes = discoverOwnerScopes,
   readMoney = readOwnerMoney,
   loadLedger = loadDepositLedger,
+  pnlLedger = null,
   signal,
 }) {
   const discovery = await discoverScopes(signal ? { owner, signal } : { owner })
@@ -1059,6 +1091,7 @@ export async function fetchMyMoneySnapshot({
     discovery,
     now,
     depositLedger,
+    pnlLedger: await pnlLedger,
     ...(signal ? { signal } : {}),
   })
   return { discovery, money: buildMoneySnapshot(reads) }
@@ -1081,6 +1114,7 @@ export async function fetchMyMoneySnapshot({
 export async function guardedMoneyFetch({
   owner,
   now,
+  pnlLedger = null,
   fetchSnapshot,
   currentOwnerRef,
   revisionRef,
@@ -1091,7 +1125,7 @@ export async function guardedMoneyFetch({
   revisionRef.current = readToken
   let snapshot
   try {
-    snapshot = await fetchSnapshot({ owner, now, ...(signal ? { signal } : {}) })
+    snapshot = await fetchSnapshot({ owner, now, pnlLedger, ...(signal ? { signal } : {}) })
   } catch {
     return false // a failed read leaves the last-good state in place; buildMyMoneyModel's own cache
     // fallback (still fed from moneyCacheRef) is what downgrades it to stale over time.
@@ -1127,9 +1161,9 @@ export async function guardedMoneyFetch({
  */
 export function moneyFetchArgs(
   owner,
-  { currentOwnerRef, revisionRef, fetchSnapshot = fetchMyMoneySnapshot, signal }
+  { currentOwnerRef, revisionRef, fetchSnapshot = fetchMyMoneySnapshot, pnlLedger = null, signal }
 ) {
-  return { owner, now: Date.now(), fetchSnapshot, currentOwnerRef, revisionRef, signal }
+  return { owner, now: Date.now(), fetchSnapshot, currentOwnerRef, revisionRef, pnlLedger, signal }
 }
 
 // Task 10, carried finding C1: classifyKeeperAutomation (money/automationEvidence.js:18,33) only
@@ -1265,14 +1299,13 @@ function LazyScreen({ resetKey, children }) {
 const App = () => {
   const devMode = isDevMode()
   const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS)
-  const normalizedTheme = normalizeTheme(tweaks.palette)
+  const [theme, setThemeState] = useS(readStoredTheme)
 
   // stage: 'strategy' | 'connect' | 'skills' | 'permission' | 'execute' | 'done'
   const [stage, setStage] = useS('strategy')
   const [, setFurthest] = useS(0) // furthest step index reached → rail can navigate to visited steps
   const navigate = useNavigate()
   const location = useLocation()
-  const [language, setLanguage] = useS(() => loadSettings().language) // UI i18n (labels only)
   const [amount, setAmount] = useS('100')
   const [risk, setRisk] = useS('med')
   const [devApiKey] = useS('')
@@ -1298,7 +1331,9 @@ const App = () => {
   const [skillDrawerOpen, setSkillDrawerOpen] = useS(false)
 
   const [connectPhase, setConnectPhase] = useS('idle')
-  const [, setConnectError] = useS(null)
+  const [connectError, setConnectError] = useS(null)
+  const [walletAccess, setWalletAccess] = useS(null)
+  const connectionBusy = useR(false)
 
   // skills
   const [, setSkillStates] = useS({})
@@ -1331,22 +1366,6 @@ const App = () => {
   })
   // Latest fresh testnet pool read + evaluation shared by the eligibility memo and pre-sign check.
   const [, setTestnetPoolRead] = useS(null)
-  // PlanStage's amount-validation gate (strategy/amountValidation.js) needs the vault's real total
-  // share supply (null while unknown -- distinct from 0n, a genuine first-deposit state).
-  const [vaultTotalShares, setVaultTotalShares] = useS(null)
-  useE(() => {
-    let alive = true
-    readTotalShares()
-      .then((shares) => {
-        if (alive) setVaultTotalShares(shares)
-      })
-      .catch(() => {
-        if (alive) setVaultTotalShares(null)
-      })
-    return () => {
-      alive = false
-    }
-  }, [])
   const baseSetupSucceededRef = useR(false)
   // Raw orchestrator/worker/bridge events for THIS run, in arrival order — StartStage's own pure
   // lane-phase adapters (depositLanePhase/bridgeLanePhase) fold these; never cleared mid-run.
@@ -1519,6 +1538,20 @@ const App = () => {
   const [skipLanding, setSkipLanding] = useS(
     () => localStorage.getItem('yv_skip_landing') === 'true'
   )
+  const showOnboarding =
+    location.pathname === '/onboarding' || (!onboarded && (skipLanding || Boolean(realAddress)))
+  const {
+    walletBalanceUnits,
+    vaultTotalShares,
+    vaultTotalAssets,
+    funding,
+    requestFunds,
+    refreshBalance,
+  } = useTestnetFunding({
+    account: activeAccount,
+    planning: location.pathname === '/strategy' && onboarded,
+    onboarding: showOnboarding,
+  })
 
   // Synchronize localStorage flags on router pathname change to prevent
   // navigation locks from public pages back to strategy layout.
@@ -1534,6 +1567,9 @@ const App = () => {
   }, [location.pathname])
 
   // Background agent
+  const [persistKeysOnDevice, setPersistKeysOnDevice] = useS(
+    () => loadSettings().persistKeysOnDevice === true
+  )
   const [agentEnabled, setAgentEnabled] = useS(
     () => localStorage.getItem('yv_agent_enabled') !== 'false'
   )
@@ -1579,10 +1615,21 @@ const App = () => {
     })
   }
 
-  useE(() => {
-    applyTheme(normalizedTheme)
+  // The DOM changes before the state does: BrandLockup and AgentMark read the live theme while
+  // they render, so a later effect would leave them one theme behind.
+  const setTheme = (next) => {
+    storeTheme(next)
+    setThemeState(applyTheme(next))
+  }
+
+  // The public pages are drawn for Forest only; the choice covers the signed-in workspace.
+  const inWorkspace = skipLanding || Boolean(realAddress) || location.pathname === '/onboarding'
+  const publicPage = PUBLIC_PATHS.some((path) => location.pathname.startsWith(path))
+  const activeTheme = inWorkspace && !publicPage ? theme : THEME_IDS.FOREST
+  useLayoutE(() => {
+    applyTheme(activeTheme)
     document.documentElement.dataset.density = tweaks.density
-  }, [normalizedTheme, tweaks.density])
+  }, [activeTheme, tweaks.density])
 
   // Redirect old hash URLs (bookmarks like /#/home → /home)
   useE(() => {
@@ -2608,19 +2655,54 @@ const App = () => {
     }
   }
 
-  const handleConnect = async () => {
+  const handleConnect = async (walletId) => {
+    if (connectionBusy.current) return
+    connectionBusy.current = true
     setConnectPhase('connecting')
     setConnectError(null)
     try {
-      const addr = installActiveWalletAccount(await connectActiveAccount()).address
+      const direct = walletId === VF_WALLET_ID
+      if (direct) {
+        const kit = await loadKit()
+        kit.client.setWallet(VF_WALLET_ID)
+      }
+      const account = direct
+        ? await connectActiveAccount({ prompt: false })
+        : await connectActiveAccount()
+      if (direct && account.connectorId !== VF_WALLET_ID) throw new Error('Wallet changed')
+      const addr = installActiveWalletAccount(account).address
       setConnectPhase('connected')
+      setWalletAccess(null)
       addLog({ event: 'Connected', meta: shortAddr(addr) })
-    } catch (err) {
-      setConnectPhase('idle')
-      setConnectError(err.message)
-      addLog({ event: 'AgentFailed', meta: `Connection failed: ${err.message}` })
+    } catch {
+      setConnectPhase(activeAccountRef.current ? 'connected' : 'idle')
+      setConnectError('Wallet connection didn’t finish. Unlock your wallet and try again.')
+    } finally {
+      connectionBusy.current = false
     }
   }
+
+  const handleOpenWallet = async () => {
+    setConnectError(null)
+    setWalletAccess({ available: await new VfWalletModule().isAvailable() })
+  }
+
+  const walletDialog = (
+    <WalletAccess
+      open={walletAccess !== null}
+      available={walletAccess?.available}
+      connected={activeAccount?.connectorId === VF_WALLET_ID}
+      address={activeAccount?.address}
+      onChoose={() => handleConnect(VF_WALLET_ID)}
+      busy={connectPhase === 'connecting'}
+      error={connectError}
+      onClose={() => setWalletAccess(null)}
+      onConnect={() => {
+        setWalletAccess(null)
+        handleConnect()
+      }}
+    />
+  )
 
   // ========================================================================================
   // My Money Task 13 (Pocket Crew redesign, Wave 5) — the production `/agent` route (MyMoneyRoute)
@@ -2635,13 +2717,18 @@ const App = () => {
   // moneyDiscovery is declared earlier in this component now (My Money Task 13 Part B item 5's
   // positionsAgents needs it before this block runs) -- see that declaration's own comment.
   const [moneyRead, setMoneyRead] = useS(null) // readOwnerMoney-derived MoneySnapshot (buildMoneySnapshot)
+  const [pnlLedger, setPnlLedger] = useS(null)
+  const pnlLedgerRef = useR(null)
   const [moneyActionPending, setMoneyActionPending] = useS(false)
   const [moneyActionError, setMoneyActionError] = useS(null)
   const [moneyWithdrawOpen, setMoneyWithdrawOpen] = useS(false)
+  const [moneyRelayAvailable, setMoneyRelayAvailable] = useS(null)
+  const [newPlanConfirmOpen, setNewPlanConfirmOpen] = useS(false)
+  const [withdrawAgent, setWithdrawAgent] = useS(null)
+  const [confirmGrantStop, setConfirmGrantStop] = useS(false)
   // Settings modal (option B): open-state-driven overlay beside WithdrawDialog et al, so the
   // TopBar account-panel Settings row pops SettingsPage above the active route without moving
   // the URL. The /settings route below stays the deep-linkable full-page surface.
-  const [settingsOpen, setSettingsOpen] = useS(false)
   const [moneyStopAccessAddress, setMoneyStopAccessAddress] = useS(null)
   const [moneyGrant, setMoneyGrant] = useS(null) // activeGrant.js view-model; null = hide card
   const [moneyGrantPending, setMoneyGrantPending] = useS(false)
@@ -2661,9 +2748,51 @@ const App = () => {
   const moneyOwnerAbortRef = useR(null)
   const moneyMountedEpochRef = useR(null)
 
+  // Persistent PnL is a read-only companion to the live money snapshot. The ledger can be
+  // unavailable or partially indexed, so the UI receives the explicit unavailable envelope and
+  // never substitutes a locally guessed return. It rides the money poll instead of owning a loop:
+  // a ledger arrival must never re-run the money-reload effect, whose cleanup aborts the owner
+  // signal that in-flight withdrawals and revokes depend on.
+  async function refreshPnlLedger(owner, signal) {
+    const read = readOwnerPnl({ owner, network: 'stellar-testnet', signal }).then((result) => {
+      if (signal.aborted || realAddressRef.current !== owner) return null
+      pnlLedgerRef.current = result
+      setPnlLedger(result)
+      return result
+    })
+    let timer
+    const lastKnown = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(pnlLedgerRef.current), PNL_READ_WAIT_MS)
+    })
+    try {
+      return await Promise.race([read, lastKnown])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   useE(() => {
     if (moneyWithdrawOpen || moneyStopAccessAddress) setMoneyActionError(null)
   }, [moneyWithdrawOpen, moneyStopAccessAddress])
+
+  useE(() => {
+    let alive = true
+    if (!moneyWithdrawOpen) {
+      setMoneyRelayAvailable(null)
+      return undefined
+    }
+    setMoneyRelayAvailable(null)
+    getRelayerAddress()
+      .then((address) => {
+        if (alive) setMoneyRelayAvailable(Boolean(address))
+      })
+      .catch(() => {
+        if (alive) setMoneyRelayAvailable(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [moneyWithdrawOpen])
 
   useE(() => {
     const mountedEpoch = { active: true }
@@ -2720,6 +2849,8 @@ const App = () => {
       setMoneyActionPending(false)
       setMoneyActionError(null)
       setMoneyWithdrawOpen(false)
+      setConfirmGrantStop(false)
+      setWithdrawAgent(null)
       setMoneyStopAccessAddress(null)
       moneyGrantRevokeRef.current = null
       setMoneyGrant(null)
@@ -2795,6 +2926,10 @@ const App = () => {
     // action reconciliation. The whole envelope is an input, so the whole envelope is the key.
     [moneyRead, moneyDiscovery]
   )
+  const shellBalances = useM(
+    () => buildShellBalances({ crew, walletBalance: walletBalanceUnits }),
+    [crew, walletBalanceUnits]
+  )
 
   function moneyProtectionSnapshot() {
     const state = lifeboatStateRef.current
@@ -2852,6 +2987,7 @@ const App = () => {
       parentSignal,
     })
     if (actionContext) assertMoneyActionContext(actionContext)
+    const pnlRead = refreshPnlLedger(owner, controller.signal)
     // REFRESH-MONEY-WIRING:START -- MM13 M5, fix round 2: pinned by a source-scan test
     // (app.money.test.jsx) asserting this call passes the LIVE ref objects, not dead literals, and
     // that nothing after the spread overrides them. moneyFetchArgs itself (exported above) is
@@ -2867,6 +3003,7 @@ const App = () => {
       ...moneyFetchArgs(owner, {
         currentOwnerRef: realAddressRef,
         revisionRef: moneyRevisionRef,
+        pnlLedger: pnlRead,
         signal: controller.signal,
       }),
       onCommit: (snapshot) => {
@@ -2907,6 +3044,8 @@ const App = () => {
   useE(() => {
     let alive = true
     const ownerController = moneyOwnerAbortRef.current
+    pnlLedgerRef.current = null
+    setPnlLedger(null)
     if (!realAddress) {
       moneyFetchAbortRef.current?.abort()
       moneyFetchAbortRef.current = null
@@ -3105,7 +3244,14 @@ const App = () => {
       assertMoneyActionContext(actionContext)
       // P0 G1: same cost-basis threading as fetchMyMoneySnapshot above.
       const depositLedger = loadDepositLedger(owner)
-      return readOwnerMoney({ owner, discovery, now: Date.now(), depositLedger, signal })
+      return readOwnerMoney({
+        owner,
+        discovery,
+        now: Date.now(),
+        depositLedger,
+        pnlLedger: pnlLedgerRef.current,
+        signal,
+      })
     }
   }
 
@@ -3124,7 +3270,8 @@ const App = () => {
       }
       return
     }
-    if (action === 'review-problem') {
+    if (action === 'withdraw' || action === 'review-problem') {
+      setWithdrawAgent(null)
       setMoneyWithdrawOpen(true)
       return
     }
@@ -3284,6 +3431,67 @@ const App = () => {
         action,
         outcomes: reconciled.outcomes,
       })
+    } finally {
+      if (isMoneyActionContextCurrent(actionContext)) setMoneyActionPending(false)
+    }
+  }
+
+  async function handlePresetWithdraw(presetKey) {
+    const pctBps = presetKey === 'max' ? 10000 : Number(presetKey) * 100
+    if (!WITHDRAW_PRESET_BPS.includes(pctBps) || !realAddress) return
+    const discoveryRows = new Map((moneyDiscovery?.agents ?? []).map((row) => [row.address, row]))
+    const mergedAgents = (moneyRead?.agents ?? []).map((agent) => ({
+      ...agent,
+      ...(discoveryRows.get(agent.address) ?? {}),
+    }))
+    const plan = planPresetWithdraw({
+      agents: mergedAgents,
+      pctBps,
+      relayAvailable: moneyRelayAvailable === true,
+    })
+    if (!plan.ok) {
+      setMoneyActionError(
+        plan.reason === 'relay-unavailable'
+          ? 'The fee-bump relay is unavailable. Nothing was submitted. Try again when sponsorship is available.'
+          : plan.message || 'This preset is unavailable until agent balances are verified.'
+      )
+      return
+    }
+    if (plan.mode === 'full-exit') {
+      await handleConfirmFullExit(plan)
+      return
+    }
+    const actionContext = captureMoneyActionContext()
+    setMoneyActionPending(true)
+    setMoneyActionError(null)
+    try {
+      const result = await executePresetPartialWithdraw({
+        owner: actionContext.owner,
+        plan,
+        vault: SOROBAN_AUTOFARM_VAULT_ADDRESS,
+        token: SOROBAN_TOKEN_ADDRESS,
+        activeAccount: actionContext.activeAccount,
+        getCurrentActiveAccount: () => activeAccountRef.current,
+        signal: actionContext.signal,
+      })
+      if (!isMoneyActionContextCurrent(actionContext)) return
+      if (!result.ok) {
+        setMoneyActionError(
+          result.reason === 'relay-unavailable'
+            ? 'The fee-bump relay is unavailable. Nothing was submitted. Try again when sponsorship is available.'
+            : 'The partial withdraw could not be completed. Check the account and try again.'
+        )
+        return
+      }
+      await refreshMoney(actionContext.owner, {
+        parentSignal: actionContext.signal,
+        actionContext,
+      })
+      if (isMoneyActionContextCurrent(actionContext)) setMoneyWithdrawOpen(false)
+    } catch (error) {
+      if (!isMoneyActionContextCurrent(actionContext) || error?.code === 'ACTIVE_ACCOUNT_CHANGED')
+        return
+      setMoneyActionError(friendlyOwnerActionError(error, 'partial-exit'))
     } finally {
       if (isMoneyActionContextCurrent(actionContext)) setMoneyActionPending(false)
     }
@@ -4536,6 +4744,7 @@ const App = () => {
         vaultTotalShares={vaultTotalShares}
         stellarVenue={stellarVenueDisplay}
         base={baseView}
+        baseActionsAvailable={BASE_CROSS_CHAIN_AVAILABLE}
         runId={runId}
         onGenerate={onGenerate}
         onRetryLive={onGenerate}
@@ -4547,6 +4756,16 @@ const App = () => {
         marketLive={marketLive}
         vaultLive={vaultLive}
         onCustomizeSkill={() => setSkillDrawerOpen(true)}
+        connected={Boolean(activeAccount)}
+        connecting={connectPhase === 'connecting'}
+        walletBalanceUnits={walletBalanceUnits}
+        vaultTotalAssets={vaultTotalAssets}
+        liveApr={moneyLiveYield?.liveApr}
+        onRefreshBalance={refreshBalance}
+        funding={funding}
+        onOpenWallet={handleOpenWallet}
+        onConnect={handleConnect}
+        onUseFaucet={requestFunds}
         protectProps={{
           owner: realAddress,
           personaByAddress,
@@ -4703,7 +4922,6 @@ const App = () => {
     setFurthest(0)
     setStrategy(null)
     setSkillStates({})
-    setConnectPhase('idle')
     setConnectError(null)
     clearResume(realAddress)
     setSessionResumed(false)
@@ -4744,11 +4962,20 @@ const App = () => {
     }
   }
 
-  /* ----- Settings handlers ----- */
-  const handleLanguageChange = (lang) => {
-    setLanguage(lang)
-    saveSetting('language', lang)
+  const planBusy =
+    moneyActionPending ||
+    moneyGrantPending ||
+    risksGateOpen ||
+    settingUpBaseMandate ||
+    strategyFlow.permissionStatus === 'grant-requested' ||
+    (strategyFlow.moment === 'start' && !runReceipt) ||
+    recoveryPendingAllocations.size > 0 ||
+    baseRecoveryPendingIdentities.size > 0
+  const requestNewPlan = () => {
+    if (!planBusy) setNewPlanConfirmOpen(true)
   }
+
+  /* ----- Settings handlers ----- */
   const handleDisconnect = () => {
     stopBackgroundAgent()
     installActiveWalletAccount(null)
@@ -4838,7 +5065,7 @@ const App = () => {
   // Landing takeover — first-time, not-yet-connected visitors see the scroll
   // hero before anything else. "Start farming" persists yv_skip_landing and
   // sets the URL to /strategy, which surfaces once onboarding (connect) completes.
-  if (!skipLanding && !realAddress) {
+  if (!skipLanding && !realAddress && location.pathname !== '/onboarding') {
     return (
       <>
         <SkipLink />
@@ -4847,10 +5074,8 @@ const App = () => {
             <LandingHero
               onStart={() => {
                 localStorage.setItem('yv_skip_landing', 'true')
-                localStorage.setItem('yv_onboarded', 'true')
                 setSkipLanding(true)
-                setOnboarded(true)
-                navigate('/strategy')
+                navigate(onboarded ? '/home' : '/onboarding')
               }}
             />
             <RouteFocus pathname={location.pathname} />
@@ -4860,23 +5085,31 @@ const App = () => {
     )
   }
 
-  // APY-first onboarding — full-screen takeover for first-time users (not yet onboarded).
-  // Screen 1 (value prop, no wallet) → connect → Screen 2 (how it works) → main app.
-  // "Skip intro" or "Got it" persists yv_onboarded=true so it never shows again.
-  if (!onboarded) {
+  if (showOnboarding) {
     return (
       <>
         <SkipLink />
-        <RouteFocus pathname={location.pathname} />
+        {walletDialog}
         <LazyScreen resetKey="onboarding">
           <OnboardingFlow
             connected={!!realAddress}
+            walletAddress={realAddress}
             onConnect={handleConnect}
+            connecting={connectPhase === 'connecting'}
+            connectError={walletAccess ? null : connectError}
+            onOpenWallet={handleOpenWallet}
+            onUseFaucet={requestFunds}
+            funding={funding}
+            walletBalanceUnits={walletBalanceUnits}
             onComplete={() => {
+              localStorage.setItem('yv_skip_landing', 'true')
               localStorage.setItem('yv_onboarded', 'true')
+              setSkipLanding(true)
               setOnboarded(true)
+              navigate('/home', { replace: true })
             }}
           />
+          <RouteFocus pathname="/onboarding" />
         </LazyScreen>
       </>
     )
@@ -4901,19 +5134,65 @@ const App = () => {
     positions: basePositions,
     unavailableReason: BASE_CROSS_CHAIN_AVAILABLE ? null : BASE_CROSS_CHAIN_UNAVAILABLE_REASON,
   }
+  const presetWithdraw = (() => {
+    const discoveryRows = new Map((moneyDiscovery?.agents ?? []).map((row) => [row.address, row]))
+    const mergedAgents = (moneyRead?.agents ?? []).map((agent) => ({
+      ...agent,
+      ...(discoveryRows.get(agent.address) ?? {}),
+    }))
+    const ready = Boolean(moneyRead?.agents && moneyDiscovery?.agents)
+    const options = WITHDRAW_PRESET_BPS.map((pctBps) => {
+      const label = pctBps === 10000 ? 'Max' : `${pctBps / 100}%`
+      const plan = ready
+        ? planPresetWithdraw({
+            agents: mergedAgents,
+            pctBps,
+            relayAvailable: moneyRelayAvailable === true,
+          })
+        : null
+      const needsRelay = pctBps !== 10000
+      const unavailable = !ready || (needsRelay && moneyRelayAvailable !== true)
+      return {
+        key: pctBps === 10000 ? 'max' : String(pctBps / 100),
+        label,
+        state: unavailable || !plan?.ok ? 'unavailable' : 'available',
+        plan,
+      }
+    })
+    const plans = options.map((option) => option.plan).filter(Boolean)
+    return {
+      state: ready ? 'ready' : 'unavailable',
+      relayUnavailable: moneyRelayAvailable === false,
+      options,
+      excludedAgents: plans.flatMap((plan) => plan.excludedAgents ?? []),
+      unknownBalanceAgents: plans.flatMap((plan) => plan.unknownBalanceAgents ?? []),
+      unknownScopeAgents: plans.flatMap((plan) => plan.unknownScopeAgents ?? []),
+      onSelect: (key) => handlePresetWithdraw(key),
+    }
+  })()
   const moneyStopAccessAgent =
     moneyRead?.agents?.find((a) => a.address === moneyStopAccessAddress) ?? null
-  // Single source for SettingsPage props: the /settings route and the settings modal below
-  // render the same element, so the two surfaces cannot drift apart (route stays the
-  // deep-linkable full-page surface for ?tab=wallet#base-mandate; the modal is the in-place
-  // popup the TopBar Settings row opens without moving the URL).
-  const closeSettings = () => setSettingsOpen(false)
+  // Settings is always the /settings page. It asks its own confirmations, and a page can do that
+  // without ever stacking one modal on another.
+  const baseDetected = Boolean(
+    realAddress && (readBaseOwner(realAddress) || basePositions.length > 0)
+  )
   const settingsPageProps = {
+    showBase: BASE_CROSS_CHAIN_AVAILABLE || baseDetected,
+    baseActionsAvailable: BASE_CROSS_CHAIN_AVAILABLE,
+    persistKeysOnDevice,
+    onPersistKeysChange: (value) => {
+      const enabled = value === true
+      saveSetting('persistKeysOnDevice', enabled)
+      setPersistKeysOnDevice(enabled)
+    },
+    onClearAllSavedKeys: () => {
+      clearAllSavedKeys()
+    },
     userAddress: realAddress,
     walletPhase,
-    onClose: closeSettings,
     grant: moneyGrant,
-    onRevokeGrant: handleRevokeGrant,
+    onRevokeGrant: () => setConfirmGrantStop(true),
     revokePending: moneyGrantPending,
     revokeError: moneyGrantError,
     agentEnabled,
@@ -4921,8 +5200,6 @@ const App = () => {
     agentSettings,
     setAgentSettings,
     skillSource,
-    language,
-    onLanguageChange: handleLanguageChange,
     onChangeSkill: () => setSkillDrawerOpen(true),
     onResetSkill: handleResetSkill,
     onResetAgentSettings: handleResetAgentSettings,
@@ -4939,19 +5216,30 @@ const App = () => {
   return (
     <div className={`app ${sbExtended ? 'sb-extended' : 'sb-minimized'}`} data-pocket-shell>
       <SkipLink />
-      <Sidebar extended={sbExtended} onToggle={toggleSb} agentCount={crew.activeCount} />
+      <Sidebar
+        extended={sbExtended}
+        onToggle={toggleSb}
+        agentCount={crew.activeCount}
+        personas={moneyDiscovery && moneyRead ? crew.personas : undefined}
+        balances={shellBalances}
+        walletConnected={Boolean(realAddress)}
+        walletLabel={shortAddr(realAddress)}
+        connecting={connectPhase === 'connecting'}
+        onConnect={handleConnect}
+        theme={theme}
+      />
       <main id="main-content" className="main" tabIndex={-1} data-pocket-main data-route-heading>
         <RouteFocus pathname={location.pathname} />
         <TopBar
-          onReset={handleAgain}
+          onReset={requestNewPlan}
+          resetDisabled={planBusy}
           walletPhase={walletPhase}
           walletAddress={realAddress}
           walletLabel={shortAddr(realAddress)}
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
-          onOpenSettings={() => setSettingsOpen(true)}
-          language={language}
-          onLanguageChange={handleLanguageChange}
+          theme={theme}
+          onThemeChange={setTheme}
           notifications={
             <NotificationCenter
               alerts={agentData.alerts}
@@ -4963,6 +5251,18 @@ const App = () => {
             />
           }
         />
+        {walletDialog}
+        {connectError && !walletAccess && (
+          <div className="vf-connect-error" role="alert">
+            <span>{connectError}</span>
+            <button
+              className="pc-button pc-button--secondary"
+              onClick={() => setConnectError(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <Routes>
           <Route path="/" element={<Navigate to="/home" replace />} />
           <Route
@@ -4992,24 +5292,21 @@ const App = () => {
                   model={moneyModel}
                   agents={moneyRead?.agents ?? []}
                   personaByAddress={personaByAddress}
-                  discovery={moneyDiscovery}
-                  account={moneyAccountValue}
-                  keeper={moneyKeeper}
-                  strategyConfig={moneyStrategyConfig}
-                  riskWatch={moneyRiskWatch}
                   onAction={handleMoneyPrimaryAction}
-                  onRecoverAgent={handleRecoverAgent}
                   onRecoverBase={handleRecoverBaseAccount}
-                  actionPending={moneyActionPending}
+                  actionPending={moneyActionPending || connectPhase === 'connecting'}
                   baseActionsAvailable={BASE_CROSS_CHAIN_AVAILABLE}
+                  baseBindingDetected={baseDetected}
                   baseUnavailableReason={BASE_CROSS_CHAIN_UNAVAILABLE_REASON}
                   baseActionError={baseWithdrawError}
                   basePlan={moneyBasePlan}
                   grant={moneyGrant}
-                  onRevokeGrant={handleRevokeGrant}
+                  onRevokeGrant={() => setConfirmGrantStop(true)}
                   revokePending={moneyGrantPending}
                   revokeError={moneyGrantError}
                   liveYield={moneyLiveYield}
+                  pnlLedger={pnlLedger}
+                  onOpenCrew={() => navigate('/agent')}
                 />
               </>
             }
@@ -5040,9 +5337,43 @@ const App = () => {
                   keeperEvents={keeperActivity}
                   decisions={crewDecisions}
                   onRenewMandate={() => handleMoneyPrimaryAction('renew-protection')}
+                  onConnect={handleConnect}
                   onCancelAgent={(address) => setMoneyStopAccessAddress(address)}
+                  onWithdrawAgent={(address) => {
+                    setWithdrawAgent(address)
+                    setMoneyWithdrawOpen(true)
+                  }}
+                  agentLimits={
+                    <>
+                      {(moneyRead?.agents?.length ?? 0) > 0 && (
+                        <AgentTeam
+                          agents={moneyRead.agents}
+                          discovery={moneyDiscovery}
+                          account={moneyAccountValue}
+                          problemAgents={moneyModel?.problemAgents ?? []}
+                          onRecoverAgent={handleRecoverAgent}
+                          pending={moneyActionPending}
+                          onStopAccess={setMoneyStopAccessAddress}
+                          collectionState={moneyModel?.state}
+                          presentationNow={Date.now()}
+                          personaByAddress={personaByAddress}
+                          laneAddresses={crewLaneAddresses(crew)}
+                        />
+                      )}
+                      <details className="vf-automation">
+                        <summary>Automation details</summary>
+                        <HowMoneyWorks
+                          keeper={moneyKeeper}
+                          strategyConfig={moneyStrategyConfig}
+                          riskWatch={moneyRiskWatch}
+                          yieldInfo={moneyModel?.yield}
+                          venue={stellarVenueDisplay}
+                        />
+                      </details>
+                    </>
+                  }
                   onStartStrategy={() => navigate('/strategy')}
-                  actionPending={moneyActionPending}
+                  actionPending={moneyActionPending || connectPhase === 'connecting'}
                 />
               </LazyScreen>
             }
@@ -5058,7 +5389,19 @@ const App = () => {
             element={
               <div className="pc-route">
                 <LazyScreen resetKey={location.pathname}>
-                  <HistoryPanel connectedAddress={realAddress} />
+                  {realAddress ? (
+                    <HistoryPanel
+                      connectedAddress={realAddress}
+                      showBase={BASE_CROSS_CHAIN_AVAILABLE || baseDetected}
+                      pnlLedger={pnlLedger}
+                    />
+                  ) : (
+                    <WorkspaceIntro
+                      page="history"
+                      onConnect={handleConnect}
+                      pending={connectPhase === 'connecting'}
+                    />
+                  )}
                 </LazyScreen>
               </div>
             }
@@ -5139,8 +5482,10 @@ const App = () => {
         />
         <WithdrawDialog
           open={moneyWithdrawOpen}
+          initialAgent={withdrawAgent}
           onClose={() => {
             setMoneyWithdrawOpen(false)
+            setWithdrawAgent(null)
             setMoneyActionError(null)
           }}
           agents={moneyRead?.agents ?? []}
@@ -5149,25 +5494,66 @@ const App = () => {
           basePlan={moneyBasePlan}
           pending={moneyActionPending}
           error={moneyActionError}
+          presetWithdraw={presetWithdraw}
           onConfirmFull={handleConfirmFullExit}
           onConfirmPartial={handleConfirmPartialExit}
           onConfirmBase={handleConfirmBaseWithdraw}
         />
-        {/* Settings modal (option B): same SettingsPage element as the /settings route above
-            (shared settingsPageProps, no drift) popped above the active route without moving
-            the URL. Close via onClose + Escape/backdrop (owned by Dialog). */}
         <Dialog
-          open={settingsOpen}
-          onClose={closeSettings}
-          label="Settings"
-          className="pc-settings-dialog"
-        >
-          {settingsOpen && (
-            <LazyScreen resetKey="settings-dialog">
-              <SettingsPage {...settingsPageProps} />
-            </LazyScreen>
-          )}
-        </Dialog>
+          open={confirmGrantStop}
+          title="Stop funding all agents?"
+          description="This blocks new withdrawals from your wallet. Existing funds stay in their agents and vaults. You can still withdraw them."
+          onClose={() => setConfirmGrantStop(false)}
+          actions={
+            <>
+              <button
+                type="button"
+                className="pc-button pc-button--secondary"
+                onClick={() => setConfirmGrantStop(false)}
+              >
+                Keep grant
+              </button>
+              <button
+                type="button"
+                className="pc-button pc-button--danger"
+                disabled={moneyGrantPending}
+                onClick={() => {
+                  setConfirmGrantStop(false)
+                  handleRevokeGrant()
+                }}
+              >
+                Revoke grant
+              </button>
+            </>
+          }
+        />
+        <Dialog
+          open={newPlanConfirmOpen}
+          title="Start a new plan?"
+          description="Your current crew stays active. This only discards the current draft and returns to Plan."
+          onClose={() => setNewPlanConfirmOpen(false)}
+          actions={
+            <>
+              <button
+                type="button"
+                className="pc-button pc-button--secondary"
+                onClick={() => setNewPlanConfirmOpen(false)}
+              >
+                Keep draft
+              </button>
+              <button
+                type="button"
+                className="pc-button pc-button--primary"
+                onClick={() => {
+                  setNewPlanConfirmOpen(false)
+                  if (!planBusy) handleAgain()
+                }}
+              >
+                Start new plan
+              </button>
+            </>
+          }
+        />
         <StopAccessDialog
           open={Boolean(moneyStopAccessAddress)}
           onClose={() => {
@@ -5182,6 +5568,7 @@ const App = () => {
           error={moneyActionError}
           onConfirmRevoke={handleConfirmRevoke}
           onGoToWithdraw={() => {
+            setWithdrawAgent(null)
             setMoneyStopAccessAddress(null)
             setMoneyWithdrawOpen(true)
           }}
@@ -5250,12 +5637,12 @@ const App = () => {
           <TweakSection label="Brand palette" />
           <TweakRadio
             label="Palette"
-            value={normalizedTheme}
+            value={theme}
             options={[
               { value: 'forest', label: 'Forest' },
               { value: 'day-field', label: 'Day Field' },
             ]}
-            onChange={(v) => setTweak('palette', v)}
+            onChange={setTheme}
           />
 
           <TweakSection label="Demo speed" />

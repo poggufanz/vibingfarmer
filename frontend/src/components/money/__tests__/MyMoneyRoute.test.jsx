@@ -1,9 +1,8 @@
 // frontend/src/components/money/MyMoneyRoute.test.jsx
-// My Money Task 11 (Pocket Crew redesign, Wave 5). MyMoneyRoute is the /agent route's composition
-// root -- this file is the ONE place that exercises the full six-section hierarchy end to end
-// (VaultProtection/HowMoneyWorks/TechnicalMoneyDetails have no dedicated test file per the brief's
-// Files list; their assertions live here), plus the rejection-checklist verdicts and the real-
-// browser 320px/1440px layout guards across every route state this task builds.
+// MyMoneyRoute is the /home Overview. Per-agent limits, recovery and vault protection live on
+// /agent, so their behavior is covered by AgentTeam.test.jsx, CrewGuard.test.jsx and the /agent
+// composition tests; this file owns the Overview hierarchy, its state truth matrix, and the
+// real-browser 320px/1440px layout guards.
 // @vitest-environment jsdom
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,6 +12,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { axe } from 'vitest-axe'
 import * as axeMatchers from 'vitest-axe/matchers'
 import { MyMoneyRoute } from '../MyMoneyRoute.jsx'
+import { AgentTeam } from '../AgentTeam.jsx'
 import { HowMoneyWorks } from '../HowMoneyWorks.jsx'
 import { buildMyMoneyModel } from '../../../money/myMoneyModel.js'
 
@@ -195,39 +195,68 @@ function realRouteState(state) {
 
 describe('MyMoneyRoute Task 5 state truth matrix', () => {
   const cases = [
-    ['disconnected', 'Connect wallet', 'Source: Wallet connection'],
-    ['loading', 'Add money', 'Source: Money read'],
-    ['current', 'Add money', 'Source: soroban-rpc'],
-    ['stale', 'Add money', 'Source: soroban-rpc'],
-    ['empty', 'Make a deposit', 'Source: soroban-rpc'],
-    ['partial-discovery', 'Add money', 'Source: soroban-rpc'],
-    ['problem', 'Review problem', 'Source: soroban-rpc'],
-    ['unavailable', 'Add money', 'Source: soroban-rpc'],
-    ['disarmed', 'Renew vault protection', 'Source: soroban-rpc'],
+    ['loading', 'Add money'],
+    ['current', 'Add money'],
+    ['stale', 'Add money'],
+    ['empty', 'Make a deposit'],
+    ['partial-discovery', 'Add money'],
+    ['problem', 'Review problem'],
+    ['unavailable', 'Add money'],
+    ['disarmed', 'Renew vault protection'],
   ]
 
   it.each(cases)(
-    '%s keeps an explicit source/read label, never renders a temporary zero, and gates the canonical action',
-    (state, expectedAction, expectedSource) => {
+    '%s hides read telemetry, never renders a temporary zero, and gates the canonical action',
+    (state, expectedAction) => {
       const { model, agents } = realRouteState(state)
       render(<MyMoneyRoute model={model} agents={agents} />)
 
       const hero = screen.getByRole('region', { name: 'Your money' })
-      expect(within(hero).getByText(expectedSource)).toBeTruthy()
+      expect(hero.textContent).not.toMatch(/Source:|Freshness:|Last checked:|soroban-rpc/)
       expect(screen.queryByText(/^0\s*USDC/)).toBeNull()
-      expect(screen.getByRole('button', { name: expectedAction })).toBeTruthy()
+      expect(within(hero).getByRole('button', { name: expectedAction })).toBeTruthy()
     }
   )
 
-  it('stale preserves the last confirmed amount, source, checked time, and freshness label', () => {
+  it('disconnected shows one calm connect prompt instead of empty money sections', () => {
+    const onAction = vi.fn()
+    const { model, agents } = realRouteState('disconnected')
+    render(<MyMoneyRoute model={model} agents={agents} onAction={onAction} />)
+
+    expect(screen.getByRole('region', { name: 'Connect your wallet' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Your money' })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/Unavailable|Source:|Freshness:|\b0 USDC/)
+    fireEvent.click(screen.getByRole('button', { name: 'Connect wallet' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Explore a plan' }))
+    expect(onAction.mock.calls).toEqual([['connect-wallet'], ['deposit']])
+  })
+
+  it.each([
+    ['current', true],
+    ['stale', true],
+    ['unavailable', true],
+    ['loading', false],
+    ['empty', false],
+    ['problem', false],
+  ])('%s offers a direct Withdraw action: %s', (state, offered) => {
+    const onAction = vi.fn()
+    const { model, agents } = realRouteState(state)
+    render(<MyMoneyRoute model={model} agents={agents} onAction={onAction} />)
+    const withdraw = screen.queryByRole('button', { name: 'Withdraw' })
+    expect(Boolean(withdraw)).toBe(offered)
+    if (!withdraw) return
+    fireEvent.click(withdraw)
+    expect(onAction).toHaveBeenCalledWith('withdraw')
+  })
+
+  it('stale preserves the last confirmed amount, its stale flag, and the ledger it came from', () => {
     const { model, agents } = realRouteState('stale')
     render(<MyMoneyRoute model={model} agents={agents} />)
 
     expect(model.state).toBe('stale')
-    expect(screen.getAllByText(/500/).length).toBeGreaterThan(0)
-    expect(screen.getAllByText('(stale)').length).toBeGreaterThan(0)
-    expect(screen.getByText('Source: soroban-rpc')).toBeTruthy()
-    expect(screen.getByText(/Last checked: 12 Jul 2026/)).toBeTruthy()
+    const hero = screen.getByRole('region', { name: 'Your money' })
+    expect(within(hero).getByText(/500/)).toBeTruthy()
+    expect(within(hero).getByText('(stale)')).toBeTruthy()
     expect(screen.getByText('Confirmed ledger (Stellar)')).toBeTruthy()
     expect(screen.getByText('12345')).toBeTruthy()
   })
@@ -241,16 +270,15 @@ describe('MyMoneyRoute Task 5 state truth matrix', () => {
     expect(within(screen.getByRole('region', { name: 'Your money' })).queryByText(/500/)).toBeNull()
   })
 
-  it('disarmed protection remains explicit and preserves the canonical renewal action', () => {
+  it('disarmed protection puts the canonical renewal action first', () => {
     const { model, agents } = realRouteState('disarmed')
     render(<MyMoneyRoute model={model} agents={agents} />)
 
     expect(model.protection.state).toBe('disarmed')
-    expect(screen.getByText('Disarmed')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Renew vault protection' })).toBeTruthy()
   })
 
-  it('uses the explicit route nowMs for expiry labels and recovery planning, not stale checkedAt', () => {
+  it('AgentTeam uses the explicit clock for expiry labels and recovery planning, not stale checkedAt', () => {
     const nowMs = Date.parse('2026-08-12T00:00:00.000Z')
     const checkedAt = Date.parse('2026-08-11T00:00:00.000Z')
     const expiry = Math.floor((nowMs - 1_000) / 1000)
@@ -288,13 +316,13 @@ describe('MyMoneyRoute Task 5 state truth matrix', () => {
     expect(model.state).toBe('problem')
     expect(model.freshness).toBe('stale')
     render(
-      <MyMoneyRoute
-        model={model}
+      <AgentTeam
         agents={[expired, recovery]}
+        problemAgents={model.problemAgents}
         discovery={discovery}
         account={{ kind: 'G', address: 'GOWNER' }}
         onRecoverAgent={onRecoverAgent}
-        nowMs={nowMs}
+        presentationNow={nowMs}
       />
     )
 
@@ -314,10 +342,9 @@ describe('MyMoneyRoute Task 5 state truth matrix', () => {
 })
 
 describe('MyMoneyRoute — presentation clock boundary', () => {
-  it('has no ambient Date.now default and forwards the explicit clock to AgentTeam', () => {
+  it('has no ambient Date.now default', () => {
     const source = fs.readFileSync(path.resolve(here, '../MyMoneyRoute.jsx'), 'utf8')
     expect(source).not.toMatch(/nowMs\s*=\s*Date\.now\(\)/)
-    expect(source).toMatch(/presentationNow=\{nowMs\}/)
   })
 })
 
@@ -375,63 +402,52 @@ function revokedFundedAgent(address = 'CREVOKED1') {
   }
 }
 
-const SECTION_HEADINGS = [
-  'Your money',
-  'Live yield',
-  'Your position',
-  'Your agent team',
-  'Vault protection',
-  'How your money is working',
-  'Technical details',
-  // Fix loop 1, I2: the 7th, always-rendered "Recover a Base account" action — see
-  // MyMoneyRoute.jsx's own header comment for why this can't live behind RecoveryPanel instead.
-  'Recover a Base account',
-]
+const SECTION_HEADINGS = ['Your money', 'Live yield', 'Your position', 'Technical details']
 
 describe('MyMoneyRoute — heading and exact hierarchy order (Step 2)', () => {
-  it('renders the literal "My money" h1', () => {
+  it('renders the literal "Overview" h1', () => {
     render(<MyMoneyRoute model={baseModel()} agents={[stellarVaultAgent()]} />)
-    expect(screen.getByRole('heading', { level: 1, name: 'My money' })).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeTruthy()
   })
 
-  it('renders exactly the eight approved section headings, in the approved order, no more no less', () => {
+  it('renders exactly the approved section headings, in order, without repeating Crew sections', () => {
     render(<MyMoneyRoute model={baseModel()} agents={[stellarVaultAgent()]} />)
     const h2s = [...document.querySelectorAll('h2')].map((el) => el.textContent)
     expect(h2s).toEqual(SECTION_HEADINGS)
   })
 })
 
-describe('MyMoneyRoute — Fix loop 1, I2: Recover Base account is reachable from a brand-new device with zero local Base state', () => {
-  it('renders the trigger and fires onRecoverBase with no agents/discovery/account data at all', () => {
+describe('MyMoneyRoute: Base recovery appears only when it is relevant', () => {
+  it('is reachable on a new device with no local Base state once Base actions are available', () => {
     const onRecoverBase = vi.fn()
     render(
       <MyMoneyRoute
         model={buildMyMoneyModel({ owner: 'GOWNER' })} // nothing read/cached yet -- a fresh connect
         agents={[]}
-        discovery={null}
-        account={null}
+        baseActionsAvailable
         onRecoverBase={onRecoverBase}
       />
     )
-    const btn = screen.getByRole('button', { name: 'Recover Base account' })
-    fireEvent.click(btn)
+    fireEvent.click(screen.getByRole('button', { name: 'Recover Base account' }))
     expect(onRecoverBase).toHaveBeenCalledTimes(1)
   })
 
-  it('the trigger renders even in the disconnected state -- reachability never depends on money/discovery data', () => {
-    render(
-      <MyMoneyRoute
-        model={baseModel({ state: 'disconnected', owner: null, confirmedTotal: null })}
-        agents={[]}
-      />
-    )
-    expect(screen.getByRole('button', { name: 'Recover Base account' })).toBeTruthy()
+  it('stays out of the disconnected state', () => {
+    const { model } = realRouteState('disconnected')
+    render(<MyMoneyRoute model={model} agents={[]} baseActionsAvailable />)
+    expect(document.body.textContent).not.toMatch(/Base/)
   })
 
   it('disables the trigger while an action is pending, same as the primary action', () => {
     const onRecoverBase = vi.fn()
     render(
-      <MyMoneyRoute model={baseModel()} agents={[]} actionPending onRecoverBase={onRecoverBase} />
+      <MyMoneyRoute
+        model={baseModel()}
+        agents={[]}
+        actionPending
+        baseActionsAvailable
+        onRecoverBase={onRecoverBase}
+      />
     )
     const btn = screen.getByRole('button', { name: 'Recover Base account' })
     expect(btn.disabled).toBe(true)
@@ -439,26 +455,33 @@ describe('MyMoneyRoute — Fix loop 1, I2: Recover Base account is reachable fro
     expect(onRecoverBase).not.toHaveBeenCalled()
   })
 
-  it('keeps recovery visibly unavailable and inert while hardened Base facts are absent', () => {
-    const onRecoverBase = vi.fn()
+  it('hides recovery for a Stellar-only account with no detected Base binding', () => {
     render(
       <MyMoneyRoute
         model={baseModel()}
         agents={[]}
-        onRecoverBase={onRecoverBase}
         baseActionsAvailable={false}
         baseUnavailableReason="Base cross-chain actions are temporarily unavailable while the hardened deployment is verified."
       />
     )
 
-    const button = screen.getByRole('button', { name: 'Recover Base account' })
-    expect(button.disabled).toBe(true)
-    expect(button.getAttribute('aria-describedby')).toBe('recover-base-unavailable')
-    expect(document.getElementById('recover-base-unavailable').textContent).toMatch(
-      /temporarily unavailable/i
+    expect(screen.queryByRole('button', { name: 'Recover Base account' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Recover a Base account' })).toBeNull()
+  })
+
+  it('keeps recovery visible when a Base binding is detected even if actions are unavailable', () => {
+    render(
+      <MyMoneyRoute
+        model={baseModel()}
+        agents={[]}
+        baseActionsAvailable={false}
+        baseBindingDetected
+        baseUnavailableReason="Base recovery is unavailable on this device."
+      />
     )
-    fireEvent.click(button)
-    expect(onRecoverBase).not.toHaveBeenCalled()
+
+    expect(screen.getByRole('heading', { name: 'Recover a Base account' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Recover Base account' }).disabled).toBe(true)
   })
 
   it('renders a Base controller error instead of leaving it in dead state', () => {
@@ -466,11 +489,51 @@ describe('MyMoneyRoute — Fix loop 1, I2: Recover Base account is reachable fro
       <MyMoneyRoute
         model={baseModel()}
         agents={[]}
+        baseBindingDetected
         baseActionError="The selected passkey does not own this Base account."
       />
     )
 
     expect(screen.getByRole('alert').textContent).toMatch(/selected passkey/i)
+  })
+
+  it('keeps PnL values unavailable until the ledger coverage is complete', () => {
+    render(
+      <MyMoneyRoute
+        model={baseModel()}
+        agents={[]}
+        pnlLedger={{
+          principalRemainingUnits: '1000000000',
+          realizedPnlUnits: '20000000',
+          principalUnavailable: true,
+          coverage: { status: 'partial' },
+        }}
+      />
+    )
+
+    const section = screen.getByRole('region', { name: 'Principal and PnL' })
+    expect(within(section).getAllByText('Unavailable')).toHaveLength(2)
+    expect(within(section).getByText('partial')).toBeTruthy()
+  })
+
+  it('formats principal and PnL from the ledger units once coverage is complete', () => {
+    render(
+      <MyMoneyRoute
+        model={baseModel()}
+        agents={[]}
+        pnlLedger={{
+          principalRemainingUnits: '1000000000',
+          realizedPnlUnits: '-25000000',
+          principalUnavailable: false,
+          coverage: { status: 'complete' },
+        }}
+      />
+    )
+
+    const section = screen.getByRole('region', { name: 'Principal and PnL' })
+    expect(within(section).getByText('100 USDC')).toBeTruthy()
+    expect(within(section).getByText('-2.5 USDC')).toBeTruthy()
+    expect(within(section).queryByText('Unavailable')).toBeNull()
   })
 })
 
@@ -506,21 +569,9 @@ describe('MyMoneyRoute — checklist item 4: Rice never holds unconfirmed money 
     const rice = document.querySelector('.pc-dominant--owned')
     expect(within(rice).getByText('Unavailable')).toBeTruthy()
   })
-
-  it('a disconnected total inside Rice renders the literal Unavailable marker', () => {
-    const model = baseModel({ state: 'disconnected', owner: null, confirmedTotal: null })
-    render(<MyMoneyRoute model={model} agents={[]} />)
-    const rice = document.querySelector('.pc-dominant--owned')
-    expect(within(rice).getByText('Unavailable')).toBeTruthy()
-  })
 })
 
-describe('MyMoneyRoute — Vault protection is Vault-wide and gates renewal to the configured authority', () => {
-  it('states the literal "vault-wide" fact', () => {
-    render(<MyMoneyRoute model={baseModel()} agents={[]} />)
-    expect(screen.getByText(/vault-wide/i)).toBeTruthy()
-  })
-
+describe('MyMoneyRoute — vault protection renewal is gated to the configured authority', () => {
   it('shows Renew vault protection only when the connected owner IS the configured authority', () => {
     const model = baseModel({
       protection: {
@@ -550,30 +601,29 @@ describe('MyMoneyRoute — Vault protection is Vault-wide and gates renewal to t
     })
     render(<MyMoneyRoute model={model} agents={[]} />)
     expect(screen.queryByRole('button', { name: 'Renew vault protection' })).toBeNull()
-    expect(screen.getByText(/only the configured authority/)).toBeTruthy()
   })
 })
 
-describe('MyMoneyRoute — recoverable funded/revoked agent stays visible end to end', () => {
-  it('shows Needs recovery for a revoked-funded agent inside the full route composition', () => {
-    render(
-      <MyMoneyRoute
-        model={baseModel({ problemAgents: ['CREVOKED1'] })}
-        agents={[stellarVaultAgent(), revokedFundedAgent('CREVOKED1')]}
-      />
-    )
-    expect(screen.getByText('Needs recovery')).toBeTruthy()
-    // Address shows up in both the position row and the agent-team row -- both are real, expected.
-    expect(screen.getAllByText('CREVOKED1').length).toBeGreaterThanOrEqual(1)
+describe('MyMoneyRoute — a revoked agent that still holds funds stays visible', () => {
+  it('leads with the problem and keeps the agent position on the page', () => {
+    const { model, agents } = realRouteState('problem')
+    const onAction = vi.fn()
+    render(<MyMoneyRoute model={model} agents={agents} onAction={onAction} />)
+    expect(screen.getByRole('alert').textContent).toMatch(/Action needed/)
+    const position = document.querySelector('ul.pc-position-list')
+    expect(position.textContent).toMatch(/50 USDC/)
+    expect(position.textContent).toMatch(/Held at your agent/)
+    fireEvent.click(screen.getByRole('button', { name: 'Review problem' }))
+    expect(onAction).toHaveBeenCalledWith('review-problem')
   })
 })
 
 describe('MyMoneyRoute — mixed Stellar/Base custody', () => {
-  it('shows the Stellar position, the nested Base child, and the agent team row together', () => {
+  it('shows the Stellar position and the nested Base child together', () => {
     render(<MyMoneyRoute model={baseModel()} agents={[splitAgent('CBRIDGE1')]} />)
     expect(screen.getAllByText('Stellar testnet').length).toBeGreaterThan(0)
     expect(screen.getByText('Base Sepolia proxy. Custody only. No protocol yield.')).toBeTruthy()
-    expect(screen.getAllByText('CBRIDGE1').length).toBeGreaterThanOrEqual(1) // position row + agent team row
+    expect(screen.getAllByText('CBRIDGE1').length).toBeGreaterThanOrEqual(1)
   })
 })
 
@@ -624,26 +674,20 @@ describe('MyMoneyRoute — historical Base amounts keep their canonical units an
 })
 
 describe('MyMoneyRoute — DOM lists contain every position/agent before the optional graph disclosure', () => {
-  it('renders the full position list and agent list before the graph disclosure appears in the DOM', () => {
+  it('renders the full position list before the graph disclosure appears in the DOM', () => {
     render(
       <MyMoneyRoute model={baseModel()} agents={[stellarVaultAgent(), splitAgent('CBRIDGE1')]} />
     )
     const positionList = document.querySelector('ul.pc-position-list')
-    const crewList = document.querySelector('ul.pc-crew-list')
     const graphDisclosure = screen.getByText('Agent network graph (advanced)').closest('details')
     expect(positionList).toBeTruthy()
-    expect(crewList).toBeTruthy()
     expect(graphDisclosure).toBeTruthy()
-    // DOCUMENT_POSITION_FOLLOWING: the graph disclosure comes AFTER both real lists.
+    // DOCUMENT_POSITION_FOLLOWING: the graph disclosure comes AFTER the real list.
     expect(
       positionList.compareDocumentPosition(graphDisclosure) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
-    expect(
-      crewList.compareDocumentPosition(graphDisclosure) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy()
-    // The graph disclosure never REPLACES the lists -- both still have real rows.
+    // The graph disclosure never REPLACES the list -- it still has real rows.
     expect(positionList.querySelectorAll(':scope > li').length).toBeGreaterThan(0)
-    expect(crewList.querySelectorAll(':scope > li').length).toBeGreaterThan(0)
   })
 })
 
@@ -684,7 +728,7 @@ describe('MyMoneyRoute — partial discovery exposes coverage adjacent to totals
     render(<MyMoneyRoute model={model} agents={[stellarVaultAgent()]} onAction={vi.fn()} />)
     const hero = screen.getByRole('heading', { name: 'Your money' }).closest('section')
     expect(within(hero).getByText('Partial discovery')).toBeTruthy()
-    expect(within(hero).getByRole('button')).toBeTruthy()
+    expect(within(hero).getByRole('button', { name: 'Add money' })).toBeTruthy()
   })
 })
 
@@ -774,7 +818,12 @@ describe('MyMoneyRoute — checklist item 9: every network mark carries visible 
   // (any `img` or `svg`) across the two sections that legitimately carry network identity, so a
   // bypass of any asset shape -- not just an `<img>` -- is caught here directly.
   it('no network mark of any element shape ever renders outside the NetworkBadge wrapper that carries its label', () => {
-    render(<MyMoneyRoute model={baseModel()} agents={[splitAgent('CBRIDGE1')]} />)
+    render(
+      <>
+        <MyMoneyRoute model={baseModel()} agents={[splitAgent('CBRIDGE1')]} />
+        <AgentTeam agents={[splitAgent('CBRIDGE1')]} />
+      </>
+    )
     const positionList = document.querySelector('ul.pc-position-list')
     const crewList = document.querySelector('ul.pc-crew-list')
     const marks = [

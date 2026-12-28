@@ -85,9 +85,9 @@ const VIEW_AS = 'GCREALSHELLGUARD' + '2'.repeat(56 - 'GCREALSHELLGUARD'.length)
 //                     this assertion holds regardless of which branch the fixture happens to reach.
 //   - '/home'     -> MyMoneyRoute.jsx:50            `<h1>My money</h1>`
 const ROUTE_H1 = {
-  '/strategy': /hire a crew, once/i,
-  '/agent': /the crew, live/i,
-  '/home': /my money/i,
+  '/strategy': /^put to work$/i,
+  '/agent': /^crew$/i,
+  '/home': /^overview$/i,
 }
 
 // Fix round 1, M2: was duplicated verbatim (minus this comment) in a second `test.describe`'s own

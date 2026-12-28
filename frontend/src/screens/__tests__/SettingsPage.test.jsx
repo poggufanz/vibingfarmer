@@ -710,6 +710,23 @@ describe('SettingsPage route tab handoff', () => {
 })
 
 describe('SettingsPage strategy provider copy', () => {
+  it('renders the opt-in device key storage controls when supplied by the settings store bridge', () => {
+    window.history.replaceState({}, '', '/settings?tab=strategy')
+    const onPersistKeysChange = vi.fn()
+    const onClearAllSavedKeys = vi.fn()
+    renderSettings({
+      persistKeysOnDevice: false,
+      onPersistKeysChange,
+      onClearAllSavedKeys,
+    })
+
+    expect(screen.getByText('Store keys on this device')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Device' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all saved keys' }))
+    expect(onPersistKeysChange).toHaveBeenCalledWith(true)
+    expect(onClearAllSavedKeys).toHaveBeenCalledOnce()
+  })
+
   it('does not claim a working x402 wallet path when a wallet is connected', () => {
     window.history.replaceState({}, '', '/settings?tab=strategy')
     renderSettings({

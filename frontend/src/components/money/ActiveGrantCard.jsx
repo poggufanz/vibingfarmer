@@ -18,8 +18,9 @@
 // Copy keeps the route's own vocabulary (AgentTeam's "Cap:"/"Expires:" rows) and never uses
 // em/en dashes (coreRoutes.a11y.test.jsx bans them route-wide).
 import { formatAssetUnits } from '../../money/assetUnits.js'
-import { describeCountdown } from '../../money/activeGrant.js'
+import { approximateDuration, describeCountdown } from '../../money/activeGrant.js'
 import { formatUtcMs } from './formatUtc.js'
+import { Meter, Status } from '../../ui/Layout.jsx'
 
 // Exact-BigInt remaining, same no-grouping canonical form AgentTeam's own formatCap renders
 // ("500 USDC", never locale-grouped). null when even the view's own fields are malformed —
@@ -41,27 +42,89 @@ export function formatGrantExpiry(view) {
   return `Expires in ${countdown}${when === null || when === 'Unavailable' ? '' : `, estimated ${when}`}`
 }
 
+// Percent of `whole` still left, 0-100, or null when the total was never recorded on this device.
+function percentLeft(left, whole) {
+  if (left == null || whole == null) return null
+  try {
+    const total = BigInt(whole)
+    if (total <= 0n) return null
+    const pct = Number((BigInt(left) * 1000n) / total) / 10
+    return Math.min(100, Math.max(0, pct))
+  } catch {
+    return null
+  }
+}
+
+function budgetNote(grant) {
+  if (grant.grantedUnits == null) return 'Left to spend'
+  try {
+    return `Left of the ${formatAssetUnits(grant.grantedUnits, grant.decimals)} ${grant.tokenSymbol} you approved`
+  } catch {
+    return 'Left to spend'
+  }
+}
+
+function TimeLeft({ grant }) {
+  const duration = grant.expiryLedger == null ? null : approximateDuration(grant.ledgersLeft)
+  if (!duration) return <p>Expires: Unavailable</p>
+  const when = grant.estimatedExpiryMs == null ? null : formatUtcMs(grant.estimatedExpiryMs)
+  return (
+    <>
+      <p className="vo-figure">About {duration} left</p>
+      {when && when !== 'Unavailable' ? (
+        <p className="vo-note">Estimated end {when}</p>
+      ) : (
+        <p className="vo-note">End date unavailable</p>
+      )}
+    </>
+  )
+}
+
+function AccessReadings({ grant }) {
+  if (grant.state === 'unavailable') {
+    return (
+      <>
+        <p>Remaining: Unavailable</p>
+        <p>Expires: Unavailable</p>
+        <p role="status">The network did not answer. No number here is a balance.</p>
+      </>
+    )
+  }
+  return (
+    <>
+      <div className="vo-reading">
+        <p className="vo-figure">{formatGrantRemaining(grant) ?? 'Unavailable'}</p>
+        <p className="vo-note">{budgetNote(grant)}</p>
+        <Meter label="Budget left" pct={percentLeft(grant.remainingUnits, grant.grantedUnits)} />
+      </div>
+      <div className="vo-reading">
+        <TimeLeft grant={grant} />
+        <Meter label="Time left" pct={percentLeft(grant.ledgersLeft, grant.grantedLedgers)} />
+      </div>
+      <p className="vo-note">
+        You signed once for every agent. Revoking sets the remaining budget to zero.
+      </p>
+    </>
+  )
+}
+
 export function ActiveGrantCard({ grant, onRevoke, revokePending = false, revokeError = null }) {
   if (grant == null || grant.state === 'none') return null
 
   return (
-    <section className="pc-money-section" aria-labelledby="active-grant-heading" data-pocket-enter>
+    <section
+      className="pc-money-section vo-access"
+      aria-labelledby="active-grant-heading"
+      data-pocket-enter
+    >
       <header>
-        <h2 id="active-grant-heading">Active grant</h2>
+        <h2 id="active-grant-heading">Crew access</h2>
+        <Status tone={grant.state === 'known' ? 'ok' : 'warn'}>
+          {grant.state === 'known' ? 'On' : 'Unknown'}
+        </Status>
       </header>
-      <div>
-        {grant.state === 'unavailable' ? (
-          <>
-            <p>Remaining: Unavailable</p>
-            <p>Expires: Unavailable</p>
-            <p role="status">The network did not answer. No number here is a balance.</p>
-          </>
-        ) : (
-          <>
-            <p>Remaining: {formatGrantRemaining(grant) ?? 'Unavailable'}</p>
-            <p>{formatGrantExpiry(grant)}</p>
-          </>
-        )}
+      <div className="pc-money-panel pc-grant-panel">
+        <AccessReadings grant={grant} />
         <button
           type="button"
           className="pc-button pc-button--danger"

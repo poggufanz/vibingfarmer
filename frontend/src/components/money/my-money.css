@@ -417,6 +417,27 @@
   padding-left: 0;
 }
 
+.pc-grant-panel {
+  display: grid;
+  justify-items: start;
+  gap: var(--pc-space-2);
+}
+
+.pc-grant-panel > p {
+  margin: 0;
+}
+
+.pc-grant-panel > .pc-button {
+  margin-top: var(--pc-space-3);
+}
+
+/* Stop access sits under the agent's facts. Left to auto-placement it lands in the avatar column
+ * and pushes that agent's text out of line with the other rows. */
+.pc-crew-row > .pc-button {
+  grid-column: 2 / -1;
+  justify-self: start;
+}
+
 /* 2026-09-27 redesign: instrument panels. The approved 3fr/9fr editorial split stays; its content
  * column becomes a grained Grove panel so every section reads as a data instrument, not loose
  * prose. Each section keeps its own interior (readout strip, chart well, ledger rows, status
@@ -1141,7 +1162,7 @@
 }
 
 .pc-base-withdraw-receipt-value--ok {
-  color: var(--pc-harvest-ink);
+  color: var(--pc-ok);
   font-weight: 700;
 }
 
@@ -1265,7 +1286,7 @@
 }
 
 .pc-base-withdraw-stage-hint--ok {
-  color: var(--pc-harvest-ink);
+  color: var(--pc-ok);
 }
 
 .pc-base-withdraw-stage-hint--err {
@@ -1302,6 +1323,17 @@
     border-left: 0;
     padding-top: var(--pc-space-6);
     padding-left: 0;
+  }
+
+  /* Four columns leave the amount about 90px at tablet width, which broke "125 USDC" and its
+   * freshness label mid-word. Network and address share the first line; the amount gets its own. */
+  .pc-position-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .pc-position-row > .pc-position-main {
+    grid-row: 2;
+    grid-column: 1 / -1;
   }
 }
 
@@ -1393,6 +1425,11 @@
   .pc-position-row {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--pc-space-3);
+  }
+
+  .pc-position-row > .pc-position-main {
+    grid-row: auto;
+    grid-column: 1;
   }
 
   .pc-position-row > :nth-child(3) {

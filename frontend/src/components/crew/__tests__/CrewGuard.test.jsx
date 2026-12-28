@@ -22,14 +22,23 @@ afterEach(cleanup)
 
 const FIXTURE_NOW_MS = Date.parse('2026-08-11T00:00:00.000Z')
 
+function expectUnknownGuard() {
+  expect(document.querySelector('.pc-crew-guard').dataset.guardPhase).toBe('unknown')
+  expect(document.querySelector('.pc-crew-guard-state').textContent).toBe('Unavailable')
+  expect(document.querySelector('.pc-crew-guard-clock').textContent).toBe('Unavailable')
+  expect(screen.getByText(/couldn’t verify whether automatic protection is enabled/i)).toBeTruthy()
+  expect(screen.queryByText('Armed')).toBeNull()
+  expect(screen.queryByText('Disarmed')).toBeNull()
+}
+
 describe('CrewGuard', () => {
   // The expiry below and the clock CrewGuard reads at render time have to be the SAME instant, or
   // this asserts on a moving target: it used to build the expiry from a live `Date.now()` and match
   // /^01:01:0\d$/, which tolerated only ten seconds of drift between the two reads -- enough on an
   // idle machine, not enough on a loaded runner (observed failing mid-suite locally). Frozen, the
   // remaining time is exactly 3661s and the expected string is exact.
-  it('shows ARMED with a countdown while the mandate is live', () => {
-    const { container } = render(
+  it('shows Armed with a countdown while the mandate is live', () => {
+    render(
       <CrewGuard
         protection={{ state: 'armed', mandateExpiry: Math.floor(FIXTURE_NOW_MS / 1000) + 3661 }}
         onRenew={vi.fn()}
@@ -37,12 +46,11 @@ describe('CrewGuard', () => {
         nowMs={FIXTURE_NOW_MS}
       />
     )
-    expect(screen.getByText('ARMED')).toBeTruthy()
+    expect(screen.getByText('Armed')).toBeTruthy()
     expect(screen.getByText('01:01:01')).toBeTruthy()
-    expect(container.querySelector('.pc-crew-radar-sweep--active')).toBeTruthy()
   })
 
-  it('shows ALARM ONLY when the mandate has lapsed', () => {
+  it('shows Disarmed when the mandate has lapsed', () => {
     render(
       <CrewGuard
         protection={{ state: 'armed', mandateExpiry: Math.floor(FIXTURE_NOW_MS / 1000) - 10 }}
@@ -51,7 +59,7 @@ describe('CrewGuard', () => {
         nowMs={FIXTURE_NOW_MS}
       />
     )
-    expect(screen.getByText('ALARM ONLY')).toBeTruthy()
+    expect(screen.getByText('Disarmed')).toBeTruthy()
     expect(screen.getByText('00:00:00')).toBeTruthy()
   })
 
@@ -101,9 +109,7 @@ describe('CrewGuard', () => {
           nowMs={FIXTURE_NOW_MS}
         />
       )
-      expect(screen.getByText('STATUS UNKNOWN')).toBeTruthy()
-      expect(screen.getByText('Unavailable')).toBeTruthy()
-      expect(screen.queryByText('ALARM ONLY')).toBeNull()
+      expectUnknownGuard()
       expect(screen.queryByRole('button', { name: /renew/i })).toBeNull()
     }
   )
@@ -118,16 +124,16 @@ describe('CrewGuard', () => {
       />
     )
     expect(screen.queryByRole('button', { name: /renew/i })).toBeNull()
-    expect(screen.getByText(/only the configured authority can renew this/i)).toBeTruthy()
+    expect(screen.getByText(/only the vault authority can renew this/i)).toBeTruthy()
   })
 
   it('also hides the renew button when authority is simply unknown (no protection read, or a read that never says ownerIsAuthority true)', () => {
     render(<CrewGuard protection={null} onRenew={vi.fn()} pending={false} nowMs={FIXTURE_NOW_MS} />)
     expect(screen.queryByRole('button', { name: /renew/i })).toBeNull()
-    expect(screen.getByText(/only the configured authority can renew this/i)).toBeTruthy()
+    expect(screen.getByText(/only the vault authority can renew this/i)).toBeTruthy()
   })
 
-  it('shows a third, honestly-unknown state when protection could not be read at all — never ARMED, never the manufactured ALARM ONLY claim', () => {
+  it('shows a third, honestly-unknown state when protection could not be read at all — never Armed, never a manufactured Disarmed claim', () => {
     render(
       <CrewGuard
         protection={{ state: 'unavailable', mandateExpiry: null }}
@@ -136,12 +142,10 @@ describe('CrewGuard', () => {
         nowMs={FIXTURE_NOW_MS}
       />
     )
-    expect(screen.getByText('STATUS UNKNOWN')).toBeTruthy()
-    expect(screen.queryByText('ARMED')).toBeNull()
-    expect(screen.queryByText('ALARM ONLY')).toBeNull()
+    expectUnknownGuard()
   })
 
-  it('a disarmed mandate never reads as ARMED, even with a future mandateExpiry still on record', () => {
+  it('a disarmed mandate never reads as Armed, even with a future mandateExpiry still on record', () => {
     render(
       <CrewGuard
         protection={{ state: 'disarmed', mandateExpiry: Math.floor(FIXTURE_NOW_MS / 1000) + 3600 }}
@@ -150,8 +154,8 @@ describe('CrewGuard', () => {
         nowMs={FIXTURE_NOW_MS}
       />
     )
-    expect(screen.queryByText('ARMED')).toBeNull()
-    expect(screen.getByText('ALARM ONLY')).toBeTruthy()
+    expect(screen.queryByText('Armed')).toBeNull()
+    expect(screen.getByText('Disarmed')).toBeTruthy()
     expect(screen.getByText('00:00:00')).toBeTruthy()
   })
 
@@ -164,11 +168,11 @@ describe('CrewGuard', () => {
         nowMs={FIXTURE_NOW_MS}
       />
     )
-    expect(screen.getByText('ALARM ONLY')).toBeTruthy()
+    expect(screen.getByText('Disarmed')).toBeTruthy()
     expect(screen.getByText('00:00:00')).toBeTruthy()
   })
 
-  it('keeps a confirmed engaged or stale guard out of ARMED and shows a static watch frame', () => {
+  it('keeps a confirmed engaged or stale guard out of Armed and never offers renewal for either', () => {
     const { container, rerender } = render(
       <CrewGuard
         protection={{
@@ -180,10 +184,11 @@ describe('CrewGuard', () => {
         nowMs={FIXTURE_NOW_MS}
       />
     )
-    expect(container.querySelector('[data-guard-phase="armed"]')).toBeNull()
-    expect(screen.getByText('ALARM ONLY')).toBeTruthy()
+    expect(container.querySelector('[data-guard-phase="engaged"]')).toBeTruthy()
+    expect(screen.getByText('Engaged')).toBeTruthy()
+    expect(screen.queryByText('Armed')).toBeNull()
     expect(screen.getByText('Unavailable')).toBeTruthy()
-    expect(container.querySelector('.pc-crew-radar-sweep--active')).toBeNull()
+    expect(screen.queryByRole('button', { name: /renew/i })).toBeNull()
 
     rerender(
       <CrewGuard
@@ -196,38 +201,37 @@ describe('CrewGuard', () => {
         nowMs={FIXTURE_NOW_MS}
       />
     )
-    expect(screen.getByText('STATUS UNKNOWN')).toBeTruthy()
-    expect(container.querySelector('.pc-crew-radar-sweep--active')).toBeNull()
+    expectUnknownGuard()
   })
 
-  it('renders the same static radar geometry under reduced motion', () => {
-    const originalMatchMedia = window.matchMedia
-    window.matchMedia = vi.fn().mockImplementation((query) => ({
-      matches: query.includes('prefers-reduced-motion'),
-      media: query,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    }))
-    try {
-      const { container } = render(
-        <CrewGuard
-          protection={{
-            state: 'armed',
-            mandateExpiry: Math.floor(FIXTURE_NOW_MS / 1000) + 3600,
-            ownerIsAuthority: true,
-          }}
-          onRenew={vi.fn()}
-          nowMs={FIXTURE_NOW_MS}
-        />
-      )
-      expect(screen.getByText('ARMED')).toBeTruthy()
-      expect(screen.getByText('01:00:00')).toBeTruthy()
-      expect(container.querySelector('.pc-crew-radar-sweep--active')).toBeNull()
-      expect(container.querySelectorAll('.pc-crew-radar-ring')).toHaveLength(2)
-      expect(container.querySelector('.pc-crew-radar-core')).toBeTruthy()
-      expect(screen.getByRole('button', { name: /renew/i })).toBeTruthy()
-    } finally {
-      window.matchMedia = originalMatchMedia
-    }
+  it('lets the vault authority renew a lapsed mandate, since that is the only way to re-arm it', () => {
+    const onRenew = vi.fn()
+    render(
+      <CrewGuard
+        protection={{
+          state: 'armed',
+          mandateExpiry: Math.floor(FIXTURE_NOW_MS / 1000) - 10,
+          ownerIsAuthority: true,
+        }}
+        onRenew={onRenew}
+        nowMs={FIXTURE_NOW_MS}
+      />
+    )
+    expect(screen.getByText('Disarmed')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /renew/i }))
+    expect(onRenew).toHaveBeenCalledOnce()
+  })
+
+  it('states facts without decorative motion or invented telemetry', () => {
+    const { container } = render(
+      <CrewGuard
+        protection={{ state: 'armed', mandateExpiry: Math.floor(FIXTURE_NOW_MS / 1000) + 3600 }}
+        nowMs={FIXTURE_NOW_MS}
+        vaultAccounts={2}
+      />
+    )
+    expect(container.querySelector('svg, [class*="radar"]')).toBeNull()
+    expect(screen.getByText('Vault accounts').nextElementSibling.textContent).toBe('2')
+    expect(screen.getByText('Vault-wide')).toBeTruthy()
   })
 })

@@ -52,7 +52,27 @@ function positionAgent(address, units, location = 'stellar-vault', decimals = 7)
 const gAccount = { kind: 'G', address: 'GOWNER' }
 const cAccount = { kind: 'C', address: 'COWNERCONTRACT' }
 
+// The one large figure in the full-exit panel.
+const totalText = () => screen.getByText('You get back').nextElementSibling.textContent
+
 describe('WithdrawDialog — full exit, exact known-vs-partial target set', () => {
+  it('renders partial-withdraw presets only when a verified preset view is supplied', () => {
+    const onSelect = vi.fn()
+    render(
+      <WithdrawDialog
+        open
+        agents={[]}
+        onClose={() => {}}
+        presetWithdraw={{ state: 'unavailable', onSelect }}
+      />
+    )
+
+    expect(screen.getByRole('button', { name: '25%' }).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: 'Max' }).disabled).toBe(true)
+    expect(screen.getByText(/Preset amounts are unavailable/)).toBeTruthy()
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
   it('lists every target agent with its real state, never a flattened "all active" set', () => {
     const discovery = discoveryWith([activeRow('CAGENT1'), revokedFundedRow('CAGENT2')])
     const agents = [positionAgent('CAGENT1', 100_0000000n), positionAgent('CAGENT2', 50_0000000n)]
@@ -96,7 +116,7 @@ describe('WithdrawDialog — full exit, exact known-vs-partial target set', () =
     // Mutation guard: a formulation that sums only the KNOWN rows (silently treating the missing
     // one as 0) would render "100 USDC" here -- a confident-looking but wrong under-count. This
     // requires the honest "Unavailable" instead.
-    expect(screen.getByText(/known amount across every target agent: unavailable/i)).toBeTruthy()
+    expect(totalText()).toBe('Unavailable')
   })
 
   it('does not offer a partial withdraw when the selected vault amount has no decimals proof', async () => {
@@ -119,7 +139,7 @@ describe('WithdrawDialog — full exit, exact known-vs-partial target set', () =
         onConfirmPartial={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     expect(screen.queryByRole('button', { name: /withdraw this amount/i })).toBeNull()
   })
@@ -152,7 +172,7 @@ describe('WithdrawDialog — full exit, exact known-vs-partial target set', () =
     // Mutation guard: reverting the gate to `row?.amount?.units != null` (a null check instead of a
     // parse check) passes this row -- `units` IS present -- then the reducer's catch silently drops
     // it, rendering "100 USDC" instead of "Unavailable".
-    expect(screen.getByText(/known amount across every target agent: unavailable/i)).toBeTruthy()
+    expect(totalText()).toBe('Unavailable')
   })
 
   // Fix loop 1, M2 regression -- the total's display decimals must come from the target rows'
@@ -186,7 +206,7 @@ describe('WithdrawDialog — full exit, exact known-vs-partial target set', () =
     // Mutation guard: a bare `BigInt(units)` parse attempt (fix loop 1's gate, without rejecting
     // blank strings first) lets this row through -- `BigInt('') === 0n` never throws -- then sums
     // it as a confirmed zero, rendering "100 USDC" instead of "Unavailable".
-    expect(screen.getByText(/known amount across every target agent: unavailable/i)).toBeTruthy()
+    expect(totalText()).toBe('Unavailable')
   })
 
   it("formats the known total using the TARGET ROWS' own decimals, not a hardcoded assumption", () => {
@@ -207,8 +227,7 @@ describe('WithdrawDialog — full exit, exact known-vs-partial target set', () =
     // Mutation guard: a hardcoded `unitsToDisplay(knownTotal.toString(), 7)` would render "20 USDC"
     // here (200000000 units / 10^7) -- an order-of-magnitude-wrong figure for a real 6-decimal
     // token. The correct, decimals-derived total is 200.
-    expect(screen.getByText(/known amount across every target agent: 200 usdc/i)).toBeTruthy()
-    expect(screen.queryByText(/known amount across every target agent: 20 usdc/i)).toBeNull()
+    expect(totalText()).toBe('200 USDC')
   })
 
   it('a partial-discovery envelope shows the honest "known agents only" limitation, not a false "exit all"', () => {
@@ -388,7 +407,7 @@ describe('WithdrawDialog — Cancel alongside the destructive action, disabled w
     }
     const { rerender } = render(<WithdrawDialog open {...props} />)
 
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(screen.getByLabelText(/CAGE.*1/i))
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), { target: { value: '5' } })
     expect(screen.getByRole('textbox', { name: /amount/i }).value).toBe('5')
@@ -401,7 +420,7 @@ describe('WithdrawDialog — Cancel alongside the destructive action, disabled w
     )
     expect(screen.queryByRole('textbox', { name: /amount/i })).toBeNull()
 
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     const agentRadio = screen.getByLabelText(/CAGE.*1/i)
     expect(agentRadio.checked).toBe(false)
     fireEvent.click(agentRadio)
@@ -429,9 +448,7 @@ describe('WithdrawDialog — partial-failure consequences, honest expectation-se
     // "your funds are safe" (an assurance, not the actual "we recheck the chain" mechanism) would
     // fail this specific text match, not just a "some copy exists" check.
     expect(screen.getByText(/never assume the rest is done or the position is zero/i)).toBeTruthy()
-    expect(
-      screen.getByText(/recheck the real chain balance before calling it complete/i)
-    ).toBeTruthy()
+    expect(screen.getByText(/check the chain again before calling it complete/i)).toBeTruthy()
   })
 
   it('partial exit: states plainly that no amount is assumed withdrawn until the chain confirms it', async () => {
@@ -445,7 +462,7 @@ describe('WithdrawDialog — partial-failure consequences, honest expectation-se
         onClose={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     // Mutation guard: a version that drops this paragraph, or claims a partial failure "keeps the
     // remainder safe" without the "no amount is assumed withdrawn" claim, would fail this specific
@@ -469,7 +486,7 @@ describe('WithdrawDialog — partial exit, delegates its correctness gate to pla
         onClose={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     // Defect: a numeric input coerces the raw decimal before the shared parser sees it.
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), { target: { value: '11' } })
@@ -488,7 +505,7 @@ describe('WithdrawDialog — partial exit, delegates its correctness gate to pla
         onClose={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     // Defect: a numeric input coerces the raw decimal before the shared parser sees it.
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), { target: { value: '1' } })
@@ -508,7 +525,7 @@ describe('WithdrawDialog — partial exit, delegates its correctness gate to pla
         onConfirmPartial={onConfirmPartial}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     // Defect: a numeric input coerces the raw decimal before the shared parser sees it.
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), { target: { value: '2' } })
@@ -533,7 +550,7 @@ describe('WithdrawDialog — partial exit, delegates its correctness gate to pla
         onConfirmPartial={onConfirmPartial}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     const input = screen.getByRole('textbox', { name: /amount/i })
     expect(input.type).toBe('text')
@@ -569,7 +586,7 @@ describe('WithdrawDialog — partial exit, delegates its correctness gate to pla
         onConfirmPartial={onConfirmPartial}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     const input = screen.getByRole('textbox', { name: /amount/i })
     fireEvent.change(input, { target: { value: '12.345678' } })
@@ -592,7 +609,7 @@ describe('WithdrawDialog — partial exit, delegates its correctness gate to pla
         onClose={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), {
       target: { value: '1.00000001' },
@@ -638,7 +655,7 @@ describe('WithdrawDialog — Base full unwind: honest known set + knownPool exit
       />
     )
 
-    const tab = screen.getByRole('tab', { name: /base full unwind/i })
+    const tab = screen.getByRole('tab', { name: /^base$/i })
     expect(tab.disabled).toBe(true)
     expect(tab.getAttribute('aria-describedby')).toBe('withdraw-base-unavailable')
     expect(screen.getByRole('status').textContent).toMatch(/temporarily unavailable/i)
@@ -662,7 +679,7 @@ describe('WithdrawDialog — Base full unwind: honest known set + knownPool exit
         basePlan={basePlan}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     expect(screen.getByText(/aave usdc/i)).toBeTruthy()
     expect(screen.getByText(/5 usdc/i)).toBeTruthy()
     expect(screen.getByText(/known.pool record/i)).toBeTruthy()
@@ -689,14 +706,12 @@ describe('WithdrawDialog — Base full unwind: honest known set + knownPool exit
         }}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
-    expect(
-      screen.getByRole('tab', { name: /base full unwind/i }).getAttribute('aria-selected')
-    ).toBe('true')
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
+    expect(screen.getByRole('tab', { name: /^base$/i }).getAttribute('aria-selected')).toBe('true')
 
     rerender(<WithdrawDialog {...props} basePlan={{ available: true, positions: [] }} />)
 
-    expect(screen.queryByRole('tab', { name: /base full unwind/i })).toBeNull()
+    expect(screen.queryByRole('tab', { name: /^base$/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /withdraw everything from base/i })).toBeNull()
     expect(document.getElementById('withdraw-panel-base')).toBeNull()
     expect(screen.queryByText(/partial Base withdrawal is not available/i)).toBeNull()
@@ -719,7 +734,7 @@ describe('WithdrawDialog — Base full unwind: honest known set + knownPool exit
         onConfirmBase={onConfirmBase}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     fireEvent.click(screen.getByRole('button', { name: /withdraw everything from base/i }))
     expect(onConfirmBase).toHaveBeenCalledTimes(1)
   })
@@ -739,8 +754,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
     )
     for (const mode of ['full', 'partial', 'base']) {
       const tab = screen.getByRole('tab', {
-        name:
-          mode === 'full' ? /full exit/i : mode === 'partial' ? /partial/i : /base full unwind/i,
+        name: mode === 'full' ? /full exit/i : mode === 'partial' ? /one agent/i : /^base$/i,
       })
       const panel = document.getElementById(tab.getAttribute('aria-controls'))
       expect(panel).toBeTruthy()
@@ -807,7 +821,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
       />
     )
     if (mode === 'fallback-full-exit') {
-      fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+      fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
       fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
       fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), {
         target: { value: '1' },
@@ -827,7 +841,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
         onClose={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), {
       target: { value: '1' },
@@ -849,7 +863,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
         }}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     expect(screen.getByRole('button', { name: /withdraw everything from base/i }).disabled).toBe(
       true
     )
@@ -880,7 +894,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
         onConfirmBase={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     const action = screen.queryByRole('button', { name: /withdraw everything from base/i })
     expect(action).toBeTruthy()
     expect(action.disabled).toBe(true)
@@ -907,7 +921,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
         onConfirmBase={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     expect(screen.getByText(/5 usdc/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /withdraw everything from base/i }).disabled).toBe(
       false
@@ -960,7 +974,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
           onClose={() => {}}
         />
       )
-      expect(screen.getByText(/known amount across every target agent: unavailable/i)).toBeTruthy()
+      expect(totalText()).toBe('Unavailable')
       const confirm = screen.getByRole('button', { name: /exit all/i })
       expect(confirm.disabled).toBe(true)
     }
@@ -988,7 +1002,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
         }}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     expect(screen.getByText(/9007199254\.740993 usdc/i)).toBeTruthy()
     expect(screen.getByText('Base Sepolia proxy. Custody only. No protocol yield.')).toBeTruthy()
     expect(
@@ -1018,7 +1032,7 @@ describe('WithdrawDialog — canonical full-exit proof gate and Base truth (Task
         }}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     expect(screen.getByText(/malformed base position: unavailable/i)).toBeTruthy()
   })
 
@@ -1181,7 +1195,7 @@ describe('WithdrawDialog — real-browser 320px layout guard, per state', () => 
         onClose={() => {}}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(screen.getByLabelText(/CAGE.*1/i))
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), { target: { value: '5' } })
     states.push(['partial', partial.container.innerHTML])
@@ -1197,7 +1211,7 @@ describe('WithdrawDialog — real-browser 320px layout guard, per state', () => 
         basePlan={basePlan}
       />
     )
-    fireEvent.click(screen.getByRole('tab', { name: /base full unwind/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /^base$/i }))
     states.push(['base', withBase.container.innerHTML])
     withBase.unmount()
 

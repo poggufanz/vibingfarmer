@@ -57,7 +57,9 @@ describe('bundle split contract (Stitch 25)', () => {
       /<LazyScreen resetKey=\{`\$\{location\.pathname\}:\$\{strategyFlow\.moment\}`\}>\s*\{renderStrategyRoute\(\)\}/
     )
     expect(app).toMatch(/<LazyScreen resetKey=\{location\.pathname\}>\s*<CrewRoute/)
-    expect(app).toMatch(/<LazyScreen resetKey=\{location\.pathname\}>\s*<HistoryPanel/)
+    expect(app).toMatch(
+      /<LazyScreen resetKey=\{location\.pathname\}>\s*\{realAddress \? \(\s*<HistoryPanel/
+    )
     expect(app).toMatch(/<LazyScreen resetKey=\{location\.pathname\}>\s*<RisksPage/)
     expect(app).toMatch(/<LazyScreen resetKey=\{location\.pathname\}>\s*<VaultDetailPage/)
     expect(app).toMatch(/<LazyScreen resetKey=\{location\.pathname\}>\s*<TxDetailPage/)

@@ -4,14 +4,33 @@
 import React from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { getSidebarPath } from './app/router.js'
+import { Dialog } from './components/pocket/Primitives.jsx'
+import { routeLabel } from './components/pocket/RouteFocus.jsx'
 import { t } from './store/settingsStore.js'
 import { BrandLockup } from './components/pocket/BrandLockup.jsx'
 import { DOCS_URL } from './components/NavBar.jsx'
 import { getNetworkMeta, NETWORK_IDS } from './design/networks.js'
+import { SolidIcon } from './components/shell/SolidIcon.jsx'
+import { WalletPocket } from './components/shell/WalletPocket.jsx'
+import { RailTip } from './ui/RailTip.jsx'
+import { useSlidingPill } from './ui/useSlidingPill.js'
 
 /* ---------- Icons (Lucide-style, stroke 1.5) ---------- */
 const Icon = ({ name, size = 16, className = '' }) => {
   const paths = {
+    search: (
+      <>
+        <circle cx="10.5" cy="10.5" r="6.8" />
+        <path d="m16 16 5 5" />
+      </>
+    ),
+    more: (
+      <>
+        <circle cx="5" cy="12" r="1" />
+        <circle cx="12" cy="12" r="1" />
+        <circle cx="19" cy="12" r="1" />
+      </>
+    ),
     home: (
       <>
         <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1V9.5z" />
@@ -110,15 +129,6 @@ const Icon = ({ name, size = 16, className = '' }) => {
         <path d="M12 7v3M12 10l-6 7M12 10l6 7" />
       </>
     ),
-    // Language (TopBar account panel): nothing in the set above reads as "locale" -- `network`
-    // is topology and `code` is markup, so the nearest mark would have been a lie. Lucide globe.
-    globe: (
-      <>
-        <circle cx="12" cy="12" r="10" />
-        <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
-        <path d="M2 12h20" />
-      </>
-    ),
     code: (
       <>
         <path d="M16 18l6-6-6-6M8 6l-6 6 6 6" />
@@ -144,6 +154,12 @@ const Icon = ({ name, size = 16, className = '' }) => {
     shield: (
       <>
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+      </>
+    ),
+    contrast: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 3v18M12 8l6-2M12 13l9-3M12 18l7-3" />
       </>
     ),
     panelLeftOpen: (
@@ -178,33 +194,91 @@ const Icon = ({ name, size = 16, className = '' }) => {
 }
 
 /* ---------- Sidebar (self-contained with React Router) ---------- */
-// Task 10 (IA remap): final IA -- /home is My money, /strategy is Put it to work, /agent is
-// The crew (Task 9's live console). `agentCount` badges the crew item with the count of
-// non-revoked agents (app.jsx's own filter); zero renders no badge at all, never a bare "0".
-const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
+const WORKSPACE_ROUTES = [
+  { key: 'money', icon: 'home', solid: 'home', path: '/home' },
+  { key: 'strategy', icon: 'grid', solid: 'plant', path: '/strategy' },
+  { key: 'crew', icon: 'network', solid: 'crew', path: '/agent' },
+  { key: 'history', icon: 'layers', solid: 'receipt', path: '/history' },
+].map((entry) => ({ ...entry, label: routeLabel(entry.path) }))
+
+const OPEN_ACCOUNT_EVENT = 'vf:open-account'
+
+const Sidebar = ({
+  extended,
+  onToggle,
+  agentCount = 0,
+  personas,
+  balances = [],
+  walletConnected = false,
+  walletLabel = '',
+  connecting = false,
+  onConnect,
+  theme = 'auto',
+}) => {
   const navigate = useNavigate()
   const location = useLocation()
+  const [moreOpen, setMoreOpen] = React.useState(false)
   const activePath = getSidebarPath(location.pathname)
 
-  const items = [
-    { key: 'money', icon: 'home', path: '/home', label: 'My money' },
-    { key: 'strategy', icon: 'grid', path: '/strategy', label: 'Put it to work' },
-    { key: 'crew', icon: 'network', path: '/agent', label: 'The crew' },
-    { key: 'history', icon: 'layers', path: '/history', label: 'History' },
-  ]
+  const navRef = React.useRef(null)
+  useSlidingPill(navRef, `${activePath}:${extended}`, '.sb-item[aria-current="page"]')
+
+  const moreButton = React.useRef(null)
+  const morePanel = React.useRef(null)
+  React.useEffect(() => {
+    if (!moreOpen) return
+    morePanel.current?.querySelector('button')?.focus()
+    const dismiss = (event) => {
+      if (!morePanel.current?.contains(event.target) && !moreButton.current?.contains(event.target))
+        setMoreOpen(false)
+    }
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return
+      setMoreOpen(false)
+      moreButton.current?.focus()
+    }
+    document.addEventListener('keydown', onKey)
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+    }
+  }, [moreOpen])
+  React.useEffect(() => setMoreOpen(false), [location.pathname])
+
+  const go = (path) => {
+    setMoreOpen(false)
+    navigate(path)
+  }
+
+  const openCrew = () => go('/agent')
+  const openAccount = () => window.dispatchEvent(new Event(OPEN_ACCOUNT_EVENT))
 
   return (
     <nav
+      ref={navRef}
       className="sidebar"
       aria-label="Primary navigation"
       data-pocket-sidebar
       data-pocket-primary-nav
     >
       <div className="sb-logo">
-        <BrandLockup variant="compact" className="sb-logo-mark" />
+        <BrandLockup variant="compact" tone={theme} className="sb-logo-mark" />
         <span className="sb-logo-text">Vibing Farmer</span>
+        <button
+          type="button"
+          className="sb-toggle"
+          onClick={onToggle}
+          data-tip={extended ? undefined : 'Expand sidebar'}
+          aria-label={extended ? 'Collapse sidebar' : 'Expand sidebar'}
+          aria-expanded={extended}
+        >
+          <Icon name={extended ? 'panelLeftClose' : 'panelLeftOpen'} size={18} />
+        </button>
       </div>
-      {items.map((it) => {
+      {WORKSPACE_ROUTES.map((it) => {
         // Fix round 1, F6: the button's own `aria-label` already wins the accessible-name
         // computation over any descendant content, so a plain `aria-label` on the child <span>
         // below was never announced -- and `aria-label` on a role-less <span> isn't
@@ -217,12 +291,12 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
           <button
             key={it.key}
             className={`sb-item ${activePath === it.path ? 'active' : ''}`}
-            title={it.label}
+            data-tip={it.label}
             aria-label={accessibleLabel}
             aria-current={activePath === it.path ? 'page' : undefined}
-            onClick={() => navigate(it.path)}
+            onClick={() => go(it.path)}
           >
-            <Icon name={it.icon} />
+            <SolidIcon name={it.solid} size={22} />
             <span className="sb-label">{it.label}</span>
             {hasBadge && (
               <span className="sb-badge" aria-hidden="true">
@@ -232,40 +306,111 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
           </button>
         )
       })}
+      {walletConnected && balances.length > 0 && (
+        <section className="sb-balances" aria-labelledby="sb-balances-heading">
+          <h2 id="sb-balances-heading">USDC balances</h2>
+          <ul>
+            {balances.map((row) => (
+              <li key={row.key}>
+                {/* The whole row opens where that money can be managed. */}
+                <button type="button" onClick={row.key === 'wallet' ? openAccount : openCrew}>
+                  <span>{row.label}</span>
+                  <span className="sb-balance-value">{row.value ?? 'Unavailable'}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <div className="sb-spacer" style={{ flex: 1 }} />
 
-      {/* P1 G7: the permanent Risks link — a shell footer, always one click away, routing to
-          the /risks page. Kept OUT of the four-item primary nav above (pinned by the Sidebar
-          label test) so the IA order never shifts. */}
       <div className="sb-footer">
         <button
           type="button"
-          className="sb-item"
-          title="Risks"
+          className="sb-item sb-secondary"
+          data-tip="Risks"
           aria-label="Risks"
           aria-current={activePath === '/risks' ? 'page' : undefined}
-          onClick={() => navigate('/risks')}
+          onClick={() => go('/risks')}
         >
-          <Icon name="shield" />
+          <SolidIcon name="shield" size={18} />
           <span className="sb-label">Risks</span>
         </button>
+        <button
+          type="button"
+          className="sb-item sb-secondary"
+          data-tip="Settings"
+          aria-label="Open Settings page"
+          aria-current={activePath === '/settings' ? 'page' : undefined}
+          onClick={() => go('/settings')}
+        >
+          <SolidIcon name="settings" size={18} />
+          <span className="sb-label">Settings</span>
+        </button>
+        <a
+          className="sb-item sb-secondary"
+          data-tip="Docs"
+          aria-label="Docs"
+          href={DOCS_URL}
+          target="_blank"
+          rel="noreferrer noopener"
+          onClick={() => setMoreOpen(false)}
+        >
+          <SolidIcon name="book" size={18} />
+          <span className="sb-label">Docs</span>
+        </a>
+        <button
+          type="button"
+          className={`sb-item sb-more${moreOpen ? ' active' : ''}`}
+          ref={moreButton}
+          aria-label="More"
+          aria-expanded={moreOpen}
+          aria-haspopup="dialog"
+          onClick={() => setMoreOpen((open) => !open)}
+        >
+          <Icon name="more" />
+          <span className="sb-label">More</span>
+        </button>
       </div>
-      <button
-        className="sb-item sb-toggle"
-        onClick={onToggle}
-        title={extended ? 'Collapse sidebar' : 'Expand sidebar'}
-        aria-label={extended ? 'Collapse sidebar' : 'Expand sidebar'}
-        aria-expanded={extended}
-      >
-        <Icon name={extended ? 'panelLeftClose' : 'panelLeftOpen'} />
-        <span className="sb-label">{extended ? 'Collapse' : 'Expand'}</span>
-      </button>
+      {moreOpen && (
+        <div ref={morePanel} className="sb-more-sheet" role="dialog" aria-label="More navigation">
+          <button type="button" onClick={() => go('/settings')}>
+            <Icon name="settings" /> Settings
+          </button>
+          <a
+            href={DOCS_URL}
+            target="_blank"
+            rel="noreferrer noopener"
+            onClick={() => setMoreOpen(false)}
+          >
+            <Icon name="layers" /> Docs
+          </a>
+          <button type="button" onClick={() => go('/risks')}>
+            <Icon name="shield" /> Risks
+          </button>
+        </div>
+      )}
+      <WalletPocket
+        personas={personas}
+        connected={walletConnected}
+        walletLabel={walletLabel}
+        connecting={connecting}
+        onConnect={onConnect}
+        onOpenCrew={openCrew}
+        onOpenAccount={openAccount}
+      />
+      <RailTip containerRef={navRef} />
     </nav>
   )
 }
 
 /* ---------- Top bar — minimal, no chip soup ---------- */
 const NOOP = () => {}
+
+const THEME_OPTIONS = [
+  { id: 'day-field', label: 'Light', icon: 'sun' },
+  { id: 'forest', label: 'Dark', icon: 'moon' },
+]
 
 // Cross-workstream contract with src/design/networks.js: the shell names the mainnet row even
 // though nothing is deployed there yet, so the id falls back to the literal if this file ever
@@ -281,19 +426,167 @@ const MAINNET_LABEL = MAINNET_META.id ? MAINNET_META.label : 'Stellar mainnet'
 const TESTNET_META = getNetworkMeta(NETWORK_IDS.STELLAR_TESTNET)
 const TESTNET_LABEL = TESTNET_META.label
 
+function QuickActions({
+  onReset,
+  resetDisabled,
+  onConnect,
+  connected,
+  onOpenSettings,
+  theme,
+  onThemeChange,
+}) {
+  const navigate = useNavigate()
+  const [open, setOpen] = React.useState(false)
+  const [query, setQuery] = React.useState('')
+  const [index, setIndex] = React.useState(0)
+  const searchRef = React.useRef(null)
+  const listId = React.useId()
+  const show = () => {
+    if (document.querySelector('[aria-modal="true"]')) return
+    setIndex(0)
+    setQuery('')
+    setOpen(true)
+  }
+  React.useEffect(() => {
+    function handleShortcut(event) {
+      if (
+        !(event.metaKey || event.ctrlKey) ||
+        event.key.toLowerCase() !== 'k' ||
+        event.altKey ||
+        event.isComposing
+      )
+        return
+      event.preventDefault()
+      show()
+    }
+    document.addEventListener('keydown', handleShortcut)
+    return () => document.removeEventListener('keydown', handleShortcut)
+  }, [])
+  const commands = [
+    ...WORKSPACE_ROUTES.map(({ label, icon, path }) => ({
+      label,
+      icon,
+      run: () => navigate(path),
+    })),
+    ...(!resetDisabled && onReset ? [{ label: 'New plan', icon: 'plus', run: onReset }] : []),
+    ...(!connected ? [{ label: 'Connect wallet', icon: 'wallet', run: onConnect }] : []),
+    { label: 'Settings', icon: 'settings', run: onOpenSettings || (() => navigate('/settings')) },
+    { label: 'Risks', icon: 'shield', run: () => navigate('/risks') },
+    {
+      label: 'Docs',
+      icon: 'external',
+      run: () => window.open(DOCS_URL, '_blank', 'noopener,noreferrer'),
+    },
+    ...(onThemeChange
+      ? [
+          theme === 'forest'
+            ? { label: 'Use light theme', icon: 'contrast', run: () => onThemeChange('day-field') }
+            : { label: 'Use dark theme', icon: 'contrast', run: () => onThemeChange('forest') },
+        ]
+      : []),
+  ].filter(({ label }) => label.toLowerCase().includes(query.trim().toLowerCase()))
+  const active = Math.min(index, commands.length - 1)
+  function select(command) {
+    if (!command) return
+    setOpen(false)
+    command.run()
+  }
+  function onKey(event) {
+    if (event.isComposing || event.nativeEvent.isComposing || !commands.length) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      select(commands[active])
+    } else if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault()
+      const next = (active + (event.key === 'ArrowUp' ? -1 : 1) + commands.length) % commands.length
+      setIndex(next)
+      document.getElementById(`${listId}-${next}`)?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="vf-quick-trigger"
+        onClick={show}
+        aria-label="Quick actions"
+        aria-keyshortcuts="Control+K Meta+K"
+      >
+        <Icon name="search" />
+        <span>Quick actions</span>
+        <kbd>
+          {typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+            ? '⌘ K'
+            : 'Ctrl K'}
+        </kbd>
+      </button>
+      <Dialog
+        open={open}
+        label="Quick actions"
+        className="vf-commands"
+        initialFocusRef={searchRef}
+        onClose={() => setOpen(false)}
+      >
+        <div className="vf-command-input">
+          <Icon name="search" size={18} />
+          <input
+            ref={searchRef}
+            role="combobox"
+            autoComplete="off"
+            aria-autocomplete="list"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-activedescendant={active >= 0 ? `${listId}-${active}` : undefined}
+            aria-label="Search actions"
+            placeholder="Search pages and actions"
+            value={query}
+            onKeyDown={onKey}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setIndex(0)
+            }}
+          />
+          <button type="button" onClick={() => setOpen(false)} aria-label="Close quick actions">
+            <Icon name="x" />
+          </button>
+        </div>
+        <div role="listbox" id={listId} aria-label="Actions">
+          {commands.map((command, i) => (
+            <div
+              role="option"
+              id={`${listId}-${i}`}
+              key={command.label}
+              aria-selected={i === active}
+              onMouseMove={() => setIndex(i)}
+              onClick={() => select(command)}
+            >
+              <Icon name={command.icon} />
+              {command.label}
+              {i === active && <kbd aria-hidden="true">↵</kbd>}
+            </div>
+          ))}
+        </div>
+        {!commands.length && <p role="status">No matching actions. Try another search.</p>}
+      </Dialog>
+    </>
+  )
+}
+
 const TopBar = ({
   onReset,
+  resetDisabled = false,
   walletPhase = 'none',
   walletAddress = '',
   walletLabel = '',
   notifications = null,
+  theme = 'day-field',
+  onThemeChange,
   onConnect = NOOP,
   onDisconnect = NOOP,
-  language = 'en',
-  onLanguageChange = NOOP,
   onOpenSettings,
 }) => {
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const [copied, setCopied] = React.useState(false)
   const accountRef = React.useRef(null)
   const walletConnected = walletPhase !== 'none' && Boolean(walletAddress)
@@ -330,12 +623,23 @@ const TopBar = ({
     return () => document.removeEventListener('pointerdown', handlePointerDown)
   }, [])
 
-  // The account panel's nav list: Settings / Developers / Language / Documentation are identical
+  // The sidebar's wallet pocket opens this same panel, so there is one account surface, not two.
+  React.useEffect(() => {
+    const openAccount = () => {
+      accountRef.current?.setAttribute('open', '')
+      accountRef.current?.querySelector('summary')?.focus()
+    }
+    window.addEventListener(OPEN_ACCOUNT_EVENT, openAccount)
+    return () => window.removeEventListener(OPEN_ACCOUNT_EVENT, openAccount)
+  }, [])
+
+  // The account panel's nav list: Settings / Developers / Documentation are identical
   // rows in the connected and the disconnected panel; only Log out depends on having a wallet --
   // one definition, so the two states cannot drift apart. Each row's trailing mark says where it
   // goes: a chevron for an in-app page, the current value for a toggle, an arrow for a new tab.
-  const languageName = language === 'en' ? 'English' : 'Indonesia'
   const networkHeadingId = React.useId()
+  const themeRef = React.useRef(null)
+  useSlidingPill(themeRef, theme, '[aria-pressed="true"]')
   const accountActions = (
     <div className="header-wallet-actions header-wallet-nav">
       <button
@@ -363,27 +667,26 @@ const TopBar = ({
         Developers
         <Icon name="chev" className="header-wallet-action-trail" />
       </button>
-      <button
-        type="button"
-        className="header-wallet-action"
-        aria-label={`Language: ${languageName}`}
-        title={language === 'en' ? 'Switch to Indonesia' : 'Switch to English'}
-        onClick={() => {
-          closeAccountMenu()
-          onLanguageChange(language === 'en' ? 'id' : 'en')
-        }}
-      >
-        <Icon name="globe" />
-        Language
-        <span className="header-wallet-action-trail header-wallet-action-value">
-          {languageName}
-        </span>
-      </button>
       <a className="header-wallet-action" href={DOCS_URL} target="_blank" rel="noreferrer noopener">
         <Icon name="layers" />
         Documentation
         <Icon name="external" className="header-wallet-action-trail" />
       </a>
+      {onThemeChange && (
+        <div ref={themeRef} className="vf-theme" role="group" aria-label="Appearance">
+          {THEME_OPTIONS.map(({ id, label, icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={theme === id}
+              onClick={() => onThemeChange(id)}
+            >
+              <SolidIcon name={icon} size={16} />
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {walletConnected && (
         <button
           type="button"
@@ -402,20 +705,40 @@ const TopBar = ({
 
   return (
     <header className="topbar" data-pocket-topbar>
-      {/* The brand stands alone on the left: the network identity used to sit beside the wordmark,
-          where it read as part of the product name. It belongs to the account control on the right
-          now (see `.header-wallet`), so nothing network-shaped sits beside the wordmark. */}
       <div className="topbar-left">
-        <BrandLockup variant="full" />
+        <span className="vf-breadcrumb">
+          <span>Workspace</span>
+          <Icon name="chev" size={14} />
+          <strong>{routeLabel(pathname) || 'Vibing Farmer'}</strong>
+        </span>
+        <span className="vf-mobile-logo">
+          <BrandLockup variant="compact" tone={theme} />
+        </span>
       </div>
       <div className="topbar-right">
-        <span className="topbar-meta">Network fee sponsored by fee-bump relay.</span>
+        <QuickActions
+          onReset={onReset}
+          resetDisabled={resetDisabled}
+          onConnect={onConnect}
+          connected={walletConnected}
+          onOpenSettings={onOpenSettings}
+          theme={theme}
+          onThemeChange={onThemeChange}
+        />
         {notifications}
         {/* 2026-08-02 polish (audit item #8): there used to be TWO icon buttons here that both
             called onReset ("Restart flow", refresh icon, and "Start over", plus icon) -- two
             identical anonymous actions side by side. One reset affordance remains. */}
-        <button className="icon-btn" title="Start over" aria-label="Start over" onClick={onReset}>
+        <button
+          type="button"
+          className="vf-new-plan"
+          disabled={resetDisabled}
+          title={resetDisabled ? 'Wait for the current action to finish' : 'New plan'}
+          aria-label="New plan"
+          onClick={onReset}
+        >
           <Icon name="plus" />
+          <span>New plan</span>
         </button>
         {/* Order is deliberate: fee notice, bell, plus, account -- the one controlling popover sits
             at the far end, next to nothing that can reset the flow. The network picker used to be a

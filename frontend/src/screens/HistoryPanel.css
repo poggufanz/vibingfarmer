@@ -639,8 +639,6 @@
 .hist-reason {
   max-width: 70ch;
   margin: var(--pc-space-3) 0 0;
-  padding-left: var(--pc-space-4);
-  border-left: 2px solid var(--pc-line-strong);
   color: var(--pc-ink);
   font-family: var(--pc-font-wordmark);
   font-size: calc(var(--pc-type-body) * 1.0625);
@@ -648,7 +646,6 @@
 }
 
 .hist-reason--missing {
-  border-left-color: var(--pc-line);
   color: var(--pc-faint);
   font-family: var(--pc-font-body);
   font-size: var(--pc-type-body-small);
@@ -803,6 +800,28 @@
 
 .history-source .pc-technical {
   font-size: var(--pc-type-technical);
+}
+
+.history-pnl-summary {
+  display: grid;
+  gap: 3px;
+  align-self: end;
+  min-width: 150px;
+  padding: 10px 12px;
+  border: 1px solid var(--history-hairline);
+  border-radius: 8px;
+  color: var(--history-muted);
+  font-size: 12px;
+}
+
+.history-pnl-summary strong {
+  color: var(--pc-ink);
+  font-family: var(--pc-font-mono);
+  font-size: 14px;
+}
+
+.history-pnl-summary small {
+  color: var(--history-muted);
 }
 
 /* ---- Narrow ledger: rows fold into two-line entries, the column head steps aside ---------- */

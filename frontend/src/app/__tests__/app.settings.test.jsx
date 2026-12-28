@@ -800,12 +800,33 @@ describe('App Settings active grant permission controls', () => {
     )
   }
 
-  async function openSettingsModal() {
+  async function openSettingsFromAccount() {
     await waitForConnectedWallet()
     const summary = document.querySelector('summary.header-wallet-trigger')
     fireEvent.click(summary)
     fireEvent.click(screen.getByRole('button', { name: 'Settings' }))
-    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Settings' })).toBeTruthy())
+    await waitFor(() => expect(screen.getByTestId('settings-seam')).toBeTruthy())
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).toBeNull()
+  }
+
+  // Settings only asks for the revoke. The transaction belongs to the explicit answer in the
+  // hoisted confirmation, so every flow below goes through the same dialog the owner sees.
+  async function askToRevoke() {
+    await act(async () => {
+      harness.settingsProps.onRevokeGrant()
+    })
+    const dialog = await screen.findByRole('dialog', { name: 'Stop funding all agents?' })
+    expect(grantHarness.revokeGrant).not.toHaveBeenCalled()
+    return dialog
+  }
+
+  async function confirmRevoke({ clicks = 1 } = {}) {
+    const dialog = await askToRevoke()
+    const confirm = within(dialog).getByRole('button', { name: 'Revoke grant' })
+    await act(async () => {
+      for (let click = 0; click < clicks; click += 1) fireEvent.click(confirm)
+      await Promise.resolve()
+    })
   }
 
   it('loads the active grant into Settings and reloads it as still active after a page reload', async () => {
@@ -836,6 +857,45 @@ describe('App Settings active grant permission controls', () => {
     second.unmount()
   })
 
+  it.each([
+    [
+      'Keep grant',
+      (dialog) => fireEvent.click(within(dialog).getByRole('button', { name: 'Keep grant' })),
+    ],
+    ['Escape', (dialog) => fireEvent.keyDown(dialog, { key: 'Escape' })],
+  ])('%s closes the revoke confirmation without sending a transaction', async (_label, dismiss) => {
+    grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
+    renderApp('/settings')
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+
+    const dialog = await askToRevoke()
+    await act(async () => dismiss(dialog))
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Stop funding all agents?' })).toBeNull()
+    )
+    expect(grantHarness.revokeGrant).not.toHaveBeenCalled()
+    expect(harness.settingsProps.grant).toEqual(GRANT_A)
+    expect(harness.settingsProps.revokePending).toBe(false)
+  })
+
+  it('drops an open revoke confirmation when the active wallet changes', async () => {
+    grantHarness.loadActiveGrant.mockImplementation(async ({ owner }) =>
+      owner === ACCOUNT_A ? GRANT_A : GRANT_B
+    )
+    renderApp('/settings')
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
+    await askToRevoke()
+
+    await act(async () => {
+      harness.accountListener({ ...harness.account, address: ACCOUNT_B, epoch: 10 })
+    })
+
+    await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_B))
+    expect(screen.queryByRole('dialog', { name: 'Stop funding all agents?' })).toBeNull()
+    expect(grantHarness.revokeGrant).not.toHaveBeenCalled()
+  })
+
   it('calls revokeGrant once with the active owner and account, then clears resume and rereads permission', async () => {
     grantHarness.loadActiveGrant
       .mockResolvedValueOnce(GRANT_A)
@@ -847,11 +907,7 @@ describe('App Settings active grant permission controls', () => {
     renderApp('/settings')
 
     await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
-    let request
-    await act(async () => {
-      request = harness.settingsProps.onRevokeGrant()
-      await Promise.resolve()
-    })
+    await confirmRevoke()
 
     expect(grantHarness.revokeGrant).toHaveBeenCalledTimes(1)
     expect(grantHarness.revokeGrant).toHaveBeenCalledWith(
@@ -867,7 +923,7 @@ describe('App Settings active grant permission controls', () => {
 
     await act(async () => {
       pending.resolve({ hash: 'HREVOKE', status: 'SUCCESS' })
-      await request
+      await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
     await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(false))
@@ -885,12 +941,10 @@ describe('App Settings active grant permission controls', () => {
     renderApp('/home')
 
     await waitFor(() => expect(screen.getByText(/Session resumed/)).toBeTruthy())
-    await openSettingsModal()
+    await openSettingsFromAccount()
     await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
 
-    await act(async () => {
-      await harness.settingsProps.onRevokeGrant()
-    })
+    await confirmRevoke()
 
     await waitFor(() => expect(screen.queryByText(/Session resumed/)).toBeNull())
     expect(localStorage.getItem(resumeKey)).toBeNull()
@@ -903,19 +957,14 @@ describe('App Settings active grant permission controls', () => {
     renderApp('/settings')
 
     await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
-    let first
-    await act(async () => {
-      first = harness.settingsProps.onRevokeGrant()
-      harness.settingsProps.onRevokeGrant()
-      await Promise.resolve()
-    })
+    await confirmRevoke({ clicks: 2 })
 
     expect(grantHarness.revokeGrant).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(true))
 
     await act(async () => {
       pending.resolve({ hash: 'HREVOKE', status: 'SUCCESS' })
-      await first
+      await new Promise((resolve) => setTimeout(resolve, 0))
     })
     expect(grantHarness.revokeGrant).toHaveBeenCalledTimes(1)
   })
@@ -953,9 +1002,7 @@ describe('App Settings active grant permission controls', () => {
 
       await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
       const readsBefore = grantHarness.loadActiveGrant.mock.calls.length
-      await act(async () => {
-        await harness.settingsProps.onRevokeGrant()
-      })
+      await confirmRevoke()
 
       await waitFor(() => expect(harness.settingsProps?.revokeError).toBe(expectedError))
       expect(harness.settingsProps.grant).toEqual(GRANT_A)
@@ -974,11 +1021,7 @@ describe('App Settings active grant permission controls', () => {
     renderApp('/settings')
 
     await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
-    let request
-    await act(async () => {
-      request = harness.settingsProps.onRevokeGrant()
-      await Promise.resolve()
-    })
+    await confirmRevoke()
     await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(true))
 
     await act(async () => {
@@ -989,7 +1032,7 @@ describe('App Settings active grant permission controls', () => {
 
     await act(async () => {
       pending.resolve({ hash: 'HOLDA', status: 'SUCCESS' })
-      await request
+      await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
     expect(harness.settingsProps.userAddress).toBe(ACCOUNT_B)
@@ -1008,11 +1051,7 @@ describe('App Settings active grant permission controls', () => {
     renderApp('/settings')
 
     await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
-    let request
-    await act(async () => {
-      request = harness.settingsProps.onRevokeGrant()
-      await Promise.resolve()
-    })
+    await confirmRevoke()
     await waitFor(() => expect(harness.settingsProps?.revokePending).toBe(true))
 
     await act(async () => {
@@ -1025,7 +1064,7 @@ describe('App Settings active grant permission controls', () => {
       pending.reject(
         Object.assign(new Error('User rejected the request.'), { code: 'ACTION_REJECTED' })
       )
-      await request
+      await new Promise((resolve) => setTimeout(resolve, 0))
     })
 
     expect(harness.settingsProps.userAddress).toBe(ACCOUNT_B)
@@ -1034,7 +1073,7 @@ describe('App Settings active grant permission controls', () => {
     expect(harness.settingsProps.revokePending).toBe(false)
   })
 
-  it('renders the same grant permission state in the Settings page and the Settings modal', async () => {
+  it('opens Settings as a page from the account menu, with the same grant state as the direct link', async () => {
     grantHarness.loadActiveGrant.mockResolvedValue(GRANT_A)
     const page = renderApp('/settings')
 
@@ -1047,21 +1086,19 @@ describe('App Settings active grant permission controls', () => {
     harness.settingsProps = null
 
     renderApp('/home')
-    await openSettingsModal()
+    await openSettingsFromAccount()
     await waitFor(() => expect(harness.settingsProps?.grant).toEqual(GRANT_A))
-    const modalSeam = within(screen.getByRole('dialog', { name: 'Settings' })).getByTestId(
-      'settings-seam'
-    )
-    expect(modalSeam.getAttribute('data-grant-state')).toBe(
+    const menuSeam = screen.getByTestId('settings-seam')
+    expect(menuSeam.getAttribute('data-grant-state')).toBe(
       pageSeam.getAttribute('data-grant-state')
     )
-    expect(modalSeam.getAttribute('data-grant-remaining')).toBe(
+    expect(menuSeam.getAttribute('data-grant-remaining')).toBe(
       pageSeam.getAttribute('data-grant-remaining')
     )
-    expect(modalSeam.getAttribute('data-revoke-pending')).toBe(
+    expect(menuSeam.getAttribute('data-revoke-pending')).toBe(
       pageSeam.getAttribute('data-revoke-pending')
     )
-    expect(modalSeam.getAttribute('data-revoke-error')).toBe(
+    expect(menuSeam.getAttribute('data-revoke-error')).toBe(
       pageSeam.getAttribute('data-revoke-error')
     )
     expect(harness.settingsProps.grant).toEqual(pageProps.grant)

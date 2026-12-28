@@ -102,12 +102,13 @@ describe('Risks shell — permanent footer link to /risks', () => {
         <Sidebar extended onToggle={() => {}} />
       </MemoryRouter>
     )
-    for (const name of [/my money/i, /put it to work/i, /the crew/i, /history/i]) {
+    for (const name of [/overview/i, /put to work/i, /^crew$/i, /history/i]) {
       expect(screen.getByRole('button', { name })).toBeTruthy()
     }
-    // Developers and Settings live in the TopBar account panel, not the sidebar.
+    // Developers lives in the account panel. Settings and Docs are footer links.
     expect(screen.queryByRole('button', { name: /developers/i })).toBeNull()
-    expect(screen.queryByRole('button', { name: /settings/i })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open Settings page' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Docs' })).toBeTruthy()
   })
 })
 

@@ -18,7 +18,8 @@
 // Hardened BaseExitSweeper checks YieldRouter.knownPool, not the owner-revocable new-deposit
 // allowlist. A pool disabled after deposit therefore remains sweepable; the preview names the
 // known target set it was given without reviving the obsolete "disabled pools are skipped" copy.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSlidingPill } from '../../ui/useSlidingPill.js'
 import { Dialog, StatusNotice, VenueTruth } from '../pocket/Primitives.jsx'
 import { NetworkRoute } from '../pocket/NetworkIdentity.jsx'
 import {
@@ -206,6 +207,9 @@ export function WithdrawDialog({
   onConfirmFull,
   onConfirmPartial,
   onConfirmBase,
+  // Optional preset view for the partial-withdraw wave. The planner and relay remain owned by
+  // the caller. This dialog only renders verified options and never guesses a balance.
+  presetWithdraw = null,
 }) {
   const invoke = (callback, ...args) => {
     if (typeof callback !== 'function') return
@@ -219,11 +223,13 @@ export function WithdrawDialog({
   const [mode, setMode] = useState('full')
   const [chosenAddress, setChosenAddress] = useState(null)
   const [amountInput, setAmountInput] = useState('')
+  const [presetChoice, setPresetChoice] = useState(null)
   useEffect(() => {
     if (!open) return
     setMode('full')
     setChosenAddress(null)
     setAmountInput('')
+    setPresetChoice(null)
   }, [open])
   const basePositions = Array.isArray(basePlan?.positions) ? basePlan.positions : []
   const hasBaseHistory = basePositions.length > 0
@@ -246,6 +252,8 @@ export function WithdrawDialog({
       ? 'Base position data could not be verified. Withdrawal is disabled until every position is read again.'
       : null
   const effectiveMode = mode === 'base' && (baseUnavailable || !hasBaseHistory) ? 'full' : mode
+  const tabsRef = useRef(null)
+  useSlidingPill(tabsRef, `${open}:${effectiveMode}`, '[aria-selected="true"]')
 
   const fullPlan = useMemo(
     () =>
@@ -359,7 +367,7 @@ export function WithdrawDialog({
       className="pc-money-dialog"
       open={open}
       title="Withdraw"
-      description="Review exactly what this withdraws before you confirm. Nothing moves until you do."
+      description="Nothing moves until you confirm."
       onClose={closeIfSafe}
       actions={
         <>
@@ -424,7 +432,7 @@ export function WithdrawDialog({
           <p>{safeMoneyCopy(error)}</p>
         </StatusNotice>
       )}
-      <div role="tablist" aria-label="Withdraw mode">
+      <div ref={tabsRef} className="ui-segmented" role="tablist" aria-label="Withdraw mode">
         <button
           type="button"
           role="tab"
@@ -445,7 +453,7 @@ export function WithdrawDialog({
           disabled={pending}
           onClick={() => setMode('partial')}
         >
-          Partial (one agent)
+          One agent
         </button>
         {hasBaseHistory && (
           <button
@@ -460,7 +468,7 @@ export function WithdrawDialog({
               if (!baseUnavailable) setMode('base')
             }}
           >
-            Base full unwind
+            Base
           </button>
         )}
       </div>
@@ -482,34 +490,126 @@ export function WithdrawDialog({
             <p>Full exit details will be available once agent discovery finishes loading.</p>
           )}
           {fullPlan && !fullPlan.ok && <p>{safeMoneyCopy(fullPlan.limitation)}</p>}
+          {presetWithdraw && (
+            <section className="pc-withdraw-presets" aria-labelledby="withdraw-presets-heading">
+              <h3 id="withdraw-presets-heading">Withdraw a portion</h3>
+              <p>Choose a verified share of active agents. Max uses full exit.</p>
+              <div className="pc-withdraw-preset-list" role="group" aria-label="Withdraw presets">
+                {['25%', '50%', '75%', 'Max'].map((label) => {
+                  const key = label === 'Max' ? 'max' : label.slice(0, -1)
+                  const option = Array.isArray(presetWithdraw.options)
+                    ? presetWithdraw.options.find(
+                        (item) => item?.label === label || item?.key === key
+                      )
+                    : null
+                  const unavailable =
+                    presetWithdraw.state === 'unavailable' || option?.state === 'unavailable'
+                  return (
+                    <button
+                      key={label}
+                      type="button"
+                      className="pc-button pc-button--secondary"
+                      disabled={
+                        pending || unavailable || typeof presetWithdraw.onSelect !== 'function'
+                      }
+                      onClick={() => setPresetChoice(key)}
+                    >
+                      {label}
+                    </button>
+                  )
+                })}
+              </div>
+              {presetChoice && (
+                <div
+                  className="pc-withdraw-preset-confirm"
+                  role="alertdialog"
+                  aria-label="Confirm preset withdraw"
+                >
+                  <p>
+                    Withdraw {presetChoice === 'max' ? 'everything' : `${presetChoice}%`} from the
+                    verified active agents? Max also includes revoked and expired agents through
+                    full exit.
+                  </p>
+                  <div className="pc-withdraw-preset-confirm-actions">
+                    <button
+                      type="button"
+                      className="pc-button pc-button--secondary"
+                      disabled={pending}
+                      onClick={() => setPresetChoice(null)}
+                    >
+                      Keep reviewing
+                    </button>
+                    <button
+                      type="button"
+                      className="pc-button pc-button--danger"
+                      disabled={pending || typeof presetWithdraw.onSelect !== 'function'}
+                      onClick={() => {
+                        const choice = presetChoice
+                        setPresetChoice(null)
+                        presetWithdraw.onSelect?.(choice)
+                      }}
+                    >
+                      Confirm withdraw
+                    </button>
+                  </div>
+                </div>
+              )}
+              {presetWithdraw.state === 'unavailable' && (
+                <p role="status">
+                  {presetWithdraw.relayUnavailable
+                    ? 'Partial presets are paused because fee sponsorship is unavailable. Try again when the relay returns.'
+                    : 'Preset amounts are unavailable until agent balances are read again.'}
+                </p>
+              )}
+              {presetWithdraw.relayUnavailable && presetWithdraw.state !== 'unavailable' && (
+                <p role="status">
+                  Partial presets are paused because fee sponsorship is unavailable. Try again when
+                  the relay returns.
+                </p>
+              )}
+              {Array.isArray(presetWithdraw.excludedAgents) &&
+                presetWithdraw.excludedAgents.length > 0 && (
+                  <p>Some agents need full exit. Max will include revoked or expired agents.</p>
+                )}
+              {Array.isArray(presetWithdraw.unknownBalanceAgents) &&
+                presetWithdraw.unknownBalanceAgents.length > 0 && (
+                  <p role="status">Some agent balances could not be confirmed. Submit is paused.</p>
+                )}
+            </section>
+          )}
           {fullPlan?.ok && (
             <>
-              <p>{safeMoneyCopy(feeModelCopy(fullPlan.model))}</p>
-              <p>{safeMoneyCopy(confirmationsCopy(fullPlan.expectedConfirmations))}</p>
-              {fullPlan.limitation && <p>{safeMoneyCopy(fullPlan.limitation)}</p>}
-              <p>
-                Known amount across every target agent:{' '}
-                {knownTotal != null
-                  ? `${unitsToDisplay(knownTotal.toString(), knownDecimals)} ${knownToken}`
-                  : 'Unavailable'}
-                . Sent to {shortAddr(account?.address)}.
-              </p>
-              <p>
-                Revoke/stop access is not withdrawal. It only stops future access; use withdraw to
-                return money.
-              </p>
-              <ul aria-label="Agents in this exit">
+              <div className="pc-withdraw-total">
+                <p>You get back</p>
+                <strong>
+                  {knownTotal != null
+                    ? `${unitsToDisplay(knownTotal.toString(), knownDecimals)} ${knownToken}`
+                    : 'Unavailable'}
+                </strong>
+                <p>Sent to {shortAddr(account?.address)}.</p>
+              </div>
+              <ul className="ui-rows" aria-label="Agents in this exit">
                 {fullPlan.targets.map((t) => (
-                  <li key={t.address}>
-                    {shortAddr(t.address)}: {targetStateLabel(t.state)}
+                  <li key={t.address} className="ui-row">
+                    <span className="ui-row-title">{shortAddr(t.address)}</span>
+                    <span className="ui-row-value">{targetStateLabel(t.state)}</span>
                   </li>
                 ))}
               </ul>
-              <p>
-                If part of this fails partway, we never assume the rest is done or the position is
-                zero. We recheck the real chain balance before calling it complete, and the parts
-                that already succeeded stay succeeded.
-              </p>
+              <p>{safeMoneyCopy(confirmationsCopy(fullPlan.expectedConfirmations))}</p>
+              <p>{safeMoneyCopy(feeModelCopy(fullPlan.model))}</p>
+              {fullPlan.limitation && <p>{safeMoneyCopy(fullPlan.limitation)}</p>}
+              <details className="ui-details">
+                <summary>If something fails partway</summary>
+                <p>
+                  We never assume the rest is done or the position is zero. We check the chain again
+                  before calling it complete, and the parts that succeeded stay succeeded.
+                </p>
+                <p>
+                  Revoke/stop access is not withdrawal. It only stops future access; use withdraw to
+                  return money.
+                </p>
+              </details>
             </>
           )}
           {progress && (
@@ -531,7 +631,7 @@ export function WithdrawDialog({
           hidden={effectiveMode !== 'partial'}
         >
           <p>Withdraw an exact amount from one agent. The rest keeps farming.</p>
-          <div role="radiogroup" aria-label="Choose agent">
+          <div className="pc-withdraw-agents" role="radiogroup" aria-label="Choose agent">
             {agents.length === 0 && <p>No agents available for partial withdraw.</p>}
             {agents.map((agent, i) => {
               const avail = stellarVaultAvailable(agent)
@@ -551,15 +651,21 @@ export function WithdrawDialog({
                       setAmountInput('')
                     }}
                   />
-                  {shortAddr(agent.address)} (agent {i + 1}):{' '}
-                  {display != null ? `${display} ${canonicalAvail.token} available` : 'Unavailable'}
+                  <span>
+                    {shortAddr(agent.address)} (agent {i + 1}):{' '}
+                  </span>
+                  <strong>
+                    {display != null
+                      ? `${display} ${canonicalAvail.token} available`
+                      : 'Unavailable'}
+                  </strong>
                 </label>
               )
             })}
           </div>
 
           {chosenAgent && (
-            <div>
+            <div className="pc-withdraw-amount">
               <label htmlFor="withdraw-dialog-amount">Amount</label>
               <input
                 id="withdraw-dialog-amount"

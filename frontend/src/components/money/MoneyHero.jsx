@@ -21,7 +21,6 @@
 import { useMemo } from 'react'
 import { MoneyFigure, StatusNotice } from '../pocket/Primitives.jsx'
 import { choosePrimaryMoneyAction } from '../../money/myMoneyModel.js'
-import { formatUtcMs } from './formatUtc.js'
 import {
   formatCoreAmount,
   normalizeCoreAmount,
@@ -90,14 +89,6 @@ export function toMoneyFactView(model) {
     confirmedBlock: model?.confirmedBlock,
   })
   return Object.freeze({ fact, freshness: toFreshnessView(fact) })
-}
-
-function sourceLabel(model, freshness) {
-  if (freshness.source) return freshness.source
-  if (model?.source) return model.source
-  if (model?.state === 'loading') return 'Money read'
-  if (model?.state === 'disconnected') return 'Wallet connection'
-  return 'Unavailable'
 }
 
 function heroFigureState(model, freshness) {
@@ -221,8 +212,11 @@ export function MoneyHero({
   const figure = heroFigureState(model, freshness)
   const unknownCount = unattributedUnknownCount(model)
   const yieldView = liveYieldView(model)
-  const checkedAt = checkedAtTimestamp(freshness.checkedAt)
-  const source = sourceLabel(model, freshness)
+  const canWithdraw =
+    model.state !== 'disconnected' &&
+    model.state !== 'loading' &&
+    model.state !== 'empty' &&
+    primary?.action !== 'review-problem'
 
   return (
     <section
@@ -288,31 +282,38 @@ export function MoneyHero({
           )}
         </div>
 
-        <div className="pc-money-hero-meta">
-          <p>Source: {source}</p>
-          <p>Freshness: {freshness.label}</p>
-          <p>Last checked: {formatUtcMs(checkedAt)}</p>
-          <p>
-            {model.agentCount != null
-              ? `${model.agentCount} agent${model.agentCount === 1 ? '' : 's'} confirmed`
-              : 'Agent count unavailable'}
+        {model.agentCount != null && (
+          <p className="pc-money-hero-meta">
+            {model.agentCount} agent{model.agentCount === 1 ? '' : 's'} confirmed
           </p>
-        </div>
+        )}
       </div>
 
-      {primary && (
+      {(primary || canWithdraw) && (
         <div className="pc-money-actions">
-          <button
-            type="button"
-            className="pc-button pc-button--primary"
-            disabled={actionPending}
-            aria-disabled={actionPending}
-            onClick={() => onAction?.(primary.action)}
-          >
-            {actionPending
-              ? PRIMARY_ACTION_PENDING_LABEL[primary.action] || 'Working…'
-              : primary.label}
-          </button>
+          {primary && (
+            <button
+              type="button"
+              className="pc-button pc-button--primary"
+              disabled={actionPending}
+              aria-disabled={actionPending}
+              onClick={() => onAction?.(primary.action)}
+            >
+              {actionPending
+                ? PRIMARY_ACTION_PENDING_LABEL[primary.action] || 'Working…'
+                : primary.label}
+            </button>
+          )}
+          {canWithdraw && (
+            <button
+              type="button"
+              className="pc-button pc-button--secondary"
+              disabled={actionPending}
+              onClick={() => onAction?.('withdraw')}
+            >
+              Withdraw
+            </button>
+          )}
         </div>
       )}
     </section>

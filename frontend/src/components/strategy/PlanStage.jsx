@@ -15,7 +15,7 @@ import gsap from 'gsap'
 import { useGSAP } from '@gsap/react'
 import { Dialog, StatusNotice, TechnicalDetails, VenueTruth } from '../pocket/Primitives.jsx'
 import { AgentMark } from '../pocket/AgentMark.jsx'
-import { NetworkBadge, NetworkRoute, RouteArrowMark } from '../pocket/NetworkIdentity.jsx'
+import { NetworkBadge, NetworkRoute } from '../pocket/NetworkIdentity.jsx'
 import {
   RISK_PROFILES,
   buildAmountDisplayMap,
@@ -24,6 +24,7 @@ import {
 } from '../../strategy/planModel.js'
 import { eligibilityRejectionMessage } from '../../strategy/eligibilityReview.js'
 import {
+  computeMaxDepositUnits,
   validateAmountInput,
   validateExecutionAllocations,
 } from '../../strategy/amountValidation.js'
@@ -31,7 +32,9 @@ import { needsBaseMandateSetup } from '../../orchestrator/mergeFlowHelpers.js'
 import { hashStrategy } from '../../strategy/attestation.js'
 import { SOROBAN_DECIMALS, SOROBAN_TOKEN_ADDRESS, STELLAR_USDC_SAC } from '../../stellar/config.js'
 import { personaForOrdinal } from '../../crew/personas.js'
-import { parseAssetUnits } from '../../money/assetUnits.js'
+import { parseAssetUnits, formatAssetUnits } from '../../money/assetUnits.js'
+import { FundingActions, walletBalanceLabel } from '../FundingActions.jsx'
+import { DepositPreview } from './DepositPreview.jsx'
 import { CrewSplit, formatShare, shareBasisPoints, toneFor } from './CrewSplit.jsx'
 import {
   formatCoreAmount,
@@ -322,6 +325,17 @@ export function PlanStage({
   marketLive = null,
   vaultLive = null,
   onCustomizeSkill,
+  connected = false,
+  connecting = false,
+  baseActionsAvailable = false,
+  walletBalanceUnits = null,
+  vaultTotalAssets = null,
+  liveApr = null,
+  onOpenWallet,
+  onConnect,
+  onUseFaucet,
+  onRefreshBalance,
+  funding,
   // Injectable so a test can substitute a plain deterministic stub -- the real hashStrategy
   // shells out to @stellar/stellar-sdk's sha256, which needs a real Node/browser Uint8Array
   // realm; a jsdom test-environment render is otherwise a fine place to exercise everything
@@ -349,7 +363,7 @@ export function PlanStage({
   const revisionMenuRef = useRef(null)
   const customSkill = skillSource === 'user-local' || skillSource === 'user-file'
 
-  const baseConnected = base?.connected === true
+  const baseConnected = baseActionsAvailable && base?.connected === true
   const baseHealthy = base?.healthy === true
   const mandateReady = base?.mandateView?.ready === true
   // The single derived gate every generation call reads -- computed once, here, from the
@@ -393,12 +407,35 @@ export function PlanStage({
     { dependencies: [phase, buildingMessage], scope: buildingRef, revertOnUpdate: true }
   )
 
-  const canSubmit = amountValue.trim() !== '' && Boolean(risk) && phase !== 'generating'
+  const maximum = computeMaxDepositUnits({ walletBalanceUnits, vaultTotalShares })
+  const amountCheck = validateAmountInput({
+    value: amountValue,
+    risk,
+    vaultTotalShares,
+    walletBalanceUnits,
+  })
+  const shortfall =
+    amountCheck.code === 'INSUFFICIENT_WALLET_BALANCE'
+      ? amountCheck.shortfallUnits
+      : maximum.belowMinimum
+        ? maximum.shortfallUnits
+        : null
+  const shortfallMessage =
+    shortfall > 0n
+      ? `Add ${formatAssetUnits(shortfall, SOROBAN_DECIMALS)} USDC ${maximum.belowMinimum && amountCheck.code !== 'INSUFFICIENT_WALLET_BALANCE' ? 'to meet the first deposit minimum.' : 'to continue.'}`
+      : null
+  const canSubmit =
+    amountValue.trim() !== '' &&
+    Boolean(risk) &&
+    phase !== 'generating' &&
+    !shortfallMessage &&
+    funding?.status !== 'pending'
   const typedAmount = parseTypedAmount(amountValue)
   const crewShare = typedAmount ? formatCrewShare(typedAmount, risk) : ''
   const splitPreview = previewSegments(typedAmount, risk)
   const executionCheck = plan ? validateExecutionAllocations({ plan, vaultTotalShares }) : null
-  const canAccept = phase === 'ready' && !planInvalidated && executionCheck?.ok === true
+  const canAccept =
+    phase === 'ready' && !planInvalidated && executionCheck?.ok === true && !shortfallMessage
   const stellarYield = toLiveVenueView(stellarVenue)
   const stellarVenueApy =
     stellarYield.state === 'live'
@@ -516,7 +553,7 @@ export function PlanStage({
   function handleSubmit(e) {
     e?.preventDefault?.()
     if (!canSubmit) return
-    const check = validateAmountInput({ value: amountValue, risk, vaultTotalShares })
+    const check = amountCheck
     if (!check.ok) {
       setFieldError(check.message)
       return
@@ -591,13 +628,31 @@ export function PlanStage({
     <div className="pc-strategy-layout">
       <div className="pc-strategy-decision pc-dominant pc-dominant--decision">
         <h2 className="pc-strategy-question">
-          {phase === 'ready' && plan ? 'Review your plan' : 'How much do you want to put to work?'}
+          {phase === 'ready' && plan ? 'Review your plan' : 'Deposit settings'}
         </h2>
 
         {phase === 'input' && (
           <form onSubmit={handleSubmit} className="pc-plan-form">
             <div className="pc-field pc-amount-field">
-              <label htmlFor="plan-amount">Amount in USDC</label>
+              <div className="vf-balance-line">
+                <label htmlFor="plan-amount">Amount in USDC</label>
+                {connected ? (
+                  <span>
+                    Available <strong>{walletBalanceLabel(walletBalanceUnits)}</strong>
+                    {walletBalanceUnits?.state === 'unavailable' && onRefreshBalance && (
+                      <button type="button" onClick={onRefreshBalance}>
+                        Retry
+                      </button>
+                    )}
+                  </span>
+                ) : (
+                  onConnect && (
+                    <button type="button" onClick={onConnect} disabled={connecting}>
+                      {connecting ? 'Connecting…' : 'Connect wallet'}
+                    </button>
+                  )
+                )}
+              </div>
               {/* 2026-09-28 redesign: the input sits in a recessed well with its unit beside it,
                   and the quick amounts are a rack attached to the well's foot. */}
               <div className="pc-amount-well">
@@ -612,14 +667,24 @@ export function PlanStage({
                   // say it accepted input. Not a label substitute -- the <label> above stays.
                   placeholder="0"
                   value={amountValue}
-                  onChange={(e) => setAmountValue(e.target.value)}
+                  onChange={(e) => {
+                    setAmountValue(e.target.value)
+                    setFieldError(null)
+                  }}
                   // Wave 6 Task 14 (scoped exception, owner-authorized): role="alert" only announces
                   // the error once, at the moment it appears -- a screen-reader user tabbing back to
                   // this field afterwards heard the label and nothing else. aria-describedby makes
                   // the error part of the field's accessible description so it is read every time
                   // the field is focused, not just on the first announcement. Only present while an
                   // error exists (never a dangling reference to an absent element).
-                  aria-describedby={fieldError ? 'plan-amount-error' : undefined}
+                  aria-invalid={Boolean(fieldError || shortfallMessage)}
+                  aria-describedby={
+                    shortfallMessage
+                      ? 'plan-shortfall'
+                      : fieldError
+                        ? 'plan-amount-error'
+                        : undefined
+                  }
                 />
                 <span className="pc-amount-unit" aria-hidden="true">
                   USDC
@@ -639,11 +704,52 @@ export function PlanStage({
                       {preset}
                     </button>
                   ))}
+                  <button
+                    type="button"
+                    className="pc-amount-preset"
+                    disabled={
+                      maximum.state !== 'known' || maximum.units <= 0n || maximum.belowMinimum
+                    }
+                    onClick={() => {
+                      setAmountValue(formatAssetUnits(maximum.units, SOROBAN_DECIMALS))
+                      setFieldError(null)
+                    }}
+                  >
+                    Max
+                  </button>
                 </div>
               </div>
-              {fieldError && (
+              {shortfallMessage && (
+                <p id="plan-shortfall" className="pc-field-error" role="alert">
+                  {shortfallMessage}
+                </p>
+              )}
+              {(onOpenWallet || onUseFaucet) && (
+                <div className="vf-plan-funding">
+                  <FundingActions
+                    funding={funding}
+                    onUseFaucet={onUseFaucet}
+                    onOpenWallet={onOpenWallet}
+                    connected={connected}
+                    onConnect={onConnect}
+                    busy={connecting}
+                  />
+                </div>
+              )}
+              {!shortfallMessage && fieldError && (
                 <p id="plan-amount-error" className="pc-field-error" role="alert">
                   {fieldError}
+                  {amountCheck.code === 'VAULT_STATE_UNKNOWN' && onRefreshBalance && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onRefreshBalance()
+                        setFieldError(null)
+                      }}
+                    >
+                      Retry
+                    </button>
+                  )}
                 </p>
               )}
             </div>
@@ -720,7 +826,7 @@ export function PlanStage({
             <p className="pc-field-help">Nothing moves until you review and confirm.</p>
 
             <div className="pc-plan-actions">
-              {!baseConnected && (
+              {baseActionsAvailable && !baseConnected && (
                 <button
                   type="button"
                   className="pc-button pc-button--secondary"
@@ -818,7 +924,7 @@ export function PlanStage({
               </StatusNotice>
             )}
 
-            {!planInvalidated && !canAccept && executionCheck && (
+            {!planInvalidated && !executionCheck?.ok && executionCheck && (
               <StatusNotice state="danger" title="This plan can't proceed yet">
                 <p>{executionCheck.message}</p>
               </StatusNotice>
@@ -843,8 +949,18 @@ export function PlanStage({
               </div>
             )}
 
-            {depositAgents.length > 0 && stellarYield.state !== 'live' && (
-              <p className="pc-plan-yield-note">APY Unavailable</p>
+            {shortfallMessage && (
+              <div className="vf-plan-funding">
+                <p role="alert">{shortfallMessage}</p>
+                <FundingActions
+                  funding={funding}
+                  onUseFaucet={onUseFaucet}
+                  onOpenWallet={onOpenWallet}
+                  connected={connected}
+                  onConnect={onConnect}
+                  busy={connecting}
+                />
+              </div>
             )}
 
             {/* 2026-09-28 redesign: the reviewed split drawn once above the rows. Each row below
@@ -958,7 +1074,7 @@ export function PlanStage({
                 </button>
               )}
               <details ref={revisionMenuRef} className="pc-plan-change-menu">
-                <summary className="pc-button pc-button--primary">Change mind?</summary>
+                <summary className="pc-button pc-button--secondary">Change mind?</summary>
                 <div className="pc-plan-change-options">
                   <button
                     type="button"
@@ -987,12 +1103,12 @@ export function PlanStage({
             plan has been generated. The Stellar truth card and Base bridge disclosure below are
             unchanged content, just no longer the first thing rendered. */}
         <div className="pc-plan-so-far">
-          <h2 className="pc-aside-title">The plan so far</h2>
+          <h2 className="pc-aside-title">Plan summary</h2>
           <ul className="pc-fact-rows">
-            {(!plan || depositAgents.length > 0) && (
+            {plannedAmount && (!plan || depositAgents.length > 0) && (
               <li className="pc-fact-row">
                 <span className="pc-fact-dot pc-fact-dot--harvest" aria-hidden="true" />
-                <span>Planned for Autofarm Vault → Blend Capital v2</span>
+                <span>Vault deposit</span>
                 <span className="pc-fact-value">
                   <PlannedAmount amount={plannedAmount} />
                 </span>
@@ -1027,11 +1143,6 @@ export function PlanStage({
                 </span>
               </li>
             )}
-            <li className="pc-fact-row">
-              <span className="pc-fact-dot" aria-hidden="true" />
-              <span>Network fee</span>
-              <span className="pc-fact-value">Sponsored by fee-bump relay</span>
-            </li>
           </ul>
           {plan && (
             <p className="pc-plan-isolation">
@@ -1040,19 +1151,28 @@ export function PlanStage({
                 : `${plan.agents.length} separate agent account${plan.agents.length === 1 ? '' : 's'}, each with its own limit.`}
             </p>
           )}
-          <p className="pc-provenance">
-            <span>Stellar testnet</span>
-            <RouteArrowMark px={14} />
-            <span>Blend Capital v2</span>
+          {(!plan || depositAgents.length > 0) && (
+            <>
+              <p className="pc-plan-route">Autofarm Vault → Blend Capital v2</p>
+              <DepositPreview
+                amount={plannedAmount}
+                totalShares={vaultTotalShares}
+                totalAssets={vaultTotalAssets}
+                yieldView={stellarYield}
+                liveApr={liveApr}
+              />
+            </>
+          )}
+          <p className="vf-hint">
+            One signature sets a shared budget and expiry. Each agent has its own on-chain limit.
           </p>
-          <p className="pc-plan-route">Agent account → Autofarm Vault → Blend Capital v2</p>
         </div>
 
         <section className="pc-vault-advisor" aria-labelledby="vault-advisor-heading">
           <div className="pc-vault-advisor-head">
             <div>
               <h2 id="vault-advisor-heading" className="pc-aside-title">
-                Vault Advisor Skill
+                Strategy rules
               </h2>
               <p className="pc-vault-advisor-status">
                 <span aria-hidden="true" />
@@ -1083,7 +1203,7 @@ export function PlanStage({
           <div className="pc-support pc-stellar-truth">
             <div className="pc-support-content">
               <div className="pc-stellar-truth-header">
-                <h2>Stellar truth</h2>
+                <h2>Vault access</h2>
                 <span className="pc-stellar-truth-status">Live on testnet</span>
               </div>
               <div className="pc-stellar-truth-facts">

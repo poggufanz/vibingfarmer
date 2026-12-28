@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import HistoryPanel from '../HistoryPanel.jsx'
 import { fetchBaseHistory } from '../../base/baseHistory.js'
@@ -93,6 +93,68 @@ const renderHistory = (historyRead) =>
   )
 
 describe('HistoryPanel', () => {
+  it('shows realized PnL as unavailable when ledger coverage is partial', () => {
+    render(
+      <MemoryRouter>
+        <HistoryPanel
+          connectedAddress={null}
+          pnlLedger={{
+            realizedPnlUnits: '20000000',
+            principalUnavailable: true,
+            coverage: { status: 'partial' },
+          }}
+        />
+      </MemoryRouter>
+    )
+
+    const summary = screen.getByText('Realized PnL').closest('.history-pnl-summary')
+    expect(summary).toBeTruthy()
+    expect(within(summary).getByText('Realized PnL')).toBeTruthy()
+    expect(within(summary).getByText('Coverage: partial')).toBeTruthy()
+    expect(within(summary).getByText('Unavailable')).toBeTruthy()
+  })
+
+  it('shows the signed realized PnL once ledger coverage is complete', () => {
+    render(
+      <MemoryRouter>
+        <HistoryPanel
+          connectedAddress={null}
+          pnlLedger={{
+            realizedPnlUnits: '20000000',
+            principalRemainingUnits: '500000000',
+            principalUnavailable: false,
+            coverage: { status: 'complete' },
+          }}
+        />
+      </MemoryRouter>
+    )
+
+    const summary = screen.getByText('Realized PnL').closest('.history-pnl-summary')
+    expect(within(summary).getByText('+2 USDC')).toBeTruthy()
+    expect(within(summary).queryByText('Unavailable')).toBeNull()
+  })
+
+  it('leaves Base out of the tabs and keyboard order for a Stellar-only wallet', () => {
+    render(
+      <MemoryRouter>
+        <HistoryPanel
+          connectedAddress="GOWNER"
+          historyRead={readResult('current')}
+          showBase={false}
+        />
+      </MemoryRouter>
+    )
+
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(4)
+    expect(tabs.some((tab) => /base/i.test(tab.textContent))).toBe(false)
+    expect(screen.queryByText('Base custody')).toBeNull()
+    tabs[0].focus()
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' })
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(tabs[1])
+  })
+
   beforeEach(() => vi.clearAllMocks())
   afterEach(() => {
     cleanup()

@@ -1,7 +1,7 @@
 // SettingsPage.jsx
 // Full settings panel. Agent config lives in app state (yv_agent_settings); the rest
 // persists via settingsStore (individual yv_* keys). Renders when view === 'settings'.
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { VENICE_BASE_URL, DEEPSEEK_BASE_URL } from '../config.js'
 import {
@@ -34,6 +34,7 @@ import { Dialog } from '../components/pocket/Primitives.jsx'
 import { NetworkBadge } from '../components/pocket/NetworkIdentity.jsx'
 import BaseMandateManager from '../components/settings/BaseMandateManager.jsx'
 import { formatGrantExpiry, formatGrantRemaining } from '../components/money/ActiveGrantCard.jsx'
+import { useSlidingPill } from '../ui/useSlidingPill.js'
 import '../components/settings/settings.css'
 
 const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '-')
@@ -65,15 +66,24 @@ const SubLabel = ({ children, hint }) => (
     {hint && <p className="pc-settings-hint">{hint}</p>}
   </>
 )
-const Row = ({ label, desc, children }) => (
-  <div className="pc-settings-row">
-    <div className="pc-settings-row-copy">
-      <div className="pc-settings-row-title">{label}</div>
-      {desc && <div className="pc-settings-row-description">{desc}</div>}
+// A row's title names the number field beside it.
+const RowTitleId = createContext(undefined)
+const Row = ({ label, desc, children }) => {
+  const titleId = useId()
+  return (
+    <div className="pc-settings-row">
+      <div className="pc-settings-row-copy">
+        <div className="pc-settings-row-title" id={titleId}>
+          {label}
+        </div>
+        {desc && <div className="pc-settings-row-description">{desc}</div>}
+      </div>
+      <div className="pc-settings-row-control">
+        <RowTitleId.Provider value={titleId}>{children}</RowTitleId.Provider>
+      </div>
     </div>
-    <div className="pc-settings-row-control">{children}</div>
-  </div>
-)
+  )
+}
 // Lime means "on" and nothing else: the on side lights up only when it is the active side.
 // `neutral` is for two-way choices with no on/off meaning (both sides stay unlit).
 const Toggle = ({ on, onChange, onLabel = 'On', offLabel = 'Off', neutral = false }) => (
@@ -108,19 +118,23 @@ const Radio = ({ sel, onClick, title, desc }) => (
     </span>
   </button>
 )
-const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel }) => (
-  <span className="pc-settings-number-group" data-size={width > 64 ? 'wide' : 'compact'}>
-    <input
-      type="number"
-      className="mono pc-settings-number"
-      value={value}
-      step={step}
-      aria-label={ariaLabel}
-      onChange={(e) => onChange(e.target.value)}
-    />
-    {suffix && <span className="pc-settings-number-suffix">{suffix}</span>}
-  </span>
-)
+const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel }) => {
+  const titleId = useContext(RowTitleId)
+  return (
+    <span className="pc-settings-number-group" data-size={width > 64 ? 'wide' : 'compact'}>
+      <input
+        type="number"
+        className="mono pc-settings-number"
+        value={value}
+        step={step}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabel ? undefined : titleId}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {suffix && <span className="pc-settings-number-suffix">{suffix}</span>}
+    </span>
+  )
+}
 const Check = ({ on, onChange, label }) => (
   <button
     type="button"
@@ -227,7 +241,7 @@ export default function SettingsPage({
   setAgentSettings,
   skillSource = 'default',
   language = 'en',
-  onLanguageChange,
+  _onLanguageChange,
   onChangeSkill,
   onResetSkill,
   onResetAgentSettings,
@@ -242,10 +256,15 @@ export default function SettingsPage({
   onRenew,
   onBaseRevoke,
   onRefresh,
+  persistKeysOnDevice = null,
+  onPersistKeysChange,
+  onClearAllSavedKeys,
 }) {
   const [s, setS] = useState(loadSettings)
   const [location, setLocation] = useState(readSettingsLocation)
   const [tab, setTab] = useState(() => readSettingsLocation().tab)
+  const tabListRef = useRef(null)
+  useSlidingPill(tabListRef, tab, '[aria-selected="true"]')
   const [test, setTest] = useState({ venice: 'idle', deepseek: 'idle', tavily: 'idle' })
   const [confirmClear, setConfirmClear] = useState(false)
   const clearCancelRef = useRef(null)
@@ -494,7 +513,12 @@ export default function SettingsPage({
             </div>
           ))}
         </dl>
-        <div className="pc-settings-tabs" role="tablist" aria-label="Settings sections">
+        <div
+          ref={tabListRef}
+          className="pc-settings-tabs"
+          role="tablist"
+          aria-label="Settings sections"
+        >
           {TABS.map((tb) => (
             <button
               key={tb.id}
@@ -781,6 +805,34 @@ export default function SettingsPage({
                 onTest={testDeepSeek}
                 testState={test.deepseek}
               />
+              {(persistKeysOnDevice !== null ||
+                typeof onPersistKeysChange === 'function' ||
+                typeof onClearAllSavedKeys === 'function') && (
+                <>
+                  <Divider />
+                  <SubLabel>Key storage</SubLabel>
+                  <Row
+                    label="Store keys on this device"
+                    desc="Off keeps keys in this browser session. Shared devices and XSS can expose saved keys."
+                  >
+                    <Toggle
+                      on={persistKeysOnDevice === true}
+                      onChange={(value) => onPersistKeysChange?.(value)}
+                      onLabel="Device"
+                      offLabel="Session"
+                    />
+                  </Row>
+                  {typeof onClearAllSavedKeys === 'function' && (
+                    <button
+                      type="button"
+                      className="pc-settings-button"
+                      onClick={onClearAllSavedKeys}
+                    >
+                      Clear all saved keys
+                    </button>
+                  )}
+                </>
+              )}
               <Divider />
               <SubLabel>Vault data source</SubLabel>
               <Radio
@@ -904,18 +956,6 @@ export default function SettingsPage({
                 sel={s.timestampFormat === 'absolute'}
                 onClick={() => set('timestampFormat', 'absolute')}
                 title="Absolute (17:00:18, 30 May 2026)"
-              />
-              <SubLabel>Language</SubLabel>
-              <Radio
-                sel={language === 'en'}
-                onClick={() => onLanguageChange?.('en')}
-                title="English"
-              />
-              <Radio
-                sel={language === 'id'}
-                onClick={() => onLanguageChange?.('id')}
-                title="Indonesia"
-                desc="Changes UI labels only, not AI reasoning output."
               />
             </Section>
           )}

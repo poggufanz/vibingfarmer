@@ -271,8 +271,33 @@ const CORE_NETWORK_LABELS = Object.freeze({
   ),
 })
 
-const CORE_CREW_RADAR_MOTION = Object.freeze(new Set(['armed', 'stable-child-marks']))
-const CORE_CREW_RADAR_ABSENT = Object.freeze(new Set(['unknown', 'empty']))
+// What the Lifeboat panel must say for each source state. The old radar sweep implied live scanning
+// the browser never does, so the panel is now text only and nothing on Crew may loop forever.
+const CORE_CREW_GUARD = Object.freeze({
+  armed: { phase: 'armed', label: 'Armed' },
+  'alarm-only': { phase: 'lapsed', label: 'Disarmed' },
+  cancelled: { phase: 'lapsed', label: 'Disarmed' },
+  'stable-child-marks': { phase: 'armed', label: 'Armed' },
+  unknown: { phase: 'unknown', label: 'Unavailable' },
+  empty: { phase: 'lapsed', label: 'Disarmed' },
+})
+
+/** Elements under `selector` whose CSS animation never ends. */
+function endlessAnimations(page, selector) {
+  return page.evaluate(
+    (sel) =>
+      [...document.querySelectorAll(`${sel}, ${sel} *`)].flatMap((element) =>
+        ['', '::before', '::after']
+          .map((pseudo) => getComputedStyle(element, pseudo || null))
+          .filter(
+            (style) =>
+              style.animationName !== 'none' && style.animationIterationCount.includes('infinite')
+          )
+          .map((style) => `${element.className}: ${style.animationName}`)
+      ),
+    selector
+  )
+}
 
 function coreFixtureSelector(fixtureId) {
   return `[data-fixture="${fixtureId}"]`
@@ -512,7 +537,7 @@ function makeCoreFixtureGuards(fixtureId) {
     const expectedByState = CORE_NETWORK_LABELS[fixtureId]
     expect(expectedByState, `${fixtureId}: network label contract must be registered`).toBeDefined()
     const report = await page.evaluate(
-      ({ sel, fixtureId: id }) => {
+      ({ sel }) => {
         const root = document.querySelector(sel)
         if (!root) return null
         const visible = (element) => {
@@ -530,13 +555,12 @@ function makeCoreFixtureGuards(fixtureId) {
             !section.hasAttribute('hidden') && section.getAttribute('aria-hidden') !== 'true'
         )
         return sections.map((section) => {
-          const labels = [...section.querySelectorAll('.network-badge-label')]
-          // Strategy's empty-plan state has no NetworkBadge yet; its visible provenance line is the
-          // route's canonical Stellar identity. Keep this explicit selector state-scoped rather than
-          // accepting arbitrary route textContent, so hidden atlas states cannot satisfy the guard.
-          if (id === 'core-strategy') {
-            labels.push(...section.querySelectorAll('.pc-provenance > span:first-child'))
-          }
+          // Overview and Put to work name their network once in the route header (`.vf-network`);
+          // everything below it keeps NetworkBadge. Both are explicit selectors, never arbitrary
+          // route textContent, so hidden atlas states cannot satisfy the guard.
+          const labels = [
+            ...section.querySelectorAll('.network-badge-label, .pc-route-header .vf-network'),
+          ]
           return {
             state: section.getAttribute('data-core-state'),
             labels: [
@@ -550,7 +574,7 @@ function makeCoreFixtureGuards(fixtureId) {
           }
         })
       },
-      { sel: selector, fixtureId }
+      { sel: selector }
     )
     expect(report, `${fixtureId}: route must remain mounted for network checks`).not.toBeNull()
     expect(report, `${fixtureId}: exactly one atlas state must be exposed`).toHaveLength(1)
@@ -720,46 +744,36 @@ function makeCoreFixtureGuards(fixtureId) {
     expect(offenders, `${fixtureId}: sticky/fixed action geometry`).toEqual([])
   }
 
-  async function assertCrewMotion(page, reducedMotion) {
+  async function assertCrewGuard(page) {
     if (fixtureId !== 'core-crew') return
-    const report = await page.evaluate(
-      ({ sel, reduced }) => {
-        const root = document.querySelector(sel)
-        if (!root) return null
-        return [...root.querySelectorAll('[data-core-state]')].map((section) => {
-          const state = section.getAttribute('data-core-state')
-          const sweep = section.querySelector('.pc-crew-radar-sweep')
-          const guard = section.querySelector('.pc-crew-guard')
-          return {
-            state,
-            phase: guard?.getAttribute('data-guard-phase') || null,
-            animation: sweep ? getComputedStyle(sweep).animationName : null,
-            activeClass: Boolean(sweep?.classList.contains('pc-crew-radar-sweep--active')),
-            reduced,
-          }
-        })
-      },
-      { sel: selector, reduced: reducedMotion }
+    const report = await page.evaluate((sel) => {
+      const root = document.querySelector(sel)
+      return [...root.querySelectorAll('[data-core-state]')].map((section) => {
+        const guard = section.querySelector('.pc-crew-guard')
+        return {
+          state: section.getAttribute('data-core-state'),
+          phase: guard?.getAttribute('data-guard-phase') ?? null,
+          label: guard?.querySelector('.pc-crew-guard-state')?.textContent?.trim() ?? null,
+          clock: guard?.querySelector('.pc-crew-guard-clock')?.textContent?.trim() ?? null,
+        }
+      })
+    }, selector)
+    expect(report.map((row) => row.state).sort(), 'core-crew: every source state mounts').toEqual(
+      Object.keys(CORE_CREW_GUARD).sort()
     )
-    expect(report, 'core-crew: radar states must mount').not.toBeNull()
-    expect(report, 'core-crew: every source state must expose one real radar').toHaveLength(6)
-    for (const row of report) {
-      const shouldAnimate =
-        !reducedMotion && CORE_CREW_RADAR_MOTION.has(row.state) && row.phase === 'armed'
-      if (row.animation === null) {
-        expect(
-          CORE_CREW_RADAR_ABSENT.has(row.state),
-          `core-crew/${row.state}: absent radar is only valid for empty/unknown source states`
-        ).toBe(true)
-      } else {
-        expect(row.animation, `core-crew/${row.state}: radar animation truth`).toBe(
-          shouldAnimate ? 'pc-crew-sweep' : 'none'
-        )
-      }
-      expect(row.activeClass, `core-crew/${row.state}: radar active class truth`).toBe(
-        shouldAnimate
+    for (const { state, phase, label, clock } of report) {
+      expect({ phase, label }, `core-crew/${state}: Lifeboat state`).toEqual(CORE_CREW_GUARD[state])
+      expect(clock, `core-crew/${state}: time left matches the mandate`).toMatch(
+        phase === 'armed'
+          ? /^(?!00:00:00)\d{2,}:\d{2}:\d{2}$/
+          : phase === 'lapsed'
+            ? /^00:00:00$/
+            : /^Unavailable$/
       )
     }
+    expect(await endlessAnimations(page, selector), 'core-crew: nothing may loop forever').toEqual(
+      []
+    )
   }
 
   async function assertStyleGroups(page) {
@@ -1100,7 +1114,7 @@ function makeCoreFixtureGuards(fixtureId) {
     assertNetworkLabels,
     assertKeyboardAndLiveRegions,
     assertStickyActions,
-    assertCrewMotion,
+    assertCrewGuard,
     assertStyleGroups,
     assertCoreZoomReflow,
   }
@@ -1184,7 +1198,7 @@ for (const core of CORE_FIXTURE_CLASSES) {
         await guards.assertNetworkLabels(page)
         await guards.assertKeyboardAndLiveRegions(page)
         await guards.assertStickyActions(page)
-        await guards.assertCrewMotion(page, variant.reducedMotion)
+        await guards.assertCrewGuard(page)
         await guards.assertStyleGroups(page)
         await expect(page).toHaveScreenshot(`${core.id}-${variant.name}.png`, { fullPage: true })
       })
@@ -1349,42 +1363,16 @@ test.describe('Pocket Crew Core Base withdrawal states', () => {
   }
 })
 
-test.describe('Pocket Crew Core crew motion truth', () => {
-  test('armed Guard sweep is the only moving radar in normal motion', async ({
-    page,
-  }, testInfo) => {
-    test.skip(testInfo.project.name !== 'desktop-1440', 'one computed-motion check')
-    await page.goto(coreFixtureUrl('core-crew', 'forest'))
-    await waitForCoreFixture(page, 'core-crew')
-    const sweep = page
-      .locator('[data-fixture="core-crew"] [data-guard-phase="armed"] .pc-crew-radar-sweep')
-      .first()
-    await expect(sweep, 'the armed Core crew atlas must expose its real Guard sweep').toBeVisible()
-    await expect(sweep).toHaveCSS('animation-name', 'pc-crew-sweep')
-
-    const normalPhases = await page
-      .locator('[data-fixture="core-crew"] [data-core-state] .pc-crew-radar-sweep')
-      .evaluateAll((nodes) =>
-        nodes.map((node) => ({
-          phase: node.closest('.pc-crew-guard')?.getAttribute('data-guard-phase'),
-          animation: getComputedStyle(node).animationName,
-        }))
-      )
-    for (const row of normalPhases) {
-      expect(
-        row.animation,
-        `${row.phase} radar must be static unless its real Guard phase is armed`
-      ).toBe(row.phase === 'armed' ? 'pc-crew-sweep' : 'none')
-    }
-
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    const reducedAnimations = await page
-      .locator('[data-fixture="core-crew"] [data-core-state] .pc-crew-radar-sweep')
-      .evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).animationName))
-    expect(reducedAnimations, 'reduced motion must pause every Core crew radar').toEqual(
-      Array.from({ length: reducedAnimations.length }, () => 'none')
-    )
-  })
+test('core-money introduces Overview to a disconnected wallet', async ({ page }) => {
+  await page.goto(coreFixtureUrl('core-money', 'forest', 'disconnected'))
+  await waitForCoreFixture(page, 'core-money')
+  const guards = makeCoreFixtureGuards('core-money')
+  await guards.assertMountedAndLandmarked(page)
+  await guards.assertNoOverflowAtAnyWidth(page)
+  await guards.assertNetworkLabels(page)
+  const section = page.locator('[data-fixture="core-money"] [data-core-state="disconnected"]')
+  await expect(section.getByRole('button', { name: 'Connect wallet' })).toBeVisible()
+  await expect(section.locator('.pc-money'), 'no balance before a wallet connects').toHaveCount(0)
 })
 
 test('canonical foundation atlas loads', async ({ page }) => {
@@ -1979,7 +1967,7 @@ test.describe('Pocket Crew legacy crew', () => {
       { id: 'clover', children: 0 },
       { id: 'mochi', children: 0 },
     ])
-    expect(shape.amountTexts).toContain('17014118346046923173168730371588.4105727 USDC')
+    expect(shape.amountTexts).toContain('17,014,118,346,046,923,173,168,730,371,588.4105727 USDC')
   }
 
   test('forest theme', async ({ page }, testInfo) => {
@@ -2014,29 +2002,28 @@ test.describe('Pocket Crew legacy crew', () => {
     await expect(page).toHaveScreenshot('crew-day-field.png', { fullPage: true })
   })
 
-  // Step 3 (motion, real Chromium only -- jsdom reports animationName:"none" regardless of what's
-  // declared, same reasoning as My Money's own equivalent test above). CrewGuard.jsx's
-  // `.pc-crew-radar-sweep` runs `pc-crew-sweep 5.5s linear infinite` in every guard phase
-  // (crew.css:218-227) and is forced to `animation: none` under reduced motion, unconditionally
-  // (crew.css:260-263) -- not phase-scoped, so this needs no positive/negative phase selection,
-  // only the fixture's first (armed, fully-exposed) section's own sweep element.
-  test('reduced motion forces the radar sweep animation off', async ({ page }, testInfo) => {
+  // Real Chromium only: jsdom reports animationName "none" whatever the stylesheet declares.
+  test('the Lifeboat panel is readable and nothing on Crew loops forever', async ({
+    page,
+  }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop-1440', 'measured once, not per viewport')
     await page.goto('/visual/?fixture=crew&theme=forest')
     await page.waitForFunction(
       () => document.querySelectorAll('[data-fixture-pending="true"]').length === 0
     )
-    const sweep = page.locator('[data-fixture="crew"] .pc-crew-radar-sweep').first()
-    await expect(sweep).toBeVisible()
+    const guard = page.locator('[data-fixture="crew"] .pc-crew-guard').first()
+    await expect(guard).toHaveAttribute('data-guard-phase', 'armed')
+    await expect(guard.locator('.pc-crew-guard-state')).toHaveText('Armed')
 
-    // Positive control: prove the sweep is genuinely animating under normal motion before trusting
-    // "none" to mean anything once reduced motion is emulated.
-    const normalName = await sweep.evaluate((el) => getComputedStyle(el).animationName)
-    expect(normalName, 'the radar sweep must be animated under normal motion').toBe('pc-crew-sweep')
+    // Positive control: the probe must be able to see an endless animation on this exact panel.
+    const probe = await page.addStyleTag({
+      content:
+        '.pc-crew-guard { animation: probe 5s linear infinite; } @keyframes probe { to { opacity: 0.9 } }',
+    })
+    expect(await endlessAnimations(page, '[data-fixture="crew"]')).not.toEqual([])
+    await probe.evaluate((element) => element.remove())
 
-    await page.emulateMedia({ reducedMotion: 'reduce' })
-    const reducedName = await sweep.evaluate((el) => getComputedStyle(el).animationName)
-    expect(reducedName, 'the radar sweep animation must collapse under reduced motion').toBe('none')
+    expect(await endlessAnimations(page, '[data-fixture="crew"]')).toEqual([])
   })
 })
 
@@ -2098,6 +2085,9 @@ test.describe('Pocket Crew disconnected compatibility', () => {
             localStorage.setItem('yv_onboarded', 'true')
           })
         }
+
+        // The app opens dark; pick the theme the way a returning visitor has it stored.
+        await page.addInitScript((t) => localStorage.setItem('vf_theme', t), theme)
 
         const pageErrors = []
         page.on('pageerror', (err) => pageErrors.push(String(err)))

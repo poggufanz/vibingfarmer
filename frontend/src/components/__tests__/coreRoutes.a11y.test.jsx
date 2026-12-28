@@ -9,8 +9,9 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { axe } from 'vitest-axe'
 import * as axeMatchers from 'vitest-axe/matchers'
-import { MyMoneyRoute } from '../money/MyMoneyRoute.jsx'
+import { AgentTeam } from '../money/AgentTeam.jsx'
 import { HowMoneyWorks } from '../money/HowMoneyWorks.jsx'
+import { MyMoneyRoute } from '../money/MyMoneyRoute.jsx'
 import { StrategyRoute } from '../strategy/StrategyRoute.jsx'
 import { CrewRoute } from '../crew/CrewRoute.jsx'
 import SettingsPage from '../../screens/SettingsPage.jsx'
@@ -167,8 +168,6 @@ const settingsProps = {
   agentSettings: {},
   setAgentSettings: vi.fn(),
   skillSource: 'default',
-  language: 'en',
-  onLanguageChange: vi.fn(),
   onChangeSkill: vi.fn(),
   onResetSkill: vi.fn(),
   onResetAgentSettings: vi.fn(),
@@ -189,7 +188,6 @@ function renderMoney(overrides = {}, agents = []) {
       <MyMoneyRoute
         model={moneyModel(overrides)}
         agents={agents}
-        venue={{ venueKind: 'stellar-live', yield: { state: 'unavailable', apy: null } }}
         baseActionsAvailable={false}
         baseUnavailableReason="Base recovery is unavailable on this device."
       />
@@ -201,9 +199,9 @@ describe('Core route accessibility', () => {
   beforeEach(() => window.history.replaceState({}, '', '/settings'))
 
   it.each([
-    ['My money', () => renderMoney()],
+    ['Overview', () => renderMoney()],
     [
-      'Put it to work',
+      'Put to work',
       () =>
         render(
           <main>
@@ -212,7 +210,7 @@ describe('Core route accessibility', () => {
         ),
     ],
     [
-      'The crew',
+      'Crew',
       () =>
         render(
           <main>
@@ -259,9 +257,9 @@ describe('Core route accessibility', () => {
     }
   )
 
-  it('My money recovery copy remains separator-free when the real dialog is opened', () => {
+  it('agent recovery copy remains separator-free when the real dialog is opened', () => {
     const [, model, agents] = STATE_RICH_MONEY.at(-1)
-    renderMoney(model, agents)
+    render(<AgentTeam agents={agents} problemAgents={model.problemAgents} />)
     fireEvent.click(screen.getByRole('button', { name: 'Recover funds' }))
     const dialog = screen.getByRole('dialog', { name: "Recover this agent's funds" })
     expect(dialog.textContent).not.toMatch(/[—–]/)
@@ -304,50 +302,31 @@ describe('Core route accessibility', () => {
     expect(container.textContent).toMatch(/Delivery report is stuck\. Needs attention\./)
   })
 
-  it('My money keeps the lower evidence groups named and exposes the live network environment', async () => {
-    const { container } = renderMoney()
-    expect(screen.getByRole('region', { name: 'Vault protection' })).toBeTruthy()
+  it('names the automation group and exposes its live network environment', () => {
+    const { container } = render(
+      <HowMoneyWorks
+        yieldInfo={{ state: 'unavailable', apy: null }}
+        venue={{ venueKind: 'stellar-live', yield: { state: 'unavailable', apy: null } }}
+      />
+    )
     const how = screen.getByRole('region', { name: 'How your money is working' })
     expect(within(how).getByText('Stellar testnet')).toBeTruthy()
     expect(within(how).getByText('Autofarm Vault supplies to Blend')).toBeTruthy()
+    expect(within(how).queryByText('Unknown venue')).toBeNull()
     expect(container.textContent).not.toMatch(/[—–]/)
-    expect(screen.getByRole('button', { name: 'Recover Base account' }).disabled).toBe(true)
   })
 
   it('does not infer a Stellar venue from an explicit none yield when no venue source exists', () => {
-    const { container } = render(
-      <main>
-        <MyMoneyRoute
-          model={moneyModel({ yield: { state: 'none', apy: null } })}
-          agents={[]}
-          baseActionsAvailable={false}
-          baseUnavailableReason="Base recovery is unavailable on this device."
-        />
-      </main>
-    )
+    render(<HowMoneyWorks yieldInfo={{ state: 'none', apy: null }} />)
     const how = screen.getByRole('region', { name: 'How your money is working' })
     expect(within(how).getByText('Unknown venue')).toBeTruthy()
     expect(within(how).queryByText('Autofarm Vault supplies to Blend')).toBeNull()
     expect(within(how).queryByText('Stellar testnet')).toBeNull()
-    expect(container.textContent).not.toMatch(/Base Sepolia proxy\. Custody only\./)
   })
 
-  it('keeps an explicitly unavailable Stellar venue distinct from an unknown source', () => {
-    render(
-      <main>
-        <MyMoneyRoute
-          model={moneyModel({ yield: { state: 'unavailable', apy: null } })}
-          venue={{ venueKind: 'stellar-live', yield: { state: 'unavailable', apy: null } }}
-          agents={[]}
-          baseActionsAvailable={false}
-          baseUnavailableReason="Base recovery is unavailable on this device."
-        />
-      </main>
-    )
-    const how = screen.getByRole('region', { name: 'How your money is working' })
-    expect(within(how).getByText('Autofarm Vault supplies to Blend')).toBeTruthy()
-    expect(within(how).getByText('Stellar testnet')).toBeTruthy()
-    expect(within(how).queryByText('Unknown venue')).toBeNull()
+  it('keeps Base recovery off the Overview for a Stellar-only account', () => {
+    renderMoney()
+    expect(screen.queryByRole('button', { name: 'Recover Base account' })).toBeNull()
   })
 
   it('My money is axe-clean in the honest disarmed/unavailable state', async () => {

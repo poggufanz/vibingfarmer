@@ -45,6 +45,17 @@ describe('resolveDocumentTitle', () => {
     ).toBe('Get started · Vibing Farmer')
   })
 
+  it('titles the onboarding route itself, even for a visitor who already finished it', () => {
+    expect(
+      resolveDocumentTitle({
+        pathname: '/onboarding',
+        skipLanding: false,
+        realAddress: null,
+        onboarded: true,
+      })
+    ).toBe('Get started · Vibing Farmer')
+  })
+
   it('resolves every other route via routeTitle once past both gates', () => {
     // Task 10 (IA remap): /agent is now the crew route, not My money (moved to /home).
     expect(
@@ -54,6 +65,6 @@ describe('resolveDocumentTitle', () => {
         realAddress: 'GADDRESS',
         onboarded: true,
       })
-    ).toBe('The crew · Vibing Farmer')
+    ).toBe('Crew · Vibing Farmer')
   })
 })

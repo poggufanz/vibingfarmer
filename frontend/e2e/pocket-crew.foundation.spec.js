@@ -61,21 +61,21 @@ test.describe('Pocket Crew foundation acceptance', () => {
         (element) => element.getBoundingClientRect().height
       ),
     }))
-    expect(geometry.sidebar).toBe('80px')
-    expect(geometry.topbar).toBe('64px')
+    expect(geometry.sidebar).toBe('76px')
+    expect(geometry.topbar).toBe('68px')
     expect(geometry.controls.every((height) => height >= 44)).toBe(true)
     await expectNoOverflow(page)
   })
 
-  test('1440px uses expanded 248px sidebar and 64px top bar', async ({ page }, testInfo) => {
+  test('1440px uses expanded 292px sidebar and 68px top bar', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'desktop-1440', 'CAP-01 desktop geometry')
     await openFoundation(page, 'forest')
     const geometry = await page.evaluate(() => ({
       sidebar: getComputedStyle(document.querySelector('[data-foundation-sidebar]')).width,
       topbar: getComputedStyle(document.querySelector('[data-foundation-topbar]')).height,
     }))
-    expect(geometry.sidebar).toBe('248px')
-    expect(geometry.topbar).toBe('64px')
+    expect(geometry.sidebar).toBe('292px')
+    expect(geometry.topbar).toBe('68px')
     await expectNoOverflow(page)
   })
 

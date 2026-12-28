@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { readOwnerPnl, syncOwnerPnlTx } from '../pnlClient.js'
+import { describePnlLedger, readOwnerPnl, syncOwnerPnlTx } from '../pnlClient.js'
 import { readOwnerMoney, aggregateOwnerPositions } from '../readOwnerMoney.js'
 import { fetchUnifiedActivity, normalizePnlEventRows } from '../../history/unifiedHistory.js'
 
@@ -323,5 +323,37 @@ describe('hydration into readOwnerMoney and unifiedHistory', () => {
     })
     expect(activityUnavailable.sources.pnl).toBe('unavailable')
     expect(activityUnavailable.partial).toBe(true)
+  })
+})
+
+describe('pnlClient.describePnlLedger', () => {
+  const ledger = (overrides = {}) => ({
+    principalRemainingUnits: '1000000000',
+    realizedPnlUnits: '50000000',
+    principalUnavailable: false,
+    coverage: { status: 'complete' },
+    ...overrides,
+  })
+
+  it('formats a complete ledger with exact units and a signed gain', () => {
+    expect(describePnlLedger(ledger())).toEqual({ principal: '100 USDC', realized: '+5 USDC' })
+  })
+
+  it('keeps a loss negative, a zero unsigned, and large units exact', () => {
+    expect(describePnlLedger(ledger({ realizedPnlUnits: '-12500000' })).realized).toBe('-1.25 USDC')
+    expect(describePnlLedger(ledger({ realizedPnlUnits: '0' })).realized).toBe('0 USDC')
+    expect(
+      describePnlLedger(ledger({ principalRemainingUnits: '90071992547409931' })).principal
+    ).toBe('9007199254.7409931 USDC')
+  })
+
+  it.each([
+    ['a missing ledger', null],
+    ['partial coverage', ledger({ coverage: { status: 'partial' } })],
+    ['unavailable coverage', ledger({ coverage: { status: 'unavailable' } })],
+    ['unavailable principal', ledger({ principalUnavailable: true })],
+    ['malformed units', ledger({ principalRemainingUnits: '1.5', realizedPnlUnits: 'abc' })],
+  ])('shows no figure for %s', (_label, value) => {
+    expect(describePnlLedger(value)).toEqual({ principal: null, realized: null })
   })
 })

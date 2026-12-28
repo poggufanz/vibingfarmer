@@ -250,6 +250,10 @@ vi.mock('../../money/readOwnerMoney.js', async (importOriginal) => ({
   ...(await importOriginal()),
   readOwnerMoney: vi.fn(),
 }))
+vi.mock('../../money/pnlClient.js', async (importOriginal) => {
+  const actual = await importOriginal()
+  return { ...actual, readOwnerPnl: vi.fn((...args) => actual.readOwnerPnl(...args)) }
+})
 vi.mock('../../stellar/partialWithdraw.js', () => ({
   ensureExitSigner: vi.fn(),
   partialWithdraw: vi.fn(),
@@ -298,6 +302,7 @@ import { normalizeStrategyPlan } from '../../strategy/planModel.js'
 import { preflightPermission } from '../../strategy/reusePreflight.js'
 import { saveRisksAck } from '../../strategy/risksAck.js'
 import { discoverOwnerScopes } from '../../stellar/ownerDiscovery.js'
+import { readOwnerPnl } from '../../money/pnlClient.js'
 import { readOwnerMoney } from '../../money/readOwnerMoney.js'
 import { ensureExitSigner, partialWithdraw } from '../../stellar/partialWithdraw.js'
 import { sweepAgents } from '../../stellar/exit.js'
@@ -593,6 +598,7 @@ beforeEach(() => {
   loadDeviceBasePositions.mockReset().mockResolvedValue([])
   loadIndexedBasePositions.mockReset().mockResolvedValue({ status: 'empty', accounts: [] })
   readIdleUsdc.mockReset()
+  readOwnerPnl.mockReset().mockResolvedValue(null)
   ensureBaseOwner.mockReset()
   readBaseMandate.mockClear()
   buildBaseLegContext.mockClear()
@@ -620,7 +626,9 @@ describe('active account application state', () => {
       restore.resolve(G)
       await restore.promise
     })
-    await waitFor(() => expect(mountedHarness.moneyRouteProps?.account?.address).toBe(G.address))
+    await waitFor(() =>
+      expect(mountedHarness.withdrawDialogProps?.account?.address).toBe(G.address)
+    )
     await waitFor(() => expect(cctpRecovery.resume).toHaveBeenCalledTimes(1))
 
     const [owner, options] = cctpRecovery.resume.mock.calls[0]
@@ -722,7 +730,7 @@ describe('active account application state', () => {
     fireEvent.click(recover)
 
     fireEvent.click(screen.getByRole('button', { name: 'Review problem' }))
-    const baseTab = await screen.findByRole('tab', { name: /base full unwind/i })
+    const baseTab = await screen.findByRole('tab', { name: /^base$/i })
     expect(baseTab.disabled).toBe(true)
     expect(screen.queryByRole('button', { name: /withdraw everything from base/i })).toBeNull()
     fireEvent.click(baseTab)
@@ -832,7 +840,20 @@ describe('active account application state', () => {
     )
     expect(mountedHarness.sidebarProps.agentCount).toBe(projectedCrew.activeCount)
     expect(mountedHarness.sidebarProps.agentCount).toBe(1)
-    expect(mountedHarness.crewRouteProps.onWithdrawAgent).toBeUndefined()
+
+    // Crew may only hand the chosen agent to the shared withdraw dialog. Choosing one is not a
+    // withdrawal: no signer, transfer, sweep, or revoke happens until the owner confirms there.
+    expect(mountedHarness.withdrawDialogProps.open).toBe(false)
+    await act(async () => mountedHarness.crewRouteProps.onWithdrawAgent(assignedAddress))
+    expect(mountedHarness.withdrawDialogProps).toMatchObject({
+      open: true,
+      initialAgent: assignedAddress,
+      pending: false,
+    })
+    expect(ensureExitSigner).not.toHaveBeenCalled()
+    expect(partialWithdraw).not.toHaveBeenCalled()
+    expect(sweepAgents).not.toHaveBeenCalled()
+    expect(revokeAgentOnChain).not.toHaveBeenCalled()
   })
 
   it('projects owner-wide Base value and coverage changes from the full money envelope', async () => {
@@ -1205,7 +1226,7 @@ describe('active account application state', () => {
     await act(async () => {
       await mountedHarness.moneyRouteProps.onAction('review-problem')
     })
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     expect(screen.getByLabelText(/CAGE.*1/i).parentElement.textContent).toMatch(
       /1000000000 USDC available/i
@@ -1554,7 +1575,7 @@ describe('active account application state', () => {
 
     actionPhase = true
     await act(async () => mountedHarness.moneyRouteProps.onAction('review-problem'))
-    fireEvent.click(screen.getByRole('tab', { name: /partial/i }))
+    fireEvent.click(screen.getByRole('tab', { name: /one agent/i }))
     fireEvent.click(await screen.findByLabelText(/CAGE.*1/i))
     fireEvent.change(screen.getByRole('textbox', { name: /amount/i }), {
       target: { value: '1' },
@@ -1567,7 +1588,68 @@ describe('active account application state', () => {
     await waitFor(() => expect(oldReadSettled).toBe(true))
 
     expect(started).toHaveLength(8)
-    expect(mountedHarness.moneyRouteProps.account.address).toBe(C.address)
+    expect(mountedHarness.withdrawDialogProps.account.address).toBe(C.address)
+  })
+
+  const completePnl = (owner, principalRemainingUnits) => ({
+    state: 'complete',
+    owner,
+    principalRemainingUnits,
+    realizedPnlUnits: '0',
+    principalUnavailable: false,
+    byAgent: [],
+    events: [],
+    coverage: { status: 'complete', indexedThroughLedger: 4050 },
+  })
+
+  it('keeps owner actions alive when the PnL ledger arrives after the first money read', async () => {
+    const probe = await prepareLargeOwnerActionRead()
+    const ledger = completePnl(G.address, '500000000')
+    readOwnerPnl.mockResolvedValue(ledger)
+    renderMoneyApp()
+    await waitFor(() =>
+      expect(mountedHarness.moneyRouteProps?.agents).toEqual([probe.visibleAgent])
+    )
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.pnlLedger).toEqual(ledger))
+
+    const pending = deferred()
+    partialWithdraw.mockReturnValueOnce(pending.promise)
+    await act(async () => {
+      mountedHarness.withdrawDialogProps
+        .onConfirmPartial({
+          ok: true,
+          mode: 'partial',
+          agentAddress: probe.agentAddress,
+          amount: { token: 'USDC', units: '10000000', decimals: 7 },
+        })
+        .catch(() => {})
+      await Promise.resolve()
+    })
+
+    await waitFor(() => expect(partialWithdraw).toHaveBeenCalledOnce())
+    expect(partialWithdraw.mock.calls[0][0].signal?.aborted ?? false).toBe(false)
+    expect(mountedHarness.withdrawDialogProps.error).toBeNull()
+  })
+
+  it('never shows the previous wallet PnL while the next wallet ledger is still loading', async () => {
+    const next = deferred()
+    const ledger = completePnl(G.address, '500000000')
+    readOwnerPnl.mockImplementation(({ owner }) =>
+      owner === G.address ? Promise.resolve(ledger) : next.promise
+    )
+    renderMoneyApp()
+    await waitFor(() => expect(mountedHarness.moneyRouteProps?.pnlLedger).toEqual(ledger))
+
+    await act(async () => mountedHarness.accountListener(C))
+    expect(mountedHarness.withdrawDialogProps.account.address).toBe(C.address)
+    expect(mountedHarness.moneyRouteProps.pnlLedger).toBeNull()
+
+    const nextLedger = completePnl(C.address, '10000000')
+    await act(async () => {
+      next.resolve(nextLedger)
+      await next.promise
+    })
+    await waitFor(() => expect(mountedHarness.moneyRouteProps.pnlLedger).toEqual(nextLedger))
   })
 
   it('uses the partial action epoch when a switch happens before VF_SUBMISSION_UNKNOWN', async () => {

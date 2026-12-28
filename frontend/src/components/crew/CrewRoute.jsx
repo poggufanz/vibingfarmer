@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react'
 import { CrewAmountList, CrewLanes, formatCrewAmount } from './CrewLanes.jsx'
+import { WorkspaceIntro } from '../WorkspaceIntro.jsx'
 import { CrewGuard } from './CrewGuard.jsx'
 import { CrewActivity } from './CrewActivity.jsx'
 import { CrewShareRail } from './CrewShareRail.jsx'
-import { toneFor } from '../strategy/CrewSplit.jsx'
 import { usePocketTransition } from '../../design/usePocketTransition.js'
 import { toAgentIdentityView, toFactView, toLiveVenueView } from '../../core/coreRouteAdapters.js'
 import './crew.css'
@@ -103,9 +103,9 @@ function prefersReducedMotion() {
 
 function emptyStateCopy(crew) {
   if (crew.status === 'complete' && crew.productiveAgentCount === 0) {
-    return 'No confirmed productive crew accounts are working yet. Start a new plan to put one to work.'
+    return 'No agents are working yet. Set a budget to start your first plan.'
   }
-  return 'We could not confirm your crew on this read — this may not mean you have none. Try again shortly, or start a new one below.'
+  return 'We couldn’t confirm all your agents. We’ll check again shortly.'
 }
 
 function shortAddress(address) {
@@ -188,6 +188,8 @@ export function CrewRoute({
   keeper,
   keeperEvents = [],
   decisions = [],
+  onConnect,
+  agentLimits = null,
   onRenewMandate,
   onCancelAgent,
   onWithdrawAgent,
@@ -216,39 +218,45 @@ export function CrewRoute({
       ?.scrollIntoView?.({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
   }
 
+  if (model?.state === 'disconnected')
+    return (
+      <WorkspaceIntro
+        page="crew"
+        onConnect={onConnect}
+        onPlan={onStartStrategy}
+        pending={actionPending}
+      />
+    )
+  const guard = (
+    <CrewGuard
+      protection={model?.protection}
+      onRenew={onRenewMandate}
+      pending={actionPending}
+      nowMs={nowMs}
+      vaultAccounts={vaultAccountCount(crew)}
+    />
+  )
   if (childCount === 0) {
     return (
       <div className="pc-route pc-crew-route" ref={rootRef}>
         <header className="pc-route-header">
           <div>
-            <h1 className="pc-route-title">The crew, live.</h1>
-            <p className="pc-route-sub">
-              {pendingAssignments.length
-                ? 'Productive accounts are visible while their persistent Crew assignment catches up.'
-                : emptyStateCopy(crew)}
+            <h1 className="pc-route-title">Crew</h1>
+            <p className="pc-route-sub" role="status">
+              {model?.state === 'loading'
+                ? 'Checking your agents…'
+                : pendingAssignments.length
+                  ? 'Some agents are still being matched to your plan.'
+                  : emptyStateCopy(crew)}
             </p>
           </div>
+          <button type="button" className="pc-button pc-button--primary" onClick={onStartStrategy}>
+            Put to work
+          </button>
         </header>
         <PendingAssignments pendingAssignments={pendingAssignments} />
-        <section className="pc-crew-bench" aria-label="Your crew is off duty">
-          {crew.personas.length ? (
-            <ul className="pc-crew-bench-roster" aria-hidden="true">
-              {crew.personas.map((persona) => (
-                <li key={persona.id} data-tone={toneFor(persona)}>
-                  <img src={persona.avatar} alt="" width="64" height="64" />
-                  <span>{persona.name}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <p className="pc-crew-bench-copy">
-            Sprout, Clover and Mochi wait here until a plan hires them. One signature starts all of
-            them.
-          </p>
-          <button type="button" className="pc-button pc-button--primary" onClick={onStartStrategy}>
-            Put it to work
-          </button>
-        </section>
+        {agentLimits}
+        {guard}
       </div>
     )
   }
@@ -261,10 +269,9 @@ export function CrewRoute({
     <div className="pc-route pc-crew-route" ref={rootRef}>
       <header className="pc-route-header" data-pocket-enter>
         <div>
-          <h1 className="pc-route-title">The crew, live.</h1>
+          <h1 className="pc-route-title">Crew</h1>
           <p className="pc-route-sub">
-            Each persona keeps the real child accounts working beneath it. Renewing the guard and
-            account actions stay attached to each exact child address.
+            Review each agent’s limits, withdraw funds or stop individual access.
           </p>
         </div>
         {typeof onStartStrategy === 'function' ? (
@@ -273,7 +280,7 @@ export function CrewRoute({
             className="pc-button pc-button--secondary pc-crew-new-plan"
             onClick={onStartStrategy}
           >
-            Start a new plan
+            Put to work
           </button>
         ) : null}
       </header>
@@ -299,7 +306,7 @@ export function CrewRoute({
 
         <div className="pc-crew-stats" role="group" aria-label="Crew status">
           <div className="pc-crew-stat" data-tone={keeperTone}>
-            <p className="pc-crew-stat-label">Status</p>
+            <p className="pc-crew-stat-label">Keeper activity</p>
             <p
               className="pc-crew-stat-value"
               data-tone={keeperLabel === 'Running' ? 'good' : 'warn'}
@@ -331,13 +338,6 @@ export function CrewRoute({
             <p className="pc-crew-stat-value">
               {yieldView ? `${yieldView.apy.toFixed(1)}%` : 'Unavailable'}
             </p>
-            {yieldView ? (
-              <span className="pc-crew-rate-evidence">
-                <span>Source: {yieldView.source}</span>
-                <span>As of: {String(yieldView.asOf)}</span>
-                <span>Checked: {String(yieldView.checkedAt)}</span>
-              </span>
-            ) : null}
           </div>
         </div>
       </section>
@@ -354,16 +354,11 @@ export function CrewRoute({
           spotlightId={spotlightId}
         />
         <div className="pc-crew-side" data-pocket-enter>
-          <CrewGuard
-            protection={model?.protection}
-            onRenew={onRenewMandate}
-            pending={actionPending}
-            nowMs={nowMs}
-            vaultAccounts={vaultAccountCount(crew)}
-          />
+          {guard}
           <CrewActivity keeperEvents={keeperEvents} decisions={decisions} nowMs={nowMs} />
         </div>
       </div>
+      {agentLimits}
     </div>
   )
 }
