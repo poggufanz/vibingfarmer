@@ -97,6 +97,31 @@ describe('Segmented', () => {
     rerender(<Segmented label="View" options={options} value="b" onChange={() => {}} />)
     expect(screen.getByRole('group', { name: 'View' }).dataset.pill).toBe('on')
   })
+
+  it('re-measures on the very first ResizeObserver callback when width changes after mount', () => {
+    let width = 220
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => width)
+    let resizeCallback
+    const OriginalRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb) {
+        resizeCallback = cb
+      }
+      observe() {}
+      disconnect() {}
+    }
+    try {
+      render(<Segmented label="View" options={options} value="a" onChange={() => {}} />)
+      const track = screen.getByRole('group', { name: 'View' })
+      expect(track.style.getPropertyValue('--pill-w')).toBe('220px')
+      width = 264
+      resizeCallback()
+      expect(track.style.getPropertyValue('--pill-w')).toBe('264px')
+      expect(track.dataset.pill).toBe('still')
+    } finally {
+      globalThis.ResizeObserver = OriginalRO
+    }
+  })
 })
 
 describe('RailTip', () => {
