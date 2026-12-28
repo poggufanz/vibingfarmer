@@ -23,6 +23,7 @@ import {
   typedNewsSignals,
   typedNewsTurbulence,
   sanitizeTurbulence,
+  unknownNewsRecord,
 } from './newsSignal.js'
 import { saveStrategy, saveReasoning } from '../history/history.js'
 import { loadSettings } from '../store/settingsStore.js'
@@ -316,9 +317,12 @@ export async function generateStrategy({
       '[ai] Strategy DAG failed/timed out - continuing with static catalog:',
       err?.message || err
     )
+    const timedOut = /exceeded/i.test(String(err?.message || ''))
     dag = {
       skill: await fallbackSkill(),
-      marketContext: null,
+      marketContext: marketContextEnabled
+        ? unknownNewsRecord({ reason: timedOut ? 'dag-timeout' : 'dag-failed' })
+        : null,
       pools: null,
       gas: null,
       positions: null,
@@ -330,7 +334,11 @@ export async function generateStrategy({
     if (dagTimer) clearTimeout(dagTimer)
   }
   const skill = dag.skill
-  const marketContext = coerceTypedNews(dag.marketContext)
+  const marketContext = coerceTypedNews(
+    marketContextEnabled && dag.marketContext == null
+      ? unknownNewsRecord({ reason: 'news-unavailable' })
+      : dag.marketContext
+  )
   const liveVaults = dag.pools
   console.log(
     `[Venice] strategy DAG, wall ${Math.round(dag.wallMs)}ms, nodes ${JSON.stringify(dag.timings)}`

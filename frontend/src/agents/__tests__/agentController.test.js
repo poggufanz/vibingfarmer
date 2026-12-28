@@ -48,6 +48,11 @@ beforeEach(() => {
   sweepAgents.mockResolvedValue({ swept: [], txHashes: [], errors: [] })
 })
 
+vi.mock('../../strategy/strategist.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  classifyRisk: vi.fn(async () => 'high'),
+}))
+
 describe('background agent worker routing', () => {
   it('emits a risk_fact event for a worker RISK_FACT message', async () => {
     const instances = []
@@ -79,6 +84,60 @@ describe('background agent worker routing', () => {
       }
       await worker.onmessage({ data: { type: 'RISK_FACT', payload } })
       expect(events).toContainEqual({ kind: 'risk_fact', ...payload })
+      off()
+      stopBackgroundAgent()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shapes typed RISK_SCAN_RESULT sources as validated https objects for AlertCard', async () => {
+    const instances = []
+    class FakeWorker {
+      constructor() {
+        this.onmessage = null
+        instances.push(this)
+      }
+      postMessage() {}
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', FakeWorker)
+    try {
+      const { startBackgroundAgent, stopBackgroundAgent, onAgentEvent } =
+        await import('../agentController.js')
+      const events = []
+      const off = onAgentEvent((event) => events.push(event))
+      startBackgroundAgent({ userAddress: USER, activeVaults: [], thresholds: {} })
+      const worker = instances.at(-1)
+      const payload = {
+        vaultName: 'Autofarm',
+        vaultAddress: 'CVAULT',
+        protocol: 'blend-usdc',
+        source: 'tavily',
+        checkedAt: 123,
+        timestamp: 456,
+        news: {
+          schema: 'vf.news/1',
+          status: 'known',
+          source: 'tavily',
+          fetchedAt: '2026-01-01T00:00:00.000Z',
+          riskType: 'exploit',
+          severity: 'high',
+          turbulence: 'turbulent',
+          signals: ['exploit'],
+          sourceCount: 3,
+          sources: [
+            'https://example.test/source',
+            'http://insecure.test/drop',
+            'javascript:alert(1)',
+          ],
+        },
+      }
+      await worker.onmessage({ data: { type: 'RISK_SCAN_RESULT', payload } })
+      const alert = events.find((e) => e.kind === 'risk_alert')
+      expect(alert).toBeTruthy()
+      expect(alert.sources).toEqual([{ url: 'https://example.test/source' }])
+      expect(alert.news.sources).toEqual(['https://example.test/source'])
       off()
       stopBackgroundAgent()
     } finally {

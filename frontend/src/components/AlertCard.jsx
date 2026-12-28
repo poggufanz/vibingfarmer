@@ -34,6 +34,19 @@ const displayLabel = (value) =>
     .replace(/_/g, ' ')
     .replace(/^./, (c) => c.toUpperCase())
 
+function safeSourceLink(src) {
+  const raw = typeof src === 'string' ? src : src?.url
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'https:') return null
+    const title = typeof src?.title === 'string' && src.title.trim() ? src.title.trim() : null
+    return { url: parsed.toString(), label: title || parsed.toString() }
+  } catch {
+    return null
+  }
+}
+
 const alertLine = (a) => {
   switch (a.kind) {
     case 'harvest_ready':
@@ -120,7 +133,7 @@ export function AlertCard({
     title: displayLabel(alert.kind),
   }
   const tone = resolveTone(alert, meta)
-  const src = alert.sources && alert.sources[0]
+  const src = safeSourceLink(alert.sources && alert.sources[0])
   const needsAction =
     alert.kind === 'harvest_ready' ||
     alert.kind === 'rebalance_proposal' ||
@@ -200,7 +213,7 @@ export function AlertCard({
             <div className="alert-card-source mono">
               Source:{' '}
               <a href={src.url} target="_blank" rel="noopener noreferrer">
-                {(src.title || src.url).slice(0, 48)}
+                {src.label.slice(0, 48)}
               </a>
             </div>
           )}

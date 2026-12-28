@@ -343,4 +343,32 @@ describe('Tahap 0 — no web text reaches any prompt', () => {
     expect(debateInput.turbulence).toBe('unknown')
     expect(debateInput.marketSignals).toEqual([])
   })
+
+  it('DAG timeout with news enabled records unknown (not calm) and injects unknown typed prompt', async () => {
+    fakes.loadSettings.mockReturnValue({
+      vaultDataSource: 'static',
+      marketContext: true,
+      modelPreference: 'auto',
+      veniceApiKey: 'test-key',
+      deepseekApiKey: '',
+      tavilyApiKey: '',
+    })
+    fakes.buildMergedCatalog.mockReturnValue([
+      { address: 'CADDR', name: 'Vault', risk: 'low', yield: { state: 'none', apy: null } },
+    ])
+    fakes.runStrategyFetchDag.mockRejectedValue(new Error('strategy DAG exceeded 15000ms'))
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: '{}' } }] }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await generateStrategy({ amount: 100, riskLevel: 'low', numVaults: 1 })
+    expect(out.marketContextUsed).toBe(true)
+    const body = String(fetchMock.mock.calls[0][1]?.body || '')
+    expect(body).toContain('Status: unknown')
+    expect(body).toContain('Turbulence: unknown')
+    expect(body).toContain('Market news is unavailable')
+    expect(body).not.toContain('Turbulence: calm')
+    expect(body).not.toContain(INJECTION)
+  })
 })

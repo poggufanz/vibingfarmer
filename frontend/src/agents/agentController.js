@@ -7,6 +7,7 @@
 import { ownerWithdraw, sweepAgents } from '../stellar/exit.js'
 import { SOROBAN_EXIT_ROUTER_ADDRESS } from '../stellar/config.js'
 import { classifyRisk } from '../strategy/strategist.js'
+import { newsSourcesForDisplay } from '../strategy/newsSignal.js'
 import { assertActiveAccountBoundary, assertActiveOwner } from '../stellar/activeAccount.js'
 import { getActiveAccount } from '../stellar/walletKit.js'
 
@@ -78,7 +79,9 @@ async function handleWorkerMessage(e) {
     case 'RISK_SCAN_RESULT': {
       const news = payload.news || null
       const severity = await classifyRisk(news, payload.protocol)
-      if (severity === 'high' || severity === 'medium')
+      if (severity === 'high' || severity === 'medium') {
+        const urls = newsSourcesForDisplay(news)
+        const safeNews = news && typeof news === 'object' ? { ...news, sources: [...urls] } : news
         emit({
           kind: 'risk_alert',
           severity,
@@ -88,9 +91,10 @@ async function handleWorkerMessage(e) {
           source: payload.source,
           checkedAt: payload.checkedAt,
           timestamp: payload.timestamp,
-          news,
-          sources: news?.sources || [],
+          news: safeNews,
+          sources: urls.map((url) => ({ url })),
         })
+      }
       break
     }
     case 'MONITOR_ERROR':

@@ -178,4 +178,40 @@ describe('runStrategyFetchDag', () => {
     expect(out.positions).toBeNull()
     expect(out.marketContext).toBeNull()
   })
+
+  it('keeps enabled market failure as unknown typed news and unknown signals (never calm)', async () => {
+    const out = await runStrategyFetchDag({
+      riskLevel: 'low',
+      address: null,
+      useStaticVaults: true,
+      marketContextEnabled: true,
+      loadVaultSkill: async () => ({ content: 'SKILL', source: 'default' }),
+      fetchMarketContext: async () => {
+        throw new Error('market timeout')
+      },
+    })
+    expect(out.marketContext).toMatchObject({
+      schema: 'vf.news/1',
+      status: 'unknown',
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    })
+    expect(out.signals.turbulence).toBe('unknown')
+    expect(out.signals.signals).toContain('news-unavailable')
+  })
+
+  it('keeps disabled market context null and calm-only gas signals', async () => {
+    const out = await runStrategyFetchDag({
+      riskLevel: 'low',
+      address: null,
+      useStaticVaults: true,
+      marketContextEnabled: false,
+      loadVaultSkill: async () => ({ content: 'SKILL', source: 'default' }),
+      fetchMarketContext: async () => {
+        throw new Error('must not be called')
+      },
+    })
+    expect(out.marketContext).toBeNull()
+    expect(out.signals.turbulence).toBe('elevated') // mocked gas is high; no invented calm news veto
+  })
 })
