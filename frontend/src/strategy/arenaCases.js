@@ -947,7 +947,7 @@ function parsePositiveBigIntString(raw, label) {
   return raw
 }
 
-function validateDerived(derived) {
+export function validateDerived(derived) {
   if (!derived || typeof derived !== 'object' || Array.isArray(derived))
     fail('derived must be object')
   if (derived.kind !== 'derived') fail('derived.kind must be derived')

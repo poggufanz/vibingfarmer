@@ -2116,5 +2116,379 @@ describe('D1 additive migration 0014, constraints, rollback, race, and corrupt r
     }
   })
 
+  it('rejects semantically corrupted public/private stored results on GET and re-prove without writes', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const firstAssessed = (measurement) =>
+        measurement.cases.find((c) => c.assessmentStatus === 'assessed')
+      const firstPrivateAssessed = (priv) =>
+        Object.values(priv.cases).find((c) => c.assessmentStatus === 'assessed')
+      const mutations = [
+        [
+          'public-case-derived',
+          (m) => {
+            firstAssessed(m).participants['rules-only'].derivedNetValue = 'not-an-integer'
+          },
+          (p) => p,
+        ],
+        [
+          'public-case-participant-missing',
+          (m) => {
+            delete firstAssessed(m).participants['rules-only']
+          },
+          (p) => p,
+        ],
+        [
+          'public-case-action',
+          (m) => {
+            const p = firstAssessed(m).participants['rules-only']
+            p.action = 'steal'
+            p.actions[0] = 'steal'
+          },
+          (p) => p,
+        ],
+        [
+          'public-case-amount-type',
+          (m) => {
+            firstAssessed(m).participants['rules-only'].amountUnits = '1000'
+          },
+          (p) => p,
+        ],
+        [
+          'public-case-extra-field',
+          (m) => {
+            firstAssessed(m).participants['rules-only'].leak = 'LEAKMARK'
+          },
+          (p) => p,
+        ],
+        [
+          'public-participant-aggregate',
+          (m) => {
+            m.participants.rulesOnly.netValue = (
+              BigInt(m.participants.rulesOnly.netValue) + 1n
+            ).toString()
+          },
+          (p) => p,
+        ],
+        [
+          'private-participant-aggregate',
+          (m) => m,
+          (p) => {
+            p.participants.rulesOnly.actionMatches += 1
+          },
+        ],
+        [
+          'private-case-action-type',
+          (m) => m,
+          (p) => {
+            const c = firstPrivateAssessed(p)
+            c.participants['rules-only'].actions[0] = 123
+            c.participants['rules-only'].action = 'steal'
+          },
+        ],
+        [
+          'private-case-split',
+          (m) => m,
+          (p) => {
+            const [id, c] = Object.entries(p.cases).find(
+              ([, x]) => x.split === 'heldout' && x.assessmentStatus === 'assessed'
+            )
+            c.split = 'public'
+            p.cases[id] = c
+          },
+        ],
+        [
+          'heldout-case-in-public',
+          (m) => {
+            m.cases[0].split = 'heldout'
+          },
+          (p) => p,
+        ],
+        ['heldout-aggregate-leak', (m) => m, (p) => p],
+        [
+          'heldout-summary-extra',
+          (m) => {
+            m.heldoutSummary.heldoutNetValue = 'LEAKMARK'
+          },
+          (p) => p,
+        ],
+        [
+          'chosen-mismatch',
+          (m) => {
+            m.chosen = 'with-model'
+          },
+          (p) => {
+            p.chosen = 'with-model'
+          },
+        ],
+        [
+          'cost-mismatch',
+          (m) => {
+            m.cost.withModelTokens += 1
+          },
+          (p) => p,
+        ],
+        [
+          'model-mismatch',
+          (m) => {
+            m.model.mock = !m.model.mock
+            m.model.extra = 'LEAKMARK'
+          },
+          (p) => p,
+        ],
+      ]
+      for (const [label, mutPub, mutPriv] of mutations) {
+        const ownerId = owner()
+        const tokenX = await tokenFor(ownerId)
+        const pbx = playbook({ name: `Semantic corrupt ${label}` })
+        const compiledX = await compileFor(ownerId, db, pbx)
+        const evalX = await evaluateArena({ playbook: pbx, mode: 'rules-only' })
+        const pub = JSON.parse(JSON.stringify(evalX.measurement))
+        const priv = JSON.parse(JSON.stringify(evalX.privateMeasurement))
+        mutPub(pub)
+        mutPriv(priv)
+        if (label === 'heldout-aggregate-leak') {
+          // Public aggregates must not equal/reconstruct all-case (heldout-including) totals.
+          pub.participants.rulesOnly.netValue = priv.participants.rulesOnly.netValue
+          pub.participants.rulesOnly.safeViolations = priv.participants.rulesOnly.safeViolations
+          pub.participants.rulesOnly.actionMatches = priv.participants.rulesOnly.actionMatches
+        }
+        sqlite
+          .prepare(
+            `INSERT INTO arena_results
+               (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+                result_json,private_result_json,cost_tokens,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+          )
+          .run(
+            ownerId,
+            `arena-semantic-${label}`,
+            compiledX.digest,
+            evalX.casesDigest,
+            ARENA_VERSION,
+            'rules-only',
+            'none',
+            'complete',
+            JSON.stringify(pub),
+            JSON.stringify(priv),
+            0,
+            't'
+          )
+        const countsBefore = {
+          results: sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c,
+          verdicts: sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c,
+          cases: sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c,
+        }
+        const get = await callRoute({
+          method: 'GET',
+          url: `/api/harness/arena/arena-semantic-${label}`,
+          token: tokenX,
+          db,
+        })
+        expect(get.status, `GET ${label}`).toBe(500)
+        expect(get.json, `GET ${label}`).toEqual({ error: 'Stored arena result is invalid' })
+        expect(get.raw, `GET ${label}`).not.toContain('LEAKMARK')
+        expect(get.raw, `GET ${label}`).not.toContain('synthetic-heldout')
+        const post = await proveFor(ownerId, tokenX, db, compiledX.digest, 'rules-only')
+        expect(post.status, `POST ${label}`).toBe(500)
+        expect(post.json, `POST ${label}`).toEqual({ error: 'Stored arena result is invalid' })
+        expect(post.raw, `POST ${label}`).not.toContain('LEAKMARK')
+        expect(post.raw, `POST ${label}`).not.toContain('synthetic-heldout')
+        expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c, label).toBe(
+          countsBefore.results
+        )
+        expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c, label).toBe(
+          countsBefore.verdicts
+        )
+        expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c, label).toBe(
+          countsBefore.cases
+        )
+      }
 
+      // Explicit not_assessed public/private stored mutations, exercised on GET and POST.
+      const unassessed = buildRecordedCases([
+        {
+          id: 'recorded-unassessed-semantic',
+          title: 'Recorded unassessed semantic',
+          split: 'public',
+          history: baseHistory(),
+          evidence: {
+            kind: 'recorded',
+            decisionAt: '2026-01-01T00:00:00.000Z',
+            sufficient: false,
+            reasonCode: 'insufficient_evidence',
+            snapshotRefs: [],
+          },
+        },
+      ])
+      const allCases = [...loadArenaCases(), ...unassessed]
+      // A valid not_assessed stored measurement remains readable and idempotent.
+      {
+        const ownerId = owner()
+        const tokenX = await tokenFor(ownerId)
+        const pbx = playbook({ name: 'Semantic not_assessed valid' })
+        const compiledX = await compileFor(ownerId, db, pbx)
+        const evalX = await evaluateArena({ playbook: pbx, mode: 'rules-only', cases: allCases })
+        sqlite
+          .prepare(
+            `INSERT INTO arena_results
+               (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+                result_json,private_result_json,cost_tokens,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+          )
+          .run(
+            ownerId,
+            'arena-semantic-not-assessed-valid',
+            compiledX.digest,
+            evalX.casesDigest,
+            ARENA_VERSION,
+            'rules-only',
+            'none',
+            'complete',
+            JSON.stringify(evalX.measurement),
+            JSON.stringify(evalX.privateMeasurement),
+            0,
+            't'
+          )
+        const get = await callRoute({
+          method: 'GET',
+          url: '/api/harness/arena/arena-semantic-not-assessed-valid',
+          token: tokenX,
+          db,
+        })
+        expect(get.status).toBe(200)
+        expect(
+          get.json.result.cases.find((c) => c.id === 'recorded-unassessed-semantic')
+        ).toMatchObject({
+          assessmentStatus: 'not_assessed',
+          assessmentReason: 'insufficient_evidence',
+        })
+        const post = await handleArenaProve({
+          owner: ownerId,
+          digest: compiledX.digest,
+          body: { mode: 'rules-only' },
+          store: createHarnessStore(db),
+          cases: allCases,
+        })
+        expect(post.status).toBe(202)
+        expect(post.body.idempotent).toBe(true)
+        expect(post.body.arena_id).toBe('arena-semantic-not-assessed-valid')
+        expect(
+          post.body.result.cases.find((c) => c.id === 'recorded-unassessed-semantic')
+        ).toMatchObject({
+          assessmentStatus: 'not_assessed',
+          assessmentReason: 'insufficient_evidence',
+        })
+      }
+
+      const notAssessedMutations = [
+        [
+          'public-not-assessed-reason',
+          (m) => {
+            m.cases.find((c) => c.id === 'recorded-unassessed-semantic').assessmentReason =
+              'wrong_reason'
+          },
+          (p) => p,
+        ],
+        [
+          'public-not-assessed-extra',
+          (m) => {
+            const c = m.cases.find((x) => x.id === 'recorded-unassessed-semantic')
+            c.participants = { 'rules-only': { derivedNetValue: '999' } }
+          },
+          (p) => p,
+        ],
+        [
+          'private-not-assessed-participant-extra',
+          (m) => m,
+          (p) => {
+            p.cases['recorded-unassessed-semantic'].participants['rules-only'].derivedNetValue =
+              '999'
+          },
+        ],
+        [
+          'private-assessed-status-flip',
+          (m) => m,
+          (p) => {
+            const entry = Object.entries(p.cases).find(
+              ([id, c]) =>
+                id !== 'recorded-unassessed-semantic' && c.assessmentStatus === 'assessed'
+            )
+            entry[1].assessmentStatus = 'not_assessed'
+            entry[1].assessmentReason = 'wrong_reason'
+          },
+        ],
+      ]
+      for (const [label, mutPub, mutPriv] of notAssessedMutations) {
+        const ownerId = owner()
+        const tokenX = await tokenFor(ownerId)
+        const pbx = playbook({ name: `Semantic ${label}` })
+        const compiledX = await compileFor(ownerId, db, pbx)
+        const evalX = await evaluateArena({ playbook: pbx, mode: 'rules-only', cases: allCases })
+        expect(
+          evalX.privateMeasurement.cases['recorded-unassessed-semantic'].assessmentStatus
+        ).toBe('not_assessed')
+        const pub = JSON.parse(JSON.stringify(evalX.measurement))
+        const priv = JSON.parse(JSON.stringify(evalX.privateMeasurement))
+        mutPub(pub)
+        mutPriv(priv)
+        sqlite
+          .prepare(
+            `INSERT INTO arena_results
+               (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+                result_json,private_result_json,cost_tokens,created_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+          )
+          .run(
+            ownerId,
+            `arena-semantic-${label}`,
+            compiledX.digest,
+            evalX.casesDigest,
+            ARENA_VERSION,
+            'rules-only',
+            'none',
+            'complete',
+            JSON.stringify(pub),
+            JSON.stringify(priv),
+            0,
+            't'
+          )
+        const store = createHarnessStore(db)
+        const before = {
+          results: sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c,
+          verdicts: sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c,
+          cases: sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c,
+        }
+        const get = await callRoute({
+          method: 'GET',
+          url: `/api/harness/arena/arena-semantic-${label}`,
+          token: tokenX,
+          db,
+        })
+        expect(get.status, `GET ${label}`).toBe(500)
+        expect(get.json, `GET ${label}`).toEqual({ error: 'Stored arena result is invalid' })
+        const post = await handleArenaProve({
+          owner: ownerId,
+          digest: compiledX.digest,
+          body: { mode: 'rules-only' },
+          store,
+          cases: allCases,
+        })
+        expect(post.status, `POST ${label}`).toBe(500)
+        expect(post.body, `POST ${label}`).toEqual({ error: 'Stored arena result is invalid' })
+        expect(JSON.stringify(post.body), `POST ${label}`).not.toContain('LEAKMARK')
+        expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c, label).toBe(
+          before.results
+        )
+        expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c, label).toBe(
+          before.verdicts
+        )
+        expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c, label).toBe(
+          before.cases
+        )
+      }
+    } finally {
+      sqlite.close()
+    }
+  })
 })
