@@ -152,6 +152,53 @@ describe('AlertCard', () => {
     expect(screen.queryByText(/javascript:/i)).toBeNull()
   })
 
+  it('rejects credentialed or oversized legacy URLs just like sanitizeHttpsUrl', () => {
+    const longUrl = `https://example.test/${'a'.repeat(500)}`
+    expect(longUrl.length).toBeGreaterThan(500)
+    const { rerender } = render(
+      <AlertCard
+        alert={{
+          id: 'r4',
+          kind: 'risk_alert',
+          vaultName: 'Blend USDC',
+          severity: 'high',
+          news: {
+            status: 'unknown',
+            riskType: 'unknown',
+            severity: 'unknown',
+            turbulence: 'unknown',
+          },
+          sources: ['https://user:secret@example.test/x'],
+        }}
+        {...baseHandlers}
+      />
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Why?' }))
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.queryByText(/secret@example/i)).toBeNull()
+
+    rerender(
+      <AlertCard
+        alert={{
+          id: 'r5',
+          kind: 'risk_alert',
+          vaultName: 'Blend USDC',
+          severity: 'high',
+          news: {
+            status: 'unknown',
+            riskType: 'unknown',
+            severity: 'unknown',
+            turbulence: 'unknown',
+          },
+          sources: [{ url: longUrl, title: 'Too long' }],
+        }}
+        {...baseHandlers}
+      />
+    )
+    expect(screen.queryByRole('link')).toBeNull()
+    expect(screen.queryByText(/Too long/i)).toBeNull()
+  })
+
   it('supports object sources from controllers and ignores malformed entries', () => {
     render(
       <AlertCard

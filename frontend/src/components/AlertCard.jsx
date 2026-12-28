@@ -5,6 +5,7 @@
 import { useState } from 'react'
 import { t } from '../store/settingsStore.js'
 import { Icon } from '../components.jsx'
+import { sanitizeHttpsUrl } from '../strategy/newsSignal.js'
 
 const ALERT_META = {
   harvest_ready: { tone: 'ok', title: 'Harvest ready' },
@@ -36,15 +37,10 @@ const displayLabel = (value) =>
 
 function safeSourceLink(src) {
   const raw = typeof src === 'string' ? src : src?.url
-  if (typeof raw !== 'string' || !raw.trim()) return null
-  try {
-    const parsed = new URL(raw)
-    if (parsed.protocol !== 'https:') return null
-    const title = typeof src?.title === 'string' && src.title.trim() ? src.title.trim() : null
-    return { url: parsed.toString(), label: title || parsed.toString() }
-  } catch {
-    return null
-  }
+  const url = sanitizeHttpsUrl(raw)
+  if (!url) return null
+  const title = typeof src?.title === 'string' && src.title.trim() ? src.title.trim() : null
+  return { url, label: title || url }
 }
 
 const alertLine = (a) => {
