@@ -28,6 +28,9 @@ const codeBlock = {
 
 const endpointsOf = (scopeId) => ENDPOINTS.filter((e) => e.scope === scopeId)
 
+const apiOrigin = () =>
+  typeof window === 'undefined' ? 'https://vibingfarmer.com' : window.location.origin
+
 export default function DocsSection() {
   const listRef = useRef(null)
 
@@ -59,7 +62,7 @@ export default function DocsSection() {
         preStyle={codeBlock}
         code={`Authorization: Bearer vf_test_…
 
-curl -s https://api.vibing.farmer/api/vf/prices \\
+curl -s ${apiOrigin()}/api/vf/prices \\
   -H "Authorization: Bearer vf_test_…"`}
       />
 

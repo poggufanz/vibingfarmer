@@ -39,6 +39,32 @@ import '../components/settings/settings.css'
 
 const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '-')
 
+const AGENT_NUMERIC_LIMITS = Object.freeze({
+  harvestMinUsdc: [0, Number.POSITIVE_INFINITY],
+  positionInterval: [1, Number.POSITIVE_INFINITY],
+  apyInterval: [1, Number.POSITIVE_INFINITY],
+  riskInterval: [1, Number.POSITIVE_INFINITY],
+  rewardInterval: [1, Number.POSITIVE_INFINITY],
+  apyDropPct: [0, 100],
+  rebalanceThresholdPct: [0, Number.POSITIVE_INFINITY],
+  maxDrawdownPct: [0, 100],
+})
+
+// Agent notification credentials live inside one settings object for runtime use. Keep the
+// non-secret preferences exportable while dropping credentials from the downloaded archive.
+export function sanitizeExportValue(storageKey, rawValue) {
+  if (storageKey !== 'yv_agent_settings') return rawValue
+  try {
+    const value = JSON.parse(rawValue || '{}')
+    delete value.discordWebhookUrl
+    delete value.telegramToken
+    return JSON.stringify(value)
+  } catch {
+    // Never copy an unparseable blob that could contain a credential.
+    return null
+  }
+}
+
 // Category tabs — replaces the single long scroll with one panel per click.
 const TABS = [
   { id: 'agent', label: 'Agent' },
@@ -118,7 +144,7 @@ const Radio = ({ sel, onClick, title, desc }) => (
     </span>
   </button>
 )
-const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel }) => {
+const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel, min, max }) => {
   const titleId = useContext(RowTitleId)
   return (
     <span className="pc-settings-number-group" data-size={width > 64 ? 'wide' : 'compact'}>
@@ -127,6 +153,8 @@ const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel }) => 
         className="mono pc-settings-number"
         value={value}
         step={step}
+        min={min}
+        max={max}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabel ? undefined : titleId}
         onChange={(e) => onChange(e.target.value)}
@@ -306,7 +334,18 @@ export default function SettingsPage({
     setS((p) => ({ ...p, [key]: val }))
     saveSetting(key, val)
   }
-  const setAgent = (k, v) => setAgentSettings?.((p) => ({ ...p, [k]: v }))
+  const setAgent = (k, v) => {
+    const limits = AGENT_NUMERIC_LIMITS[k]
+    if (!limits) {
+      setAgentSettings?.((p) => ({ ...p, [k]: v }))
+      return
+    }
+    const value = Number(v)
+    if (!Number.isFinite(value)) return
+    const [min, max] = limits
+    const safeValue = Math.min(max, Math.max(min, value))
+    setAgentSettings?.((p) => ({ ...p, [k]: safeValue }))
+  }
   const customSkill = skillSource === 'user-local' || skillSource === 'user-file'
 
   // Honest preview of which provider the current keys + preference will hit.
@@ -393,7 +432,8 @@ export default function SettingsPage({
     const data = {}
     yvKeys().forEach((k) => {
       if (SECRET_STORAGE_KEYS.has(k)) return
-      data[k] = localStorage.getItem(k)
+      const safeValue = sanitizeExportValue(k, localStorage.getItem(k))
+      if (safeValue != null) data[k] = safeValue
     })
     const url = URL.createObjectURL(
       new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
@@ -574,6 +614,7 @@ export default function SettingsPage({
               >
                 <Num
                   value={agentSettings.harvestMinUsdc ?? 1}
+                  min="0"
                   step="0.1"
                   suffix="USDC"
                   onChange={(v) => setAgent('harvestMinUsdc', Number(v))}
@@ -585,6 +626,7 @@ export default function SettingsPage({
                 <Row label="Position check">
                   <Num
                     value={agentSettings.positionInterval ?? 5}
+                    min="1"
                     suffix="min"
                     onChange={(v) => setAgent('positionInterval', Number(v))}
                   />
@@ -592,6 +634,7 @@ export default function SettingsPage({
                 <Row label="APY check">
                   <Num
                     value={agentSettings.apyInterval ?? 10}
+                    min="1"
                     suffix="min"
                     onChange={(v) => setAgent('apyInterval', Number(v))}
                   />
@@ -599,6 +642,7 @@ export default function SettingsPage({
                 <Row label="Risk scan">
                   <Num
                     value={agentSettings.riskInterval ?? 15}
+                    min="1"
                     suffix="min"
                     onChange={(v) => setAgent('riskInterval', Number(v))}
                   />
@@ -606,6 +650,7 @@ export default function SettingsPage({
                 <Row label="Reward check">
                   <Num
                     value={agentSettings.rewardInterval ?? 5}
+                    min="1"
                     suffix="min"
                     onChange={(v) => setAgent('rewardInterval', Number(v))}
                   />
@@ -619,6 +664,8 @@ export default function SettingsPage({
               >
                 <Num
                   value={agentSettings.apyDropPct ?? 20}
+                  min="0"
+                  max="100"
                   suffix="%"
                   onChange={(v) => setAgent('apyDropPct', Number(v))}
                 />
@@ -629,6 +676,7 @@ export default function SettingsPage({
               >
                 <Num
                   value={agentSettings.rebalanceThresholdPct ?? 1.5}
+                  min="0"
                   step="0.1"
                   suffix="%"
                   onChange={(v) => setAgent('rebalanceThresholdPct', Number(v))}
@@ -640,6 +688,8 @@ export default function SettingsPage({
               >
                 <Num
                   value={agentSettings.maxDrawdownPct ?? 10.0}
+                  min="0"
+                  max="100"
                   step="0.5"
                   suffix="%"
                   onChange={(v) => setAgent('maxDrawdownPct', Number(v))}
@@ -651,33 +701,11 @@ export default function SettingsPage({
               </SubLabel>
               <div className="pc-settings-choice">
                 <Radio
-                  sel={!!agentSettings.emergencyFull}
+                  sel
                   onClick={() => setAgent('emergencyFull', true)}
                   title="Full position"
-                  desc="Withdraw 100% of the position."
+                  desc="RiskWatcher withdraws 100% of the tracked position because the vault contract does not support partial emergency redemption."
                 />
-                <div
-                  className={`skill-opt pc-settings-radio ${!agentSettings.emergencyFull ? 'sel' : ''}`}
-                >
-                  <button
-                    type="button"
-                    className="pc-settings-radio-pick"
-                    aria-pressed={!agentSettings.emergencyFull}
-                    onClick={() => setAgent('emergencyFull', false)}
-                  >
-                    <span className="skill-radio" />
-                    <span className="skill-opt-title">Partial</span>
-                  </button>
-                  <Num
-                    value={agentSettings.emergencyPct ?? 50}
-                    suffix="%"
-                    ariaLabel="Partial emergency withdraw percent"
-                    onChange={(v) => {
-                      setAgent('emergencyFull', false)
-                      setAgent('emergencyPct', Number(v))
-                    }}
-                  />
-                </div>
               </div>
             </Section>
           )}

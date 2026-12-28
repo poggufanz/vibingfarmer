@@ -214,6 +214,55 @@ describe('Sidebar', () => {
     )
     expect(container.querySelector('.pc-brand-lockup--compact')).toBeTruthy()
   })
+
+  it('raises the mobile sidebar stacking context while More is open', () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={['/home']}>
+        <Sidebar extended onToggle={() => {}} />
+      </MemoryRouter>
+    )
+    const more = screen.getByRole('button', { name: 'More' })
+    expect(
+      container.querySelector('[data-pocket-sidebar]').classList.contains('is-more-open')
+    ).toBe(false)
+    fireEvent.click(more)
+    expect(
+      container.querySelector('[data-pocket-sidebar]').classList.contains('is-more-open')
+    ).toBe(true)
+    expect(screen.getByRole('dialog', { name: 'More navigation' })).toBeTruthy()
+  })
+
+  it('lets a mobile pointer hit the More sheet instead of the content bay', async () => {
+    const sidebarRender = render(
+      <MemoryRouter initialEntries={['/home']}>
+        <Sidebar extended onToggle={() => {}} />
+      </MemoryRouter>
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'More' }))
+    const sidebarHtml = sidebarRender.container.innerHTML
+    sidebarRender.unmount()
+
+    const page = await browser.newPage()
+    try {
+      await page.setViewportSize({ width: 360, height: 800 })
+      await page.setContent(
+        `<!doctype html><html data-theme="forest"><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
+          `<body><div class="app" data-pocket-shell>${sidebarHtml}<main data-pocket-main><div style="height: 800px">content</div></main></div></body></html>`
+      )
+      const hit = await page.evaluate(() => {
+        const item = document.querySelector('.sb-more-sheet button')
+        const rect = item.getBoundingClientRect()
+        const target = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2
+        )
+        return target?.closest('.sb-more-sheet') != null
+      })
+      expect(hit).toBe(true)
+    } finally {
+      await page.close()
+    }
+  }, 20000)
 })
 
 describe('TopBar', () => {

@@ -269,8 +269,7 @@ const AGENT_SETTINGS_DEFAULTS = {
   harvestMinUsdc: 1.0,
   apyDropPct: 20,
   rebalanceThresholdPct: 1.5,
-  emergencyFull: false,
-  emergencyPct: 50,
+  emergencyFull: true,
   riskMonitoring: true,
   positionInterval: 5,
   apyInterval: 2,
@@ -283,9 +282,13 @@ const AGENT_SETTINGS_DEFAULTS = {
 }
 const loadAgentSettings = () => {
   try {
+    const stored = JSON.parse(localStorage.getItem('yv_agent_settings') || '{}')
     return {
       ...AGENT_SETTINGS_DEFAULTS,
-      ...JSON.parse(localStorage.getItem('yv_agent_settings') || '{}'),
+      ...stored,
+      // The vault owner_withdraw entry point is a full sweep. Never expose a setting that
+      // suggests a partial emergency exit can be executed.
+      emergencyFull: true,
     }
   } catch {
     return { ...AGENT_SETTINGS_DEFAULTS }
@@ -1631,13 +1634,14 @@ const App = () => {
     document.documentElement.dataset.density = tweaks.density
   }, [activeTheme, tweaks.density])
 
-  // Redirect old hash URLs (bookmarks like /#/home → /home)
+  // Redirect old hash URLs (bookmarks like /#/home → /home) through the router so the first
+  // render selects the requested route instead of briefly rendering the landing/home fallback.
   useE(() => {
     if (window.location.hash?.startsWith('#/')) {
       const path = window.location.hash.replace('#', '')
-      window.history.replaceState(null, '', path)
+      if (path !== location.pathname + location.search) navigate(path, { replace: true })
     }
-  }, [])
+  }, [location.pathname, location.search, navigate])
 
   // Document title per route (resolveDocumentTitle mirrors this component's own render branch
   // order -- see appShellTitle.js).
@@ -2289,9 +2293,8 @@ const App = () => {
       addLog({ event: 'AgentFailed', meta: 'Emergency withdrawal stopped. No balance is tracked.' })
       return
     }
-    // NOTE: agentSettings.emergencyPct cannot be honoured — owner_withdraw takes no amount and
-    // always sweeps the agent whole. A partial emergency exit needs a vault-level partial redeem;
-    // until then this is full-exit only, and the settings copy overpromises.
+    // owner_withdraw takes no amount and always sweeps the tracked position. The settings UI
+    // deliberately exposes this as full-exit only so the action and its copy stay truthful.
     //
     // My Money Task 13 Part B item 5: migrated off the deleted `pickVaultAgents` (dropped
     // revoked-but-funded agents -- exactly the ones an emergency sweep must not skip).
@@ -5731,33 +5734,10 @@ const App = () => {
                 style={{ width: 56 }}
               />
             </label>
-            <label
-              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-            >
-              Emergency: full position
-              <input
-                type="checkbox"
-                checked={agentSettings.emergencyFull}
-                onChange={(e) =>
-                  setAgentSettings((s) => ({ ...s, emergencyFull: e.target.checked }))
-                }
-              />
-            </label>
-            {!agentSettings.emergencyFull && (
-              <label
-                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-              >
-                Emergency: partial (%)
-                <input
-                  type="number"
-                  value={agentSettings.emergencyPct}
-                  onChange={(e) =>
-                    setAgentSettings((s) => ({ ...s, emergencyPct: Number(e.target.value) }))
-                  }
-                  style={{ width: 56 }}
-                />
-              </label>
-            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+              <span>Emergency withdraw</span>
+              <span>Full position</span>
+            </div>
             <label
               style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
             >

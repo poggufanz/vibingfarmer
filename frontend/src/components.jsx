@@ -259,7 +259,7 @@ const Sidebar = ({
   return (
     <nav
       ref={navRef}
-      className="sidebar"
+      className={`sidebar${moreOpen ? ' is-more-open' : ''}`}
       aria-label="Primary navigation"
       data-pocket-sidebar
       data-pocket-primary-nav

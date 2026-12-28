@@ -98,7 +98,8 @@ const sectionTitle = {
 }
 
 function curlSnippet(key) {
-  return `curl -s https://api.vibing.farmer/api/vf/prices \\
+  const origin = typeof window === 'undefined' ? 'https://vibingfarmer.com' : window.location.origin
+  return `curl -s ${origin}/api/vf/prices \\
   -H "Authorization: Bearer ${key || 'vf_test_…'}"`
 }
 

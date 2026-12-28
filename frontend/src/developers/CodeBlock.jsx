@@ -52,7 +52,7 @@ export default function CodeBlock({ code, style, preStyle }) {
 
   return (
     <div className="codeblock" style={style}>
-      <pre className="mono" style={preStyle}>
+      <pre className="mono" style={preStyle} tabIndex={0}>
         {code}
       </pre>
       <button

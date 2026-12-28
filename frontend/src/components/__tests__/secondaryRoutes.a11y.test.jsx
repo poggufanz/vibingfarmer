@@ -139,9 +139,16 @@ function mountClass(classId) {
   if (branch === 'developers') {
     return render(
       <MemoryRouter initialEntries={['/developers']}>
-        <main>
-          <DevelopersLayout developersRead={secondaryPayload('developers', 'current')} />
-        </main>
+        <Routes>
+          <Route
+            path="/developers/*"
+            element={
+              <main>
+                <DevelopersLayout developersRead={secondaryPayload('developers', 'current')} />
+              </main>
+            }
+          />
+        </Routes>
       </MemoryRouter>
     )
   }
