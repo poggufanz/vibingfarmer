@@ -23,6 +23,7 @@ import {
   xdr,
 } from '@stellar/stellar-sdk';
 import { estimateSupplyAprBps, utilizationBps } from './apr.js';
+import { configuredDecimals } from './decimals.js';
 
 const TX_TIMEOUT_S = 30;
 
@@ -423,11 +424,6 @@ async function buildBlndQuote(server, env, simSource, claimableAmounts) {
  * @param {string} poolAddress one real pool (never max/sum across pools)
  * @returns {Promise<object>} raw observation fields
  */
-function configuredDecimals(raw, fallback = 7) {
-  const n = Number(raw);
-  return Number.isSafeInteger(n) && n >= 0 && n <= 18 ? n : fallback;
-}
-
 function rawUnitsToBigInt(value, label) {
   if (value == null) throw new Error(`missing ${label} result`);
   let units;

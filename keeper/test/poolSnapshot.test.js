@@ -75,6 +75,46 @@ describe('buildPoolSnapshotBody', () => {
   })
 })
 
+describe('buildPoolSnapshotBody decimal validation', () => {
+  it('falls back to 7 for invalid observation/env decimals and preserves explicit 0 and valid env scales', () => {
+    const badEnv = { ...ENV, USDC_DECIMALS: '', VAULT_DECIMALS: '   ' }
+    const invalidObs = buildPoolSnapshotBody(
+      badEnv,
+      observation({ freeBalanceDecimals: -1, ppsDecimals: 19 }),
+      { scheduledAt: SCHEDULED, observedAt: NOW() }
+    )
+    expect(invalidObs.freeBalanceDecimals).toBe(7)
+    expect(invalidObs.ppsDecimals).toBe(7)
+    expect(invalidObs.freeBalanceUnits).toBe('123456789012345678901234567890')
+
+    for (const invalid of [null, false, true, undefined, -1, 19, 1.5, ' 7 ', '19', '1.5']) {
+      const body = buildPoolSnapshotBody(
+        { ...ENV, USDC_DECIMALS: invalid, VAULT_DECIMALS: invalid },
+        observation({ freeBalanceDecimals: invalid, ppsDecimals: invalid }),
+        { scheduledAt: SCHEDULED, observedAt: NOW() }
+      )
+      expect(body.freeBalanceDecimals, String(invalid)).toBe(7)
+      expect(body.ppsDecimals, String(invalid)).toBe(7)
+    }
+
+    const explicitZero = buildPoolSnapshotBody(
+      { ...ENV, USDC_DECIMALS: '18', VAULT_DECIMALS: '18' },
+      observation({ freeBalanceDecimals: 0, ppsDecimals: 0 }),
+      { scheduledAt: SCHEDULED, observedAt: NOW() }
+    )
+    expect(explicitZero.freeBalanceDecimals).toBe(0)
+    expect(explicitZero.ppsDecimals).toBe(0)
+
+    const envFallback = buildPoolSnapshotBody(
+      { ...ENV, USDC_DECIMALS: '8', VAULT_DECIMALS: '6' },
+      observation({ freeBalanceDecimals: -1, ppsDecimals: 19 }),
+      { scheduledAt: SCHEDULED, observedAt: NOW() }
+    )
+    expect(envFallback.freeBalanceDecimals).toBe(8)
+    expect(envFallback.ppsDecimals).toBe(6)
+  })
+})
+
 describe('recordPoolSnapshot', () => {
   it('skips without fetch when URL or secret is missing', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})

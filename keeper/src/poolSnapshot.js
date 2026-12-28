@@ -4,6 +4,7 @@
 // Never throws; slow/error endpoints and missing config only produce logs, and
 // the caller wires this through ctx.waitUntil independently of money actions.
 import { readPoolObservation } from './chain.js';
+import { DEFAULT_ASSET_DECIMALS, configuredDecimals, parseDecimalScale } from './decimals.js';
 
 export const POOL_SNAPSHOT_ACTION = 'pool-snapshot';
 export const POOL_SNAPSHOT_TIMEOUT_MS = 5000;
@@ -60,12 +61,16 @@ export function utcIso(value, field = 'timestamp') {
 
 /** Pure body builder from env + raw observation. Invalid times throw rather than being replaced with now. */
 export function buildPoolSnapshotBody(env, observation, { scheduledAt, observedAt }) {
-  const freeDecimals = Number.isSafeInteger(observation.freeBalanceDecimals)
-    ? observation.freeBalanceDecimals
-    : Math.max(0, Number.isSafeInteger(Number(env.USDC_DECIMALS)) ? Number(env.USDC_DECIMALS) : 7);
-  const ppsDecimals = Number.isSafeInteger(observation.ppsDecimals)
-    ? observation.ppsDecimals
-    : Math.max(0, Number.isSafeInteger(Number(env.VAULT_DECIMALS)) ? Number(env.VAULT_DECIMALS) : 7);
+  const observedFree = parseDecimalScale(observation.freeBalanceDecimals);
+  const observedPps = parseDecimalScale(observation.ppsDecimals);
+  const freeDecimals =
+    observedFree === null
+      ? configuredDecimals(env?.USDC_DECIMALS, DEFAULT_ASSET_DECIMALS)
+      : observedFree;
+  const ppsDecimals =
+    observedPps === null
+      ? configuredDecimals(env?.VAULT_DECIMALS, DEFAULT_ASSET_DECIMALS)
+      : observedPps;
   const scheduledIso = utcIso(scheduledAt, 'scheduledAt');
   const observedIso = utcIso(observedAt, 'observedAt');
   if (Date.parse(observedIso) < Date.parse(scheduledIso)) {
