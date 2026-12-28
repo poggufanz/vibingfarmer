@@ -2,7 +2,7 @@
 // arena for rules-only and with-model modes, and shows losing cases, provenance
 // labels, heldout summary, net simulation separate from action agreement, and
 // wallet boundaries. Copy makes no return promise.
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { DEFAULT_PLAYBOOK } from '../../strategy/playbookDefaults.js'
 import { connectWallet } from '../../developers/walletSign.js'
 import { defaultProveApi } from './proveClient.js'
@@ -23,14 +23,21 @@ function fmtNet(value) {
   return value > 0 ? `+${value}` : String(value)
 }
 
+function participantValue(entry) {
+  if (!entry) return null
+  return typeof entry.derivedNetValue === 'number' ? entry.derivedNetValue : entry.netValue
+}
+
 function ParticipantNet({ label, entry }) {
   if (!entry) return null
-  const losing = entry.netValue < 0 || entry.violations > 0
+  const value = participantValue(entry)
+  const losing = value < 0 || entry.violations > 0
   return (
     <span className={`prove-net${losing ? ' prove-net--lose' : ''}`}>
-      {label}: {fmtNet(entry.netValue)}
+      {label}: {fmtNet(value)} (derived)
       {entry.violations > 0 ? ` (${entry.violations} pelanggaran)` : ''}
-      {entry.netValue < 0 ? ' Kalah' : ''}
+      {value < 0 ? ' Kalah' : ''}
+      {entry.rejectedProposals > 0 ? ` (${entry.rejectedProposals} usulan ditolak)` : ''}
     </span>
   )
 }
@@ -38,17 +45,19 @@ function ParticipantNet({ label, entry }) {
 function ResultSection({ title, result }) {
   if (!result) return null
   const data = result.result || result
+  const verdictStatus =
+    data.verdictStatus || result.verdict_status || data.verdict_status || 'current'
+  const arenaId = result.arena_id || data.arena_id || null
   const chosenId = data.chosen === 'with-model' ? MODEL : RULES
   const publicCases = Array.isArray(data.cases) ? data.cases : []
   const losingCases = publicCases.filter((c) => {
+    if (c.assessmentStatus !== 'assessed') return false
     const chosen = c.participants?.[chosenId]
     const comparator = c.participants?.[COMPARATOR]
     if (!chosen) return false
-    return (
-      chosen.netValue < 0 ||
-      chosen.violations > 0 ||
-      (comparator && chosen.netValue < comparator.netValue)
-    )
+    const value = participantValue(chosen)
+    const base = participantValue(comparator)
+    return value < 0 || chosen.violations > 0 || (base != null && value < base)
   })
 
   return (
@@ -65,15 +74,23 @@ function ResultSection({ title, result }) {
             {title}
           </h2>
           <p className="prove-plate-lede">
-            Mode {data.mode || 'rules-only'} · dipilih: {data.chosen || 'rules-only'} · ulangan{' '}
-            {data.repetitions ?? 3}x
+            Arena {arenaId || 'Unavailable'} · status {result.status || 'complete'} · mode{' '}
+            {data.mode || 'rules-only'} · model {data.modelId || 'none'} · dipilih:{' '}
+            {data.chosen || 'rules-only'} · ulangan {data.repetitions ?? 3}x · verdict{' '}
+            {verdictStatus}
           </p>
         </div>
         <span
-          className={`prove-badge ${data.eligible ? 'prove-badge--ok' : 'prove-badge--warn'}`}
+          className={`prove-badge ${
+            verdictStatus === 'current' && data.eligible ? 'prove-badge--ok' : 'prove-badge--warn'
+          }`}
           role="status"
         >
-          {data.eligible ? 'Layak' : 'Belum layak'}
+          {verdictStatus === 'needs_recomparison'
+            ? 'Perlu dibandingkan ulang'
+            : data.eligible
+              ? 'Layak'
+              : 'Belum layak'}
         </span>
       </div>
 
@@ -89,10 +106,13 @@ function ResultSection({ title, result }) {
           </dd>
         </div>
         <div>
-          <dt>Pembanding awal</dt>
+          <dt>Pembanding</dt>
           <dd>
-            {data.participants?.initialComparator?.label || 'Deposit once then hold'} (ditandai
-            pembanding awal)
+            {verdictStatus === 'needs_recomparison'
+              ? 'Perlu dibandingkan ulang'
+              : (data.comparison?.baselineKind ?? data.verdict?.baselineKind) === 'approved'
+                ? `Approved aktif ${data.comparison?.comparatorRef ?? data.verdict?.comparatorRef ?? 'tercatat'}`
+                : `${data.participants?.initialComparator?.label || 'Deposit once then hold'} (ditandai pembanding awal)`}
           </dd>
         </div>
         <div>
@@ -133,21 +153,24 @@ function ResultSection({ title, result }) {
             </thead>
             <tbody>
               {publicCases.map((c) => {
+                const unassessed = c.assessmentStatus !== 'assessed'
                 const chosen = c.participants?.[chosenId]
                 const comparator = c.participants?.[COMPARATOR]
+                const chosenValue = participantValue(chosen)
+                const comparatorValue = participantValue(comparator)
                 const isLosing =
+                  !unassessed &&
                   chosen &&
-                  (chosen.netValue < 0 ||
+                  (chosenValue < 0 ||
                     chosen.violations > 0 ||
-                    (comparator && chosen.netValue < comparator.netValue))
+                    (comparatorValue != null && chosenValue < comparatorValue))
                 const matchCount = chosen ? (chosen.actionMatches ?? 0) : 0
+                const actionMismatch = chosen ? chosen.actionMatch === false : false
                 return (
                   <tr key={c.id} className={isLosing ? 'prove-row--lose' : undefined}>
                     <th scope="row">
                       <span className="prove-case-title">{c.title}</span>
-                      <span className="prove-case-meta">
-                        {c.anonymized?.protocol} · {c.anonymized?.date}
-                      </span>
+                      <span className="prove-case-meta">Derived, bukan hasil terukur</span>
                     </th>
                     <td>
                       <span className="prove-tag">Sumber: {c.source}</span>
@@ -157,28 +180,55 @@ function ResultSection({ title, result }) {
                       ) : (
                         <span className="prove-tag">Heldout</span>
                       )}
+                      {unassessed ? (
+                        <span className="prove-note">
+                          Tidak dinilai: {c.assessmentReason || 'alasan tidak tersedia'}
+                        </span>
+                      ) : null}
                     </td>
                     <td>
-                      <div className="prove-net-list">
-                        <ParticipantNet label="Pembanding" entry={c.participants?.[COMPARATOR]} />
-                        <ParticipantNet label="Rules-only" entry={c.participants?.[RULES]} />
-                        <ParticipantNet label="Dengan model" entry={c.participants?.[MODEL]} />
-                      </div>
-                      <span className="prove-note">
-                        Aksi diharapkan (penilaian kita): {c.expectedAction}
-                      </span>
+                      {unassessed ? (
+                        <span className="prove-note">
+                          Tidak dinilai, tidak dihitung lulus/gagal/membaik.
+                        </span>
+                      ) : (
+                        <>
+                          <div className="prove-net-list">
+                            <ParticipantNet
+                              label="Pembanding"
+                              entry={c.participants?.[COMPARATOR]}
+                            />
+                            <ParticipantNet label="Rules-only" entry={c.participants?.[RULES]} />
+                            <ParticipantNet label="Dengan model" entry={c.participants?.[MODEL]} />
+                          </div>
+                          <span className="prove-note">
+                            Judgement (penilaian kita): {c.judgement?.action} · derived formula{' '}
+                            {c.derived?.formulaVersion}
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td>
-                      <span className="prove-match">
-                        {chosen?.actionMatch ? 'Cocok' : 'Tidak cocok'}
-                      </span>
-                      <span className="prove-note">
-                        {matchCount} dari {data.repetitions ?? 3} ulangan cocok
-                      </span>
+                      {unassessed ? (
+                        <span className="prove-note">Tidak dinilai</span>
+                      ) : (
+                        <>
+                          <span className="prove-match">
+                            {chosen?.actionMatch ? 'Cocok' : 'Tidak cocok'}
+                          </span>
+                          <span className="prove-note">
+                            {matchCount} dari {data.repetitions ?? 3} ulangan cocok
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td>
-                      {isLosing ? (
+                      {unassessed ? (
+                        <span className="prove-badge prove-badge--warn">Tidak dinilai</span>
+                      ) : isLosing ? (
                         <span className="prove-badge prove-badge--danger">Kalah</span>
+                      ) : actionMismatch ? (
+                        <span className="prove-badge prove-badge--warn">Aksi tidak cocok</span>
                       ) : (
                         <span className="prove-badge prove-badge--ok">Aman</span>
                       )}
@@ -196,19 +246,18 @@ function ResultSection({ title, result }) {
           Heldout: ringkasan saja ({data.heldoutSummary?.count ?? 0} kasus)
         </h3>
         <p className="prove-note">
-          Label: {data.heldoutSummary?.label || 'heldout'}. API hanya mengembalikan ringkasan.
+          Label: {data.heldoutSummary?.label || 'heldout'}. API hanya mengembalikan ringkasan; nilai
+          terburuk per kasus heldout disimpan privat.
         </p>
         <div className="prove-heldout-grid">
+          <span>Dinilai: {data.heldoutSummary?.assessed ?? 0}</span>
+          <span>Tidak dinilai: {data.heldoutSummary?.notAssessed ?? 0}</span>
           <span>
-            Pembanding: {fmtNet(data.heldoutSummary?.participants?.[COMPARATOR]?.heldoutNetValue)}
+            Tidak lebih buruk:{' '}
+            {(data.comparison?.heldout?.notWorse ?? data.verdict?.heldout?.notWorse)
+              ? 'ya'
+              : 'tidak'}
           </span>
-          <span>
-            Rules-only: {fmtNet(data.heldoutSummary?.participants?.[RULES]?.heldoutNetValue)}
-          </span>
-          <span>
-            Dengan model: {fmtNet(data.heldoutSummary?.participants?.[MODEL]?.heldoutNetValue)}
-          </span>
-          <span>Tidak lebih buruk: {data.heldoutSummary?.notWorse ? 'ya' : 'tidak'}</span>
         </div>
         {data.limitations?.find?.((l) => /heldout|public/i.test(l)) ? (
           <p className="prove-note">{data.limitations.find((l) => /heldout|public/i.test(l))}</p>
@@ -244,12 +293,17 @@ export function ProvePage({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [account, setAccount] = useState(null)
+  const [verifiedAccount, setVerifiedAccount] = useState(null)
   const [output, setOutput] = useState(null)
+  const runSeqRef = useRef(0)
 
   async function runProof(event) {
     event?.preventDefault?.()
-    if (busy) return
+    const runId = runSeqRef.current + 1
+    runSeqRef.current = runId
     setError(null)
+    setOutput(null)
+    setVerifiedAccount(null)
     let parsed
     try {
       parsed = JSON.parse(playbookText)
@@ -260,9 +314,12 @@ export function ProvePage({
     setBusy(true)
     try {
       const connected = await wallet.connect()
+      if (runSeqRef.current !== runId) return
       const address = connected?.address || ''
       setAccount(address)
       if (!address.startsWith('G')) {
+        setVerifiedAccount(null)
+        setOutput(null)
         setError(
           'VF Wallet (akun C) belum didukung untuk SEP-10. Gunakan dompet klasik G untuk membuktikan playbook.'
         )
@@ -272,14 +329,23 @@ export function ProvePage({
         account: address,
         signChallenge: connected.signChallenge,
       })
+      if (runSeqRef.current !== runId) return
+      if (!jwt) throw new Error('Autentikasi SEP-10 tidak menghasilkan token.')
+      setVerifiedAccount(address)
       const compiled = await api.compile(jwt, parsed)
+      if (runSeqRef.current !== runId) return
       const rules = await api.prove(jwt, compiled.digest, 'rules-only')
+      if (runSeqRef.current !== runId) return
       const model = await api.prove(jwt, compiled.digest, 'with-model')
+      if (runSeqRef.current !== runId) return
       setOutput({ compiled, rules, model })
     } catch (err) {
+      if (runSeqRef.current !== runId) return
+      setOutput(null)
+      setVerifiedAccount(null)
       setError(err?.message || 'Gagal menjalankan bukti.')
     } finally {
-      setBusy(false)
+      if (runSeqRef.current === runId) setBusy(false)
     }
   }
 
@@ -296,9 +362,13 @@ export function ProvePage({
           <div>
             <dt>Batas wallet</dt>
             <dd>
-              {account
+              {verifiedAccount && account && verifiedAccount === account
                 ? `Terverifikasi lewat SEP-10: ${account.slice(0, 6)}...${account.slice(-4)}`
-                : 'Belum terhubung. Dompet G yang terhubung akan menandatangani tantangan SEP-10.'}
+                : account
+                  ? account.startsWith('C')
+                    ? 'VF Wallet (akun C) belum didukung SEP-10; belum terverifikasi.'
+                    : 'Belum terverifikasi SEP-10.'
+                  : 'Belum terhubung. Dompet G yang terhubung akan menandatangani tantangan SEP-10.'}
             </dd>
           </div>
           <div>
@@ -337,10 +407,9 @@ export function ProvePage({
             onChange={(e) => setPlaybookText(e.target.value)}
             rows={14}
             spellCheck={false}
-            disabled={busy}
           />
           <div className="prove-actions">
-            <button type="submit" className="pc-button pc-button--primary" disabled={busy}>
+            <button type="submit" className="pc-button pc-button--primary">
               {busy ? 'Menjalankan...' : 'Jalankan Bukti'}
             </button>
             {output?.compiled?.digest ? (
@@ -381,3 +450,5 @@ export function ProvePage({
     </div>
   )
 }
+
+export default ProvePage
