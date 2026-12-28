@@ -127,8 +127,10 @@ async function installCommonRoutes(page, { getToken, getRules, getModel }) {
 test('Prove renders in Chromium with verified G wallet, error clearing, and C rejection', async ({
   page,
 }) => {
-  const rules = await apiResponseFor('rules-only', 'arena-rules')
-  const model = await apiResponseFor('with-model', 'arena-model')
+  const rulesArenaId = `arena-${'a'.repeat(64)}`
+  const modelArenaId = `arena-${'b'.repeat(64)}`
+  const rules = await apiResponseFor('rules-only', rulesArenaId)
+  const model = await apiResponseFor('with-model', modelArenaId)
   let tokenMissing = false
   await installCommonRoutes(page, {
     getToken: () => (tokenMissing ? {} : { token: 'JWT' }),
@@ -153,9 +155,10 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   await expect(page.getByRole('heading', { name: 'With model (mock)' })).toBeVisible()
   await expect(
     page.getByText(
-      /Arena arena-rules · status complete · mode rules-only · model none · chosen: rules-only · repetitions 3x · verdict current/
+      `Arena ${rulesArenaId} · status complete · mode rules-only · model none · chosen: rules-only · repetitions 3x · verdict current`
     )
   ).toBeVisible()
+  await expect(page.getByText(`Arena ${modelArenaId}`).first()).toBeVisible()
   await expect(page.getByText(/model fake:deterministic-mock-v1/)).toBeVisible()
   await expect(page.getByText('Pool full').first()).toBeVisible()
   await expect(page.getByText('Safe opportunity').first()).toBeVisible()
@@ -174,11 +177,22 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
     page.getByText(/Numbers and aggregates shown exclude heldout cases/i).first()
   ).toBeVisible()
   await expectNoIndonesianCopy(page)
-  const layout = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    innerWidth: window.innerWidth,
-  }))
+  const layout = await page.evaluate(() => {
+    const pageEl = document.querySelector('.prove-page')
+    const rect = pageEl.getBoundingClientRect()
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      pageLeft: rect.left,
+      pageRight: rect.right,
+      pageScrollWidth: pageEl.scrollWidth,
+      pageClientWidth: pageEl.clientWidth,
+    }
+  })
   expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth)
+  expect(layout.pageLeft).toBeGreaterThanOrEqual(0)
+  expect(layout.pageRight).toBeLessThanOrEqual(layout.innerWidth)
+  expect(layout.pageScrollWidth).toBeLessThanOrEqual(layout.pageClientWidth)
 
   // Switch to an unsupported C account: error, no output, no false verification.
   await page.evaluate(() => {
