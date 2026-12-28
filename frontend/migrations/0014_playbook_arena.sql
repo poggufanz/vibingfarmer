@@ -1,4 +1,4 @@
--- 0014: Playbook registry + arena cases/results (Tahap 1).
+-- 0014: Playbook registry + arena cases, canonical measurements, and verdicts (Tahap 1).
 -- Additive only — never alters 0001..0013. Every table is append-only.
 CREATE TABLE playbook_versions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,6 +85,8 @@ BEGIN
   SELECT RAISE(ABORT, 'arena_cases is append-only');
 END;
 
+-- Canonical immutable measurements: comparator-independent, keyed by the
+-- executor tuple including model_id. Verdicts live in a separate append-only table.
 CREATE TABLE arena_results (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   owner TEXT NOT NULL CHECK (length(owner) > 0),
@@ -93,12 +95,15 @@ CREATE TABLE arena_results (
   cases_digest TEXT NOT NULL CHECK (length(cases_digest) = 64),
   arena_version TEXT NOT NULL CHECK (length(arena_version) > 0),
   mode TEXT NOT NULL CHECK (mode IN ('rules-only', 'with-model')),
-  status TEXT NOT NULL CHECK (status IN ('complete', 'failed')),
-  eligible INTEGER NOT NULL CHECK (eligible IN (0, 1)),
+  model_id TEXT NOT NULL CHECK (length(model_id) > 0),
+  status TEXT NOT NULL CHECK (status = 'complete'),
   result_json TEXT NOT NULL CHECK (length(result_json) > 0),
+  private_result_json TEXT NOT NULL CHECK (length(private_result_json) > 0),
   cost_tokens INTEGER NOT NULL CHECK (cost_tokens >= 0),
   created_at TEXT NOT NULL CHECK (length(created_at) > 0),
-  UNIQUE (owner, playbook_digest, cases_digest, arena_version, mode)
+  CHECK (mode <> 'rules-only' OR model_id = 'none'),
+  CHECK (mode <> 'with-model' OR model_id <> 'none'),
+  UNIQUE (owner, playbook_digest, cases_digest, arena_version, mode, model_id)
 );
 
 CREATE INDEX idx_arena_results_owner
@@ -114,4 +119,37 @@ CREATE TRIGGER arena_results_no_delete
 BEFORE DELETE ON arena_results
 BEGIN
   SELECT RAISE(ABORT, 'arena_results is append-only');
+END;
+
+CREATE TABLE arena_verdicts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  arena_id TEXT NOT NULL CHECK (length(arena_id) > 0),
+  owner TEXT NOT NULL CHECK (length(owner) > 0),
+  comparator_ref TEXT NOT NULL CHECK (length(comparator_ref) > 0),
+  comparator_digest TEXT CHECK (comparator_digest IS NULL OR length(comparator_digest) = 64),
+  gate_version TEXT NOT NULL CHECK (length(gate_version) > 0),
+  eligible INTEGER NOT NULL CHECK (eligible IN (0, 1)),
+  reason_code TEXT NOT NULL CHECK (length(reason_code) > 0),
+  reason_codes_json TEXT NOT NULL CHECK (length(reason_codes_json) > 0),
+  verdict_json TEXT NOT NULL CHECK (length(verdict_json) > 0),
+  synthetic_case_count INTEGER NOT NULL CHECK (synthetic_case_count >= 0),
+  recorded_case_count INTEGER NOT NULL CHECK (recorded_case_count >= 0),
+  not_assessed_case_count INTEGER NOT NULL CHECK (not_assessed_case_count >= 0),
+  created_at TEXT NOT NULL CHECK (length(created_at) > 0),
+  UNIQUE (arena_id, comparator_ref, gate_version)
+);
+
+CREATE INDEX idx_arena_verdicts_arena
+  ON arena_verdicts (arena_id, id DESC);
+
+CREATE TRIGGER arena_verdicts_no_update
+BEFORE UPDATE ON arena_verdicts
+BEGIN
+  SELECT RAISE(ABORT, 'arena_verdicts is append-only');
+END;
+
+CREATE TRIGGER arena_verdicts_no_delete
+BEFORE DELETE ON arena_verdicts
+BEGIN
+  SELECT RAISE(ABORT, 'arena_verdicts is append-only');
 END;

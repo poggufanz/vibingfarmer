@@ -1,4 +1,4 @@
-// D1 repository for /api/harness (migrations 0014 + 0015). Measurements and
+// D1 repository for /api/harness (migration 0014). Measurements and
 // verdicts are separate append-only tables; compile/prove writes use db.batch
 // so a failure leaves no partial rows.
 export function createHarnessStore(db) {
@@ -117,10 +117,25 @@ export function createHarnessStore(db) {
       }
     },
 
+    async getPoolSnapshotByKey({ network, pool, vault, scheduledAt }) {
+      return db
+        .prepare(
+          `SELECT id, network_id, pool_address, vault_address, scheduled_at, observed_at, source,
+                  utilization_bps, utilization_reason, free_balance_units, free_balance_decimals,
+                  free_balance_reason, pps_units, pps_decimals, pps_reason, ledger_seq,
+                  ledger_reason, created_at
+             FROM pool_snapshots
+            WHERE network_id = ? AND pool_address = ? AND vault_address = ? AND scheduled_at = ?
+            LIMIT 1`
+        )
+        .bind(network, pool, vault, scheduledAt)
+        .first()
+    },
+
     async getMeasurementById({ owner, arenaId }) {
       return db
         .prepare(
-          `SELECT ${measurementColumns} FROM arena_measurements
+          `SELECT ${measurementColumns} FROM arena_results
             WHERE owner = ? AND arena_id = ? LIMIT 1`
         )
         .bind(owner, arenaId)
@@ -130,7 +145,7 @@ export function createHarnessStore(db) {
     async getMeasurementByKey({ owner, playbookDigest, casesDigest, arenaVersion, mode, modelId }) {
       return db
         .prepare(
-          `SELECT ${measurementColumns} FROM arena_measurements
+          `SELECT ${measurementColumns} FROM arena_results
             WHERE owner = ? AND playbook_digest = ? AND cases_digest = ?
               AND arena_version = ? AND mode = ? AND model_id = ?
             LIMIT 1`
@@ -196,7 +211,7 @@ export function createHarnessStore(db) {
       const measurementIndex = statements.length
       statements.push(
         bound(
-          `INSERT OR IGNORE INTO arena_measurements
+          `INSERT OR IGNORE INTO arena_results
              (owner, arena_id, playbook_digest, cases_digest, arena_version, mode,
               model_id, status, result_json, private_result_json, cost_tokens, created_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, 'complete', ?, ?, ?, ?)`,

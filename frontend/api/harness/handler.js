@@ -19,7 +19,11 @@ import {
   evaluateArena,
   resolveModelId,
 } from '../../src/strategy/arena.js'
-import { loadArenaCases } from '../../src/strategy/arenaCases.js'
+import { loadArenaCases, validateArenaCaseList } from '../../src/strategy/arenaCases.js'
+import {
+  loadTrustedRecordedEntries,
+  TRUSTED_RECORDED_CASE_MAPPINGS,
+} from './trustedRecordedCases.js'
 
 const DIGEST_RE = /^[0-9a-f]{64}$/
 const MODES = new Set(['rules-only', 'with-model'])
@@ -160,7 +164,7 @@ function baselineMeasurementValid(row, { cases, mode }) {
     }
     if (rowCase.assessmentStatus !== 'assessed') return null
     const p = rowCase.participants?.[participantId]
-    if (!p || typeof p.derivedNetValue !== 'number' || !Number.isFinite(p.derivedNetValue)) {
+    if (!p || typeof p.derivedNetValue !== 'string' || !/^-?\d+$/.test(p.derivedNetValue)) {
       return null
     }
     caseNets[arenaCase.id] = p.derivedNetValue
@@ -246,6 +250,19 @@ async function resolveBaselineDescriptor({
   }
 }
 
+function validStoredParticipants(participants) {
+  if (!participants || typeof participants !== 'object' || Array.isArray(participants)) return false
+  for (const key of ['initialComparator', 'rulesOnly', 'withModel']) {
+    const p = participants[key]
+    if (!p || typeof p !== 'object') return false
+    if (typeof p.netValue !== 'string' || !/^-?\d+$/.test(p.netValue)) return false
+    if (!Number.isSafeInteger(p.safeViolations) || p.safeViolations < 0) return false
+    if (!Number.isSafeInteger(p.actionMatches) || p.actionMatches < 0) return false
+    if (!Number.isSafeInteger(p.rejectedProposals) || p.rejectedProposals < 0) return false
+  }
+  return true
+}
+
 function parsedMeasurementRow(row) {
   const measurement = parseJson(row.result_json)
   const privateMeasurement = parseJson(row.private_result_json)
@@ -257,13 +274,38 @@ function parsedMeasurementRow(row) {
   ) {
     return null
   }
-  if (
-    measurement.mode !== row.mode ||
-    measurement.arenaVersion !== row.arena_version ||
-    privateMeasurement.mode !== row.mode ||
-    privateMeasurement.arenaVersion !== row.arena_version
-  ) {
-    return null
+  for (const [publicValue, privateValue, label] of [
+    [measurement.arenaVersion, privateMeasurement.arenaVersion, 'arenaVersion'],
+    [measurement.playbookDigest, privateMeasurement.playbookDigest, 'playbookDigest'],
+    [measurement.casesDigest, privateMeasurement.casesDigest, 'casesDigest'],
+    [measurement.mode, privateMeasurement.mode, 'mode'],
+    [measurement.modelId, privateMeasurement.modelId, 'modelId'],
+  ]) {
+    if (typeof publicValue !== 'string' || publicValue !== privateValue) return null
+    if (label === 'arenaVersion' && publicValue !== row.arena_version) return null
+    if (label === 'playbookDigest' && publicValue !== row.playbook_digest) return null
+    if (label === 'casesDigest' && publicValue !== row.cases_digest) return null
+    if (label === 'mode' && publicValue !== row.mode) return null
+    if (label === 'modelId' && publicValue !== row.model_id) return null
+  }
+  if (!validStoredParticipants(measurement.participants)) return null
+  if (!validStoredParticipants(privateMeasurement.participants)) return null
+  if (!measurement.cases || !Array.isArray(measurement.cases)) return null
+  for (const storedCase of Object.values(privateMeasurement.cases)) {
+    if (!storedCase || typeof storedCase !== 'object' || Array.isArray(storedCase)) return null
+    if (!['assessed', 'not_assessed'].includes(storedCase.assessmentStatus)) return null
+    if (storedCase.assessmentStatus === 'assessed') {
+      if (!storedCase.participants || typeof storedCase.participants !== 'object') return null
+      for (const participantId of ['deposit-once-hold', 'rules-only', 'playbook-with-model']) {
+        const p = storedCase.participants[participantId]
+        if (!p || typeof p !== 'object') return null
+        if (typeof p.derivedNetValue !== 'string' || !/^-?\d+$/.test(p.derivedNetValue)) {
+          return null
+        }
+        if (!Number.isSafeInteger(p.violations) || p.violations < 0) return null
+        if (!Array.isArray(p.actions)) return null
+      }
+    }
   }
   return { measurement, privateMeasurement }
 }
@@ -318,9 +360,20 @@ function responseBody(row, measurement, verdict, verdictStatus, extra = {}) {
   }
 }
 
-async function loadCasesForRequest({ cases, externalCases, recordedCases }) {
-  if (cases) return cases
-  return loadArenaCases({ extraCases: externalCases, recordedCases })
+async function loadCasesForRequest({
+  store,
+  cases,
+  externalCases,
+  recordedCases,
+  recordedMappings,
+}) {
+  if (cases) return validateArenaCaseList(cases)
+  const trustedEntries = await loadTrustedRecordedEntries({
+    store,
+    mappings: recordedMappings,
+  })
+  const entries = [...trustedEntries, ...(Array.isArray(recordedCases) ? recordedCases : [])]
+  return loadArenaCases({ extraCases: externalCases, recordedCases: entries })
 }
 
 export async function handleArenaProve({
@@ -331,6 +384,7 @@ export async function handleArenaProve({
   cases,
   externalCases,
   recordedCases,
+  recordedMappings = TRUSTED_RECORDED_CASE_MAPPINGS,
   modelAdapter = createFakeModelAdapter(),
   repetitions = ARENA_DEFAULT_REPETITIONS,
   now = Date.now(),
@@ -364,7 +418,13 @@ export async function handleArenaProve({
 
   let casesList
   try {
-    casesList = await loadCasesForRequest({ cases, externalCases, recordedCases })
+    casesList = await loadCasesForRequest({
+      store,
+      cases,
+      externalCases,
+      recordedCases,
+      recordedMappings,
+    })
   } catch {
     return { status: 500, body: { error: 'Arena cases unavailable' } }
   }
@@ -509,13 +569,14 @@ export async function handleArenaProve({
       return { status: 503, body: { error: 'Harness store unavailable' } }
     }
     if (!currentRow) return { status: 503, body: { error: 'Harness store unavailable' } }
-    if (currentRow.arena_id !== arenaId) {
-      const parsed = parsedMeasurementRow(currentRow)
-      if (!parsed) return { status: 500, body: { error: 'Stored arena result is invalid' } }
-      measurement = parsed.measurement
-      privateMeasurement = parsed.privateMeasurement
-      arenaId = currentRow.arena_id
-    }
+    // Always hydrate from the stored winner row, even when the deterministic
+    // arena_id matches, so racing identical POSTs return the immutable stored
+    // measurement/timestamps rather than the losing local evaluation.
+    const hydrated = parsedMeasurementRow(currentRow)
+    if (!hydrated) return { status: 500, body: { error: 'Stored arena result is invalid' } }
+    measurement = hydrated.measurement
+    privateMeasurement = hydrated.privateMeasurement
+    arenaId = currentRow.arena_id
     let storedVerdictRow = null
     try {
       storedVerdictRow = await store.getVerdictByKey({
@@ -526,7 +587,14 @@ export async function handleArenaProve({
     } catch {
       return { status: 503, body: { error: 'Harness store unavailable' } }
     }
-    const currentVerdict = verdictFromRow(storedVerdictRow) || verdict
+    const currentVerdict =
+      verdictFromRow(storedVerdictRow) ||
+      computeVerdict({
+        measurement,
+        privateMeasurement,
+        baseline: descriptor,
+        gateVersion: ARENA_GATE_VERSION,
+      })
     return {
       status: 202,
       body: responseBody(currentRow, measurement, currentVerdict, 'current', {
