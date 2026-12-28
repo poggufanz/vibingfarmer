@@ -1074,7 +1074,7 @@ export function PlanStage({
                 </button>
               )}
               <details ref={revisionMenuRef} className="pc-plan-change-menu">
-                <summary className="pc-button pc-button--primary">Change mind?</summary>
+                <summary className="pc-button pc-button--secondary">Change mind?</summary>
                 <div className="pc-plan-change-options">
                   <button
                     type="button"

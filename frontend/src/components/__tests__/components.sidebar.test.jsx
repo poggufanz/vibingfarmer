@@ -31,7 +31,9 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const LEGACY_STYLESHEET = [
   fs.readFileSync(path.resolve(here, '../../../style.css'), 'utf8'),
   fs.readFileSync(path.resolve(here, '../../design/pocket-crew.css'), 'utf8'),
-  fs.readFileSync(path.resolve(here, '../../design/vf-obsidian.css'), 'utf8'),
+  fs.readFileSync(path.resolve(here, '../../design/vf-soft.css'), 'utf8'),
+  fs.readFileSync(path.resolve(here, '../../design/vf-soft-routes.css'), 'utf8'),
+  fs.readFileSync(path.resolve(here, '../../design/vf-soft-screens.css'), 'utf8'),
 ]
   .join('\n')
   .replace(/^\uFEFF/, '')
@@ -76,7 +78,7 @@ describe('Sidebar', () => {
     )
 
     expect(screen.getByRole('button', { name: /overview/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /put it to work/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /put to work/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /^crew$/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /history/i })).toBeTruthy()
     // Developers remains in the account panel. Settings and Docs are shell footer links.
@@ -123,27 +125,27 @@ describe('Sidebar', () => {
     ).toBe('true')
   })
 
-  it('renders the "Put it to work" label routing to /strategy, current when active', () => {
+  it('renders the "Put to work" label routing to /strategy, current when active', () => {
     render(
       <MemoryRouter initialEntries={['/strategy']}>
         <Sidebar extended onToggle={() => {}} />
       </MemoryRouter>
     )
-    const item = screen.getByRole('button', { name: 'Put it to work' })
+    const item = screen.getByRole('button', { name: 'Put to work' })
     expect(item.getAttribute('aria-current')).toBe('page')
   })
 
-  it('navigates to /strategy when "Put it to work" is activated', () => {
+  it('navigates to /strategy when "Put to work" is activated', () => {
     render(
       <MemoryRouter initialEntries={['/home']}>
         <Sidebar extended onToggle={() => {}} />
       </MemoryRouter>
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Put it to work' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Put to work' }))
     // aria-current flips to the newly active item once React Router's location updates.
-    expect(
-      screen.getByRole('button', { name: 'Put it to work' }).getAttribute('aria-current')
-    ).toBe('page')
+    expect(screen.getByRole('button', { name: 'Put to work' }).getAttribute('aria-current')).toBe(
+      'page'
+    )
   })
 
   it('renders the "Crew" label routing to /agent, current when active', () => {
@@ -174,8 +176,8 @@ describe('Sidebar', () => {
       </MemoryRouter>
     )
     expect(screen.getByRole('button', { name: /overview/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /put it to work/i })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /crew/i }).textContent).toContain('3')
+    expect(screen.getByRole('button', { name: /put to work/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /^crew/i }).textContent).toContain('3')
     expect(screen.queryByRole('button', { name: /new deposit/i })).toBeNull()
   })
 
@@ -243,23 +245,30 @@ describe('TopBar', () => {
     expect(container.querySelector('.pc-brand-lockup')).toBeTruthy()
   })
 
-  it('leaves the brand alone on the left and orders the right cluster bell, plan, account', () => {
+  it('shows the page breadcrumb on the left and orders the right cluster quick actions, bell, plan, account', () => {
     const { container } = renderTopBar({
       ...baseProps,
       notifications: <button className="icon-btn" aria-label="Notifications" />,
     })
-    // The network identity used to sit beside the wordmark in `.topbar-left`; the brand stands
-    // alone there now.
-    expect(container.querySelector('.topbar-left').children).toHaveLength(1)
+    // The breadcrumb names the page; the compact mark replaces it on narrow screens. Neither
+    // carries a network mark, which would read as part of the product name.
+    const left = [...container.querySelector('.topbar-left').children]
+    expect(left.map((element) => element.className)).toEqual(['vf-breadcrumb', 'vf-mobile-logo'])
     expect(container.querySelector('.topbar-left .network-badge')).toBeNull()
     const right = [...container.querySelector('.topbar-right').children]
     // Exactly one disclosure in the right cluster. Network details live in the account panel.
     expect(right.map((element) => element.className)).toEqual([
+      'vf-quick-trigger',
       'icon-btn',
       'vf-new-plan',
       'header-wallet',
     ])
-    expect(right.map((element) => element.tagName)).toEqual(['BUTTON', 'BUTTON', 'DETAILS'])
+    expect(right.map((element) => element.tagName)).toEqual([
+      'BUTTON',
+      'BUTTON',
+      'BUTTON',
+      'DETAILS',
+    ])
   })
 
   it('offers the network choice inside the account panel, with only the undeployed mainnet as an alternative', () => {
@@ -626,6 +635,66 @@ describe('Pocket Crew shared shell geometry contract', () => {
       expect(columns.collapsed).toBe(columns.expanded)
       expect(columns.collapsed.split(/\s+/)).toHaveLength(1)
       expect(columns.collapsed).not.toMatch(/^80px\b/)
+    } finally {
+      await page.close()
+    }
+  }, 20000)
+
+  it('keeps the 768px tablet icon rail free of clipped labels, avoids topbar collisions, and hides desktop More', async () => {
+    const sidebarRender = render(
+      <MemoryRouter initialEntries={['/strategy']}>
+        <Sidebar extended onToggle={() => {}} agentCount={2} />
+      </MemoryRouter>
+    )
+    const sidebarHtml = sidebarRender.container.innerHTML
+    sidebarRender.unmount()
+
+    const topbarRender = render(
+      <MemoryRouter initialEntries={['/strategy']}>
+        <TopBar
+          onReset={() => {}}
+          notifications={<button className="icon-btn" aria-label="Notifications" />}
+        />
+      </MemoryRouter>
+    )
+    const topbarHtml = topbarRender.container.innerHTML
+    topbarRender.unmount()
+
+    const page = await browser.newPage()
+    try {
+      await page.setViewportSize({ width: 768, height: 800 })
+      await page.setContent(
+        `<!doctype html><html data-theme="forest"><head><meta charset="utf-8"><style>${LEGACY_STYLESHEET}</style></head>` +
+          '<body><div class="app sb-extended" data-pocket-shell>' +
+          sidebarHtml +
+          `<main class="main" data-pocket-main>${topbarHtml}</main></div></body></html>`
+      )
+      const tablet = await page.evaluate(() => {
+        const visibleLabels = [
+          ...document.querySelectorAll(
+            '[data-pocket-sidebar] .sb-label, [data-pocket-sidebar] .sb-logo-text'
+          ),
+        ].filter((el) => el.getClientRects().length > 0 && Number(getComputedStyle(el).opacity) > 0)
+        const left = document.querySelector('.topbar-left').getBoundingClientRect()
+        const right = document.querySelector('.topbar-right').getBoundingClientRect()
+        const moreVisible =
+          document.querySelector('[data-pocket-sidebar] .sb-more').getClientRects().length > 0
+        const docsUnderline = getComputedStyle(
+          document.querySelector('[data-pocket-sidebar] a.sb-item')
+        ).textDecorationLine.includes('underline')
+        return {
+          visibleLabels: visibleLabels.length,
+          topbarOverlap: left.right > right.left - 4,
+          moreVisible,
+          docsUnderline,
+        }
+      })
+      expect(tablet).toEqual({
+        visibleLabels: 0,
+        topbarOverlap: false,
+        moreVisible: false,
+        docsUnderline: false,
+      })
     } finally {
       await page.close()
     }

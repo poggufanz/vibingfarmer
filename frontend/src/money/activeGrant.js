@@ -58,15 +58,22 @@ export function grantCountdown({ expiryLedger, currentLedger }) {
  * not phrased here.
  */
 export function describeCountdown(ledgersLeft) {
+  const duration = approximateDuration(ledgersLeft)
+  if (!duration) return null
+  return `${ledgersLeft} ${plural(ledgersLeft, 'ledger', 'ledgers')} (≈ ${duration})`
+}
+
+/** The same countdown without ledger numbers: "5 days", "3 hr". null when nothing is left. */
+export function approximateDuration(ledgersLeft) {
   if (!Number.isInteger(ledgersLeft) || ledgersLeft <= 0) return null
   const totalSeconds = ledgersLeft * SECONDS_PER_LEDGER
-  let approx
-  if (totalSeconds >= 86400)
-    approx = `≈ ${Math.round(totalSeconds / 86400)} ${plural(Math.round(totalSeconds / 86400), 'day', 'days')}`
-  else if (totalSeconds >= 3600) approx = `≈ ${Math.round(totalSeconds / 3600)} hr`
-  else if (totalSeconds >= 60) approx = `≈ ${Math.round(totalSeconds / 60)} min`
-  else approx = `≈ ${totalSeconds} sec`
-  return `${ledgersLeft} ${plural(ledgersLeft, 'ledger', 'ledgers')} (${approx})`
+  if (totalSeconds >= 86400) {
+    const days = Math.round(totalSeconds / 86400)
+    return `${days} ${plural(days, 'day', 'days')}`
+  }
+  if (totalSeconds >= 3600) return `${Math.round(totalSeconds / 3600)} hr`
+  if (totalSeconds >= 60) return `${Math.round(totalSeconds / 60)} min`
+  return `${totalSeconds} sec`
 }
 
 /**
@@ -115,6 +122,7 @@ export function toActiveGrantView({
   expiryAnchor = null,
   decimals = SOROBAN_DECIMALS,
   tokenSymbol = GRANT_TOKEN_SYMBOL,
+  grantedUnits = null,
   nowMs = Date.now(),
 } = {}) {
   if (
@@ -154,6 +162,23 @@ export function toActiveGrantView({
     currentLedger: saneCurrent,
     ledgersLeft,
     estimatedExpiryMs,
+    // What the grant started as, so a meter can show used against total. Null without a receipt.
+    grantedUnits: saneGranted(grantedUnits, remaining),
+    grantedLedgers:
+      saneExpiry !== null && Number.isInteger(expiryAnchor?.confirmedLedger)
+        ? Math.max(0, saneExpiry - expiryAnchor.confirmedLedger) || null
+        : null,
+  }
+}
+
+// A receipt that claims less than what is still approved describes some other grant.
+function saneGranted(value, remaining) {
+  if (typeof value !== 'bigint' && typeof value !== 'string') return null
+  try {
+    const granted = BigInt(value)
+    return granted > 0n && granted >= remaining ? granted.toString() : null
+  } catch {
+    return null
   }
 }
 
@@ -201,6 +226,12 @@ function receiptDecimals(receipt, token) {
   return saneDecimals(row?.decimals)
 }
 
+function receiptGrantedUnits(receipt, token) {
+  const budgets = receipt?.allowanceBudgets
+  if (!Array.isArray(budgets)) return null
+  return budgets.find((b) => b && b.token === token)?.units ?? null
+}
+
 /**
  * Load the widget's view-model. Fail-soft by contract: resolves `{ state: 'unavailable' }`
  * when EITHER chain read fails (strict allowance OR latest ledger — a half-fresh countdown is
@@ -243,6 +274,7 @@ export async function loadActiveGrant({
     expiryLedger: receiptExpiry(receipt),
     expiryAnchor: receiptAnchor(receipt),
     decimals: receiptDecimals(receipt, token),
+    grantedUnits: receiptGrantedUnits(receipt, token),
     tokenSymbol,
     nowMs,
   })

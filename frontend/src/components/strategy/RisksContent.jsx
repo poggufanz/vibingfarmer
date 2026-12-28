@@ -22,10 +22,7 @@ export function RisksContent() {
             <p className="pc-risks-body">{risk.body}</p>
           </div>
           <div className="pc-risks-guard" data-tone="live">
-            <p className="pc-risks-guard-label">
-              <span className="pc-risks-lamp" aria-hidden="true" />
-              Mitigation shipped
-            </p>
+            <p className="pc-risks-guard-label">Mitigation shipped</p>
             <p className="pc-risks-mitigation">{risk.mitigation}</p>
           </div>
         </li>

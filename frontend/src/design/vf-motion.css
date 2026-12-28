@@ -1,0 +1,260 @@
+/* Motion. One set of durations and one curve for the whole app, taken from the transitions.dev
+   recipes that the app actually uses. Rules: things leave faster than they arrive, hover only
+   exists on devices that hover, the focus ring never animates, and nothing animates a property that
+   moves its neighbours. Loaded last. */
+
+:root {
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-hover-in: 120ms;
+  --motion-hover-out: 200ms;
+  --motion-press: 80ms;
+  --motion-release: 150ms;
+  --motion-press-scale: 0.97;
+  --motion-overlay-enter: 250ms;
+  --motion-overlay-exit: 150ms;
+  --motion-slide: 250ms;
+  --motion-page: 250ms;
+  --motion-distance: 4px;
+}
+
+@keyframes vf-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes vf-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes vf-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes vf-modal-out {
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes vf-menu-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+@keyframes vf-rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-distance));
+  }
+}
+
+@keyframes vf-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* ---------- Dialogs ---------- */
+:root[data-theme] .pc-dialog {
+  animation: vf-fade-in var(--motion-overlay-enter) var(--motion-ease);
+}
+
+:root[data-theme] .pc-dialog .pc-dialog-panel {
+  animation: vf-modal-in var(--motion-overlay-enter) var(--motion-ease);
+}
+
+/* The closing copy made by Primitives.jsx (DIALOG_EXIT_MS). */
+:root[data-theme] .pc-dialog[data-dialog-exit] {
+  animation: vf-fade-out var(--motion-overlay-exit) var(--motion-ease) forwards;
+  pointer-events: none;
+}
+
+:root[data-theme] .pc-dialog[data-dialog-exit] .pc-dialog-panel {
+  animation: vf-modal-out var(--motion-overlay-exit) var(--motion-ease) forwards;
+}
+
+/* ---------- Sliding selection (useSlidingPill.js) ---------- */
+:root [data-pill] {
+  position: relative;
+  isolation: isolate;
+}
+
+:root [data-pill]::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: var(--pill-w);
+  height: var(--pill-h);
+  border-radius: var(--pill-r, 999px);
+  background: var(--vf-raised);
+  box-shadow: var(--vf-lift);
+  transform: translate(var(--pill-x), var(--pill-y));
+  content: '';
+  pointer-events: none;
+}
+
+:root [data-pill='on']::before {
+  transition:
+    transform var(--motion-slide) var(--motion-ease),
+    width var(--motion-slide) var(--motion-ease),
+    height var(--motion-slide) var(--motion-ease);
+}
+
+:root [data-pill='off']::before {
+  display: none;
+}
+
+/* The pill paints the selection, so the selected child stops painting its own. */
+:root[data-theme]
+  :is([data-pill='on'], [data-pill='still'])
+  > :is([aria-current], [aria-selected='true'], [aria-pressed='true'], .active),
+:root[data-theme]
+  [data-pocket-sidebar]:is([data-pill='on'], [data-pill='still'])
+  .sb-item[aria-current='page'] {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+/* ---------- Arrivals ---------- */
+:root [data-pocket-main] :is(.pc-route, .history-page, .pc-settings):not(.route-loading) {
+  animation: vf-fade-in var(--motion-page) var(--motion-ease);
+}
+
+:root[data-theme] details[open] > .header-wallet-menu {
+  transform-origin: top right;
+  animation: vf-menu-in var(--motion-overlay-enter) var(--motion-ease);
+}
+
+:root[data-theme] .sb-more-sheet {
+  transform-origin: bottom right;
+  animation: vf-menu-in var(--motion-overlay-enter) var(--motion-ease);
+}
+
+:root[data-theme]
+  :is(.pc-status-notice, .vf-connect-error, .vf-funding-status, .pc-crew-children:not([hidden])) {
+  animation: vf-rise-in var(--motion-overlay-enter) var(--motion-ease);
+}
+
+:root[data-theme] details[open] > :is(summary ~ *):not(.header-wallet-menu) {
+  animation: vf-fade-in var(--motion-overlay-enter) var(--motion-ease);
+}
+
+.ui-skeleton {
+  animation: vf-pulse 1.6s ease-in-out infinite;
+}
+
+/* ---------- Hover and press ---------- */
+:root[data-theme]
+  :is(
+    .pc-button,
+    .pc-settings-button,
+    .history-action,
+    .pc-amount-preset,
+    .icon-btn,
+    .vf-new-plan,
+    .vf-quick-trigger,
+    .header-wallet-trigger,
+    .sb-toggle,
+    .pc-crew-bay-toggle,
+    .pc-comfort-tile
+  ) {
+  transition:
+    background-color var(--motion-hover-out) var(--motion-ease),
+    color var(--motion-hover-out) var(--motion-ease),
+    transform var(--motion-release) var(--motion-ease);
+}
+
+:root[data-theme]
+  :is(
+    .pc-button,
+    .pc-settings-button,
+    .history-action,
+    .pc-amount-preset,
+    .icon-btn,
+    .vf-new-plan,
+    .vf-quick-trigger,
+    .header-wallet-trigger,
+    .sb-toggle
+  ):active:not(:disabled) {
+  transform: scale(var(--motion-press-scale));
+  transition-duration: var(--motion-press);
+}
+
+/* Wide rows darken instead of shrinking. */
+.ui-row--link::before {
+  transition: opacity var(--motion-hover-out) var(--motion-ease);
+}
+
+@media (hover: hover) {
+  :root[data-theme]
+    :is(
+      .pc-button,
+      .pc-settings-button,
+      .history-action,
+      .pc-amount-preset,
+      .icon-btn,
+      .vf-new-plan,
+      .vf-quick-trigger,
+      .header-wallet-trigger,
+      .pc-comfort-tile
+    ):hover {
+    transition-duration: var(--motion-hover-in), var(--motion-hover-in), var(--motion-release);
+  }
+
+  .ui-row--link:hover::before {
+    opacity: 1;
+    transition-duration: var(--motion-hover-in);
+  }
+}
+
+.ui-row--link:active::before {
+  opacity: 1;
+}
+
+/* ---------- Tooltips on the collapsed sidebar ---------- */
+.vf-tip {
+  position: fixed;
+  z-index: 60;
+  padding: 7px 11px;
+  border-radius: 10px;
+  background: #1c211d;
+  color: #fff;
+  font: 500 13px/1.3 var(--vf-font);
+  white-space: nowrap;
+  pointer-events: none;
+  translate: 0 -50%;
+  transform-origin: left center;
+  animation: vf-tip-in 150ms var(--motion-ease);
+}
+
+:root[data-theme='forest'] .vf-tip {
+  background: #eff2ed;
+  color: #151816;
+}
+
+@keyframes vf-tip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-theme] *,
+  :root[data-theme] *::before,
+  :root[data-theme] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,5 +1,5 @@
 // frontend/src/components/money/__tests__/ActiveGrantCard.test.jsx
-// P1 G5: the persistent "Active grant" card — remaining + countdown from a mocked allowance,
+// P1 G5: the persistent "Crew access" card — remaining + countdown from a mocked allowance,
 // fail-soft unavailable, hidden without a grant, and Revoke wired to the owner's handler.
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -47,11 +47,11 @@ describe('ActiveGrantCard — remaining + countdown from a mocked allowance', ()
     const grant = await knownGrant()
     expect(grant.state).toBe('known')
     const { container } = render(<ActiveGrantCard grant={grant} onRevoke={vi.fn()} />)
-    expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
+    expect(screen.getByText('500 USDC')).toBeTruthy()
     // 3000 ledgers left at 5s = 15000s ≈ 4 hr; the wall-clock side stays labeled an estimate.
-    expect(screen.getByText(/Expires in 3000 ledgers/)).toBeTruthy()
-    expect(screen.getByText(/4 hr/)).toBeTruthy()
-    expect(screen.getByText(/estimated/)).toBeTruthy()
+    expect(screen.getByText('About 4 hr left')).toBeTruthy()
+    expect(container.textContent).not.toMatch(/ledger/i)
+    expect(screen.getByText(/Estimated end/)).toBeTruthy()
     expect(screen.getByText(/15 Nov 2023/)).toBeTruthy()
     expect(await axe(container)).toHaveNoViolations()
   })
@@ -59,9 +59,33 @@ describe('ActiveGrantCard — remaining + countdown from a mocked allowance', ()
   it('says Expires: Unavailable when the grant has no receipt, keeping the remainder', () => {
     const grant = toActiveGrantView({ amount: 5_000_000_000n, nowMs: NOW_MS })
     render(<ActiveGrantCard grant={grant} onRevoke={vi.fn()} />)
-    expect(screen.getByText('Remaining: 500 USDC')).toBeTruthy()
+    expect(screen.getByText('500 USDC')).toBeTruthy()
     expect(screen.getByText('Expires: Unavailable')).toBeTruthy()
-    expect(screen.queryByText(/estimated/)).toBeNull()
+    expect(screen.queryByText(/estimated/i)).toBeNull()
+    // Without a recorded total there is nothing honest to measure against, so no meter.
+    expect(screen.queryByRole('meter')).toBeNull()
+  })
+})
+
+describe('ActiveGrantCard — budget meter', () => {
+  it('measures what is left against the total the receipt recorded', () => {
+    const grant = toActiveGrantView({
+      amount: 5_000_000_000n,
+      grantedUnits: '20000000000',
+      nowMs: NOW_MS,
+    })
+    render(<ActiveGrantCard grant={grant} onRevoke={vi.fn()} />)
+    expect(screen.getByText('Left of the 2000 USDC you approved')).toBeTruthy()
+    expect(screen.getByRole('meter', { name: 'Budget left' }).getAttribute('aria-valuenow')).toBe(
+      '25'
+    )
+  })
+
+  it('ignores a recorded total smaller than what is still approved', () => {
+    const grant = toActiveGrantView({ amount: 5_000_000_000n, grantedUnits: '1', nowMs: NOW_MS })
+    render(<ActiveGrantCard grant={grant} onRevoke={vi.fn()} />)
+    expect(screen.getByText('Left to spend')).toBeTruthy()
+    expect(screen.queryByRole('meter')).toBeNull()
   })
 })
 
@@ -145,33 +169,20 @@ describe('ActiveGrantCard — route placement', () => {
     return [...document.querySelectorAll('h2')].map((el) => el.textContent)
   }
 
-  it('sits directly after Your money when a grant is active', async () => {
+  it('sits beside the balance, before the positions, when a grant is active', async () => {
     const grant = await knownGrant()
     render(<MyMoneyRoute model={buildMyMoneyModel({ owner: OWNER })} agents={[]} grant={grant} />)
     expect(headings()).toEqual([
       'Your money',
-      'Active grant',
       'Live yield',
+      'Crew access',
       'Your position',
-      'Your agent team',
-      'Vault protection',
-      'How your money is working',
       'Technical details',
-      'Recover a Base account',
     ])
   })
 
-  it('closes ranks with Live yield next when no grant prop is passed', () => {
+  it('goes straight to Your position when no grant prop is passed', () => {
     render(<MyMoneyRoute model={buildMyMoneyModel({ owner: OWNER })} agents={[]} />)
-    expect(headings()).toEqual([
-      'Your money',
-      'Live yield',
-      'Your position',
-      'Your agent team',
-      'Vault protection',
-      'How your money is working',
-      'Technical details',
-      'Recover a Base account',
-    ])
+    expect(headings()).toEqual(['Your money', 'Live yield', 'Your position', 'Technical details'])
   })
 })

@@ -245,6 +245,7 @@ export function PositionList({
   collectionState = null,
   factView = null,
   personaByAddress = null,
+  onOpenCrew,
 }) {
   let unavailableOccurrence = 0
   const rows = agents
@@ -324,7 +325,18 @@ export function PositionList({
                         )}
                       </div>
                     </div>
-                    <span>{shortAddress(row.address)}</span>
+                    {onOpenCrew ? (
+                      <button
+                        type="button"
+                        className="pc-position-open"
+                        aria-label={`Open ${persona?.name ?? shortAddress(row.address)} in Crew`}
+                        onClick={onOpenCrew}
+                      >
+                        {shortAddress(row.address)}
+                      </button>
+                    ) : (
+                      <span>{shortAddress(row.address)}</span>
+                    )}
 
                     {row.childLegs.length > 0 && (
                       <ul className="pc-position-row-children">

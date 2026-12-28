@@ -1,6 +1,6 @@
 // frontend/src/components/money/MyMoneyRoute.a11y.test.jsx
 // My Money Task 14 (Pocket Crew redesign, Wave 6 snapshot freeze). Dedicated accessibility suite
-// for the /agent route's composition root -- MyMoneyRoute.test.jsx already covers heading order,
+// for the /home Overview, plus the AgentTeam recovery dialog that /agent composes -- MyMoneyRoute.test.jsx already covers heading order,
 // the rejection-checklist verdicts, and a broad "zero axe violations" sweep; this file goes deeper
 // on the brief's five specific items (headings/landmarks, labels, focus order, live regions, no
 // icon-only network meaning, no color-only state) across five fixtures (disconnected, active,
@@ -23,6 +23,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { axe } from 'vitest-axe'
 import * as axeMatchers from 'vitest-axe/matchers'
+import { AgentTeam } from '../AgentTeam.jsx'
 import { MyMoneyRoute } from '../MyMoneyRoute.jsx'
 import { buildMyMoneyModel } from '../../../money/myMoneyModel.js'
 
@@ -149,26 +150,28 @@ const FIXTURES = [
 // 1. Headings and landmarks
 // ---------------------------------------------------------------------------------------------
 
-describe('MyMoneyRoute a11y -- one h1, eight labelled regions', () => {
+// Per-agent recovery lives on /agent. This mounts the same section with the same recovery fixture
+// so its focus order, labels and axe result stay covered here.
+function renderAgentTeam() {
+  const { model, agents } = recoveryFixture()
+  return render(<AgentTeam agents={agents} problemAgents={model.problemAgents} />)
+}
+
+describe('MyMoneyRoute a11y -- one h1, labelled regions only', () => {
   for (const [label, build] of FIXTURES) {
-    it(`fixture=${label}: exactly one h1 and eight accessible regions`, () => {
+    it(`fixture=${label}: exactly one h1 and only named regions`, () => {
       const { model, agents } = build()
       render(<MyMoneyRoute model={model} agents={agents} />)
       expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
-      expect(screen.getByRole('heading', { level: 1, name: 'My money' })).toBeTruthy()
+      expect(screen.getByRole('heading', { level: 1, name: 'Overview' })).toBeTruthy()
       // A plain <section> with an aria-labelledby accessible name computes an implicit ARIA
       // "region" role (HTML-AAM) -- real landmarks, not merely visual headings.
       const regions = screen.getAllByRole('region')
-      expect(regions.map((r) => within(r).getByRole('heading', { level: 2 }).textContent)).toEqual([
-        'Your money',
-        'Live yield',
-        'Your position',
-        'Your agent team',
-        'Vault protection',
-        'How your money is working',
-        'Technical details',
-        'Recover a Base account',
-      ])
+      expect(regions.map((r) => within(r).getByRole('heading', { level: 2 }).textContent)).toEqual(
+        label === 'disconnected'
+          ? ['Connect your wallet']
+          : ['Your money', 'Live yield', 'Your position', 'Technical details']
+      )
     })
   }
 
@@ -217,14 +220,12 @@ describe('MyMoneyRoute a11y -- every button and link has an accessible name', ()
 
 describe('MyMoneyRoute a11y -- focus order around the recovery dialog', () => {
   it('never steals focus while the dialog is closed (differential control)', () => {
-    const { model, agents } = recoveryFixture()
-    render(<MyMoneyRoute model={model} agents={agents} />)
+    renderAgentTeam()
     expect(document.activeElement).toBe(document.body)
   })
 
   it("moves focus into the open dialog, and Cancel returns it to the SAME agent's trigger", () => {
-    const { model, agents } = recoveryFixture()
-    render(<MyMoneyRoute model={model} agents={agents} />)
+    renderAgentTeam()
     const trigger = screen.getByRole('button', { name: 'Recover funds' })
     // A real click focuses the activated button before anything else happens; jsdom's fireEvent
     // does not simulate that side effect on its own, so it's made explicit here -- otherwise the
@@ -243,8 +244,8 @@ describe('MyMoneyRoute a11y -- focus order around the recovery dialog', () => {
 
   it('does not move focus for an unrelated re-render while the dialog stays closed', () => {
     const { model, agents } = recoveryFixture()
-    const { rerender } = render(<MyMoneyRoute model={model} agents={agents} />)
-    rerender(<MyMoneyRoute model={{ ...model }} agents={agents} />)
+    const { rerender } = renderAgentTeam()
+    rerender(<AgentTeam agents={[...agents]} problemAgents={model.problemAgents} />)
     expect(document.activeElement).toBe(document.body)
   })
 })
@@ -284,11 +285,12 @@ describe('MyMoneyRoute a11y -- state notices are real, role-queryable live regio
   })
 
   it('an unavailable money figure is announced as status, found by role', () => {
-    const model = baseModel({ state: 'disconnected', owner: null, confirmedTotal: null })
+    const model = baseModel({
+      state: 'unavailable',
+      confirmedTotal: null,
+      freshness: 'unavailable',
+    })
     render(<MyMoneyRoute model={model} agents={[]} />)
-    // Scoped to the hero: VaultProtection's own StatusNotice (state 'armed' -> role="status" too,
-    // Primitives.jsx:55) is a SECOND status region on this same fixture -- a real, separate,
-    // equally valid live region, not a bug; this test is about the money figure specifically.
     const hero = screen.getByRole('heading', { name: 'Your money' }).closest('section')
     const status = within(hero).getByRole('status')
     expect(status.textContent).toBe('Unavailable')
@@ -363,8 +365,7 @@ describe('MyMoneyRoute a11y -- network identity is never icon-only', () => {
 
 describe('MyMoneyRoute a11y -- agent state is never color-only', () => {
   it('every agent mark on the recovery fixture carries a real state word in its accessible name', () => {
-    const { model, agents } = recoveryFixture()
-    render(<MyMoneyRoute model={model} agents={agents} />)
+    renderAgentTeam()
     const marks = document.querySelectorAll('.pc-agent-mark')
     expect(marks.length).toBeGreaterThan(0)
     for (const mark of marks) {
@@ -408,8 +409,7 @@ describe('MyMoneyRoute a11y -- zero axe violations', () => {
   }
 
   it('fixture=open-dialog: zero axe violations with the recovery dialog open', async () => {
-    const { model, agents } = recoveryFixture()
-    const { container } = render(<MyMoneyRoute model={model} agents={agents} />)
+    const { container } = renderAgentTeam()
     fireEvent.click(screen.getByRole('button', { name: 'Recover funds' }))
     expect(screen.getByRole('dialog')).toBeTruthy()
     expect(await axe(container)).toHaveNoViolations()

@@ -33,10 +33,16 @@ import '../extension/shims.js'
 import { createRoot } from 'react-dom/client'
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import '@fontsource-variable/geist'
+import '@fontsource-variable/hanken-grotesk'
 import '@fontsource-variable/jetbrains-mono'
 import '@fontsource-variable/newsreader'
 import '../style.css'
 import '../src/design/pocket-crew.css'
+import '../src/design/vf-soft.css'
+import '../src/design/vf-soft-routes.css'
+import '../src/design/vf-soft-screens.css'
+import '../src/ui/ui.css'
+import '../src/design/vf-motion.css'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { FoundationAtlasFixture } from './FoundationAtlasFixture.jsx'
 import {
@@ -50,6 +56,8 @@ import {
   buildCoreStrategyFixture,
 } from './coreFixtures.js'
 import { CoreFixtureLoader } from './CoreFixtureLoader.jsx'
+import { KitFixture } from './KitFixture.jsx'
+import { ShellFixture } from './ShellFixture.jsx'
 import { StrategyRoute } from '../src/components/strategy/StrategyRoute.jsx'
 // Pure selector, not a React component -- no CSS side effect (confirmed by reading the file in
 // full), so a plain static top-level import here is safe exactly like approvalView.js/
@@ -203,6 +211,12 @@ const WithdrawDialogRoute = lazy(() =>
     import('../src/components/money/my-money.css'),
     import('../src/components/money/WithdrawDialog.jsx'),
   ]).then(([, m]) => ({ default: m.WithdrawDialog }))
+)
+const AgentTeamRoute = lazy(() =>
+  Promise.all([
+    import('../src/components/money/my-money.css'),
+    import('../src/components/money/AgentTeam.jsx'),
+  ]).then(([, m]) => ({ default: m.AgentTeam }))
 )
 const StopAccessDialogRoute = lazy(() =>
   Promise.all([
@@ -1050,15 +1064,18 @@ function CoreMoneyRoute({ fixture, onRecoverAgent, onRecoverBase }) {
 
 function CoreMoneyFixture() {
   const fixtures = coreAtlas('core-money', buildCoreMoneyFixture)
+  // Overview only shows its money sections to a connected wallet, so the exposed default is
+  // `current`; the disconnected introduction stays reachable through `?state=disconnected`.
+  const activeState = coreActiveState('core-money', 'current')
   return (
     <CoreFixtureLoader fixtureId="core-money" build={() => fixtures}>
       {(states) =>
-        states.map((fixture, index) => (
+        states.map((fixture) => (
           <CoreAtlasSection
             key={fixture.state}
             state={fixture.state}
             title={`My money: ${fixture.state}`}
-            ariaHidden={index > 0}
+            ariaHidden={fixture.state !== activeState}
           >
             <CoreMoneyRoute fixture={fixture} />
           </CoreAtlasSection>
@@ -1276,6 +1293,30 @@ async function driveCoreSettingsClear(root) {
   await waitFor(() => root.querySelector('.pc-dialog, dialog, [role="dialog"]'))
 }
 
+// Per-agent recovery and stop-access live on /agent. app.jsx passes AgentTeam into CrewRoute as
+// `agentLimits`; these callers mount that same composition around the shared money fixture.
+function CoreCrewLimitsRoute({ moneyProps, onRecoverAgent = () => {} }) {
+  return (
+    <CrewRoute
+      {...buildCoreCrewFixture('armed').createProps()}
+      onRenewMandate={() => {}}
+      onCancelAgent={() => {}}
+      agentLimits={
+        <AgentTeamRoute
+          agents={moneyProps.agents}
+          discovery={moneyProps.discovery}
+          account={moneyProps.account}
+          problemAgents={moneyProps.model?.problemAgents ?? []}
+          collectionState={moneyProps.model?.state}
+          presentationNow={moneyProps.nowMs}
+          onStopAccess={() => {}}
+          onRecoverAgent={onRecoverAgent}
+        />
+      }
+    />
+  )
+}
+
 function CoreDialogCaller({
   dialogFixture,
   moneyFixture,
@@ -1351,7 +1392,7 @@ function CoreDialogCaller({
   if (caller === 'stop-access' || caller === 'Stop access') {
     return (
       <>
-        <CoreMoneyRoute fixture={moneyFixture} />
+        <CoreCrewLimitsRoute moneyProps={moneyProps} />
         <StopAccessDialogRoute
           open={active}
           onClose={() => {}}
@@ -1370,7 +1411,7 @@ function CoreDialogCaller({
   if (caller === 'recovery' || caller === 'Recovery') {
     return (
       <>
-        <CoreMoneyRoute fixture={moneyFixture} onRecoverAgent={() => setRecoveryOpen(true)} />
+        <CoreCrewLimitsRoute moneyProps={moneyProps} onRecoverAgent={() => setRecoveryOpen(true)} />
         <RecoveryPanelRoute
           open={active && recoveryOpen}
           onClose={() => setRecoveryOpen(false)}
@@ -2039,28 +2080,32 @@ function MyMoneyFixture() {
           legitimately covers the same section whose own dialog is open, not an unrelated one; the
           identical state is repeated undimmed in the very next section for a clean, unobstructed
           view of the same three-agent/Base-child/needs-recovery content. */}
-        <Section title="Your money — recovery dialog open (active, three agents, Base child)">
+        <Section title="Crew limits — recovery dialog open (active, three agents, Base child)">
           <AutopilotSection drive={driveOpenRecoveryDialog}>
-            <MyMoneyRoute
+            <CrewRoute
+              crew={MM_CREW_ACTIVE}
               model={MM_MODEL_ACTIVE}
-              agents={MM_AGENTS_ACTIVE}
-              discovery={MM_DISCOVERY_ACTIVE}
-              account={MM_OWNER}
               keeper={MM_KEEPER_HEALTHY}
-              strategyConfig={MM_STRATEGY_CONFIGURED}
-              riskWatch={MM_RISK_WATCH_LOCAL}
-              venue="Autofarm Vault"
-              onAction={() => {}}
-              onRecoverAgent={() => {}}
-              onRecoverBase={() => {}}
+              onRenewMandate={() => {}}
+              onCancelAgent={() => {}}
+              nowMs={MM_NOW}
+              agentLimits={
+                <AgentTeamRoute
+                  agents={MM_AGENTS_ACTIVE}
+                  discovery={MM_DISCOVERY_ACTIVE}
+                  account={MM_OWNER}
+                  problemAgents={MM_MODEL_ACTIVE.problemAgents}
+                  collectionState={MM_MODEL_ACTIVE.state}
+                  presentationNow={MM_NOW}
+                  onStopAccess={() => {}}
+                  onRecoverAgent={() => {}}
+                />
+              }
             />
           </AutopilotSection>
         </Section>
 
-        <Section
-          ariaHidden
-          title="Your money — active, three agents (long addresses, Base child, needs recovery), dialog closed"
-        >
+        <Section title="Your money — active, three agents (long addresses, Base child, needs recovery), dialog closed">
           <MoneySameRevisionHarness
             model={MM_MODEL_ACTIVE}
             agents={MM_AGENTS_ACTIVE}
@@ -2375,6 +2420,21 @@ const CREW_LOGS = Object.freeze([
     meta: 'Proposal: hold, Blend Capital v2',
   },
 ])
+
+// Same three agents as the My Money sections, with indexed assignments so Crew can place them.
+const MM_CREW_ACTIVE = buildCrewPersonas({
+  moneyAgents: MM_AGENTS_ACTIVE,
+  discovery: {
+    status: 'complete',
+    networkId: 'stellar-testnet',
+    owner: MM_OWNER,
+    agents: [
+      crewIndexedRow(MM_AGENT_DEPOSIT, 0, MM_DEPOSIT_CAP, 5551300),
+      crewIndexedRow(MM_AGENT_BRIDGE, 1, MM_BRIDGE_CAP, 5551310),
+      { ...crewIndexedRow(MM_AGENT_RECOVERY, 2, MM_BRIDGE_CAP, 5551320), revoked: true },
+    ],
+  },
+})
 
 function CrewFixture() {
   return (
@@ -3598,7 +3658,34 @@ function SecondaryFixture({ branch, cap, state }) {
   return null
 }
 
+// Routes that ship inside the signed-in shell. vf-soft.css scopes its surfaces to
+// `[data-pocket-shell]`, so without this ancestor the fixtures would show styles nobody receives.
+// `display: contents` keeps the ancestor for selectors while removing the shell's own grid box.
+const SHELL_FIXTURES = new Set([
+  'core-money',
+  'core-strategy',
+  'core-crew',
+  'core-settings',
+  'core-dialog',
+  'core-base-withdraw',
+  'kit',
+  'strategy',
+  'my-money',
+  'crew',
+])
+
 function App() {
+  if (!SHELL_FIXTURES.has(fixture)) return <FixtureRoot />
+  return (
+    <div data-pocket-shell style={{ display: 'contents' }}>
+      <FixtureRoot />
+    </div>
+  )
+}
+
+function FixtureRoot() {
+  if (fixture === 'shell') return <ShellFixture theme={theme} route={params.get('route')} />
+  if (fixture === 'kit') return <KitFixture />
   if (fixture === 'core-money') return <CoreMoneyFixture />
   if (fixture === 'core-strategy') return <CoreStrategyFixture />
   if (fixture === 'core-crew') return <CoreCrewFixture />

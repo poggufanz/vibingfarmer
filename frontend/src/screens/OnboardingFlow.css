@@ -25,6 +25,7 @@
   justify-content: space-between;
 }
 .onb-bar {
+  width: 100%;
   min-height: 80px;
 }
 .onb-brand {
@@ -123,6 +124,7 @@
   width: 100%;
   min-height: 44px;
   justify-content: center;
+  gap: 8px;
 }
 .onb-panel .onb-note {
   border-top: 1px solid var(--pc-line);

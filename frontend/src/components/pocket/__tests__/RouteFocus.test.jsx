@@ -12,9 +12,10 @@ afterEach(cleanup)
 
 describe('routeLabel / routeTitle', () => {
   it('names every known route', () => {
-    expect(routeLabel('/home')).toBe('My money')
-    expect(routeLabel('/strategy')).toBe('Put it to work')
-    expect(routeLabel('/agent')).toBe('The crew')
+    expect(routeLabel('/home')).toBe('Overview')
+    expect(routeLabel('/strategy')).toBe('Put to work')
+    expect(routeLabel('/agent')).toBe('Crew')
+    expect(routeLabel('/onboarding')).toBe('Get started')
     expect(routeLabel('/history')).toBe('History')
     expect(routeLabel('/settings')).toBe('Settings')
     expect(routeLabel('/risks')).toBe('Risks')
@@ -32,7 +33,7 @@ describe('routeLabel / routeTitle', () => {
   })
 
   it('builds a single-middle-dot title, brand-only when there is no page name', () => {
-    expect(routeTitle('/agent')).toBe('The crew · Vibing Farmer')
+    expect(routeTitle('/agent')).toBe('Crew · Vibing Farmer')
     expect(routeTitle('/farm')).toBe('Vibing Farmer')
     // exactly one middle dot, never an em/en dash
     expect(routeTitle('/agent').match(/·/g)).toHaveLength(1)
@@ -127,7 +128,7 @@ describe('RouteFocus', () => {
     const { rerender, container } = render(<Shell pathname="/home" />)
     rerender(<Shell pathname="/agent" />)
     const region = container.querySelector('[role="status"][aria-live="polite"]')
-    expect(region.textContent).toBe('Navigated to The crew')
+    expect(region.textContent).toBe('Navigated to Crew')
   })
 
   it('never steals focus for a re-render that leaves the pathname unchanged (background update)', () => {

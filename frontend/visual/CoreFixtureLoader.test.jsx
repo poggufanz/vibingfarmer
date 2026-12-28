@@ -33,9 +33,9 @@ describe('CoreFixtureLoader', () => {
     })
     const root = container.querySelector('[data-fixture="core-money"]')
     expect(root.getAttribute('data-fixture-pending')).toBeNull()
-    expect(
-      root.querySelector('[data-fixture-error]').getAttribute('data-fixture-error')
-    ).toMatch(/fixture guard rejected/)
+    expect(root.querySelector('[data-fixture-error]').getAttribute('data-fixture-error')).toMatch(
+      /fixture guard rejected/
+    )
     expect(container.querySelector('[data-testid="unsafe-child"]')).toBeNull()
     expect(children).not.toHaveBeenCalled()
   })

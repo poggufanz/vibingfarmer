@@ -7,7 +7,9 @@ export function walletBalanceLabel(balance) {
   if (balance?.state === 'loading') return 'Checking…'
   if (balance?.state !== 'known' || balance.units == null) return 'Unavailable'
   try {
-    return `${formatAssetUnits(balance.units, 7)} USDC`
+    const [whole, fraction] = formatAssetUnits(balance.units, 7).split('.')
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    return `${fraction ? `${grouped}.${fraction}` : grouped} USDC`
   } catch {
     return 'Unavailable'
   }

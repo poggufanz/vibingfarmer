@@ -3915,27 +3915,22 @@ textarea {
   border-radius: var(--radius-md);
   background: var(--bg-elev);
   padding: 11px 12px 10px;
-  box-shadow: inset 2px 0 0 var(--border-strong);
 }
 
 .alert-card--ok {
-  box-shadow: inset 2px 0 0 var(--ok);
   border-color: color-mix(in oklch, var(--ok) 22%, var(--border));
 }
 
 .alert-card--warn {
-  box-shadow: inset 2px 0 0 var(--warn);
   border-color: color-mix(in oklch, var(--warn) 22%, var(--border));
 }
 
 .alert-card--danger {
-  box-shadow: inset 2px 0 0 var(--danger);
   border-color: color-mix(in oklch, var(--danger) 28%, var(--border));
   background: color-mix(in oklch, var(--danger) 5%, var(--bg-elev));
 }
 
 .alert-card--info {
-  box-shadow: inset 2px 0 0 var(--info);
   border-color: color-mix(in oklch, var(--info) 22%, var(--border));
 }
 

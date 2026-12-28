@@ -107,7 +107,8 @@ describe('EcosystemPage', () => {
     const launchButtons = screen.getAllByRole('button', { name: 'Launch app' })
     fireEvent.click(launchButtons.at(-1))
     expect(localStorage.getItem('yv_skip_landing')).toBe('true')
-    expect(localStorage.getItem('yv_onboarded')).toBe('true')
+    // Launching must not mark onboarding as done, or the funding step is skipped (Stitch 30).
+    expect(localStorage.getItem('yv_onboarded')).toBeNull()
   })
 
   it('keeps the diagram statically comprehensible without forbidden visual declarations', () => {

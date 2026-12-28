@@ -8,6 +8,8 @@ import {
 } from '../../core/coreRouteAdapters.js'
 import { formatShare, toneFor } from '../strategy/CrewSplit.jsx'
 import { shareOf } from './CrewShareRail.jsx'
+import { formatUtcSeconds } from '../money/formatUtc.js'
+import { SOROBAN_DECIMALS } from '../../stellar/config.js'
 
 // Child accounts are Soroban contracts on Stellar testnet, whatever leg their money sits in.
 const STELLAR_CONTRACT_EXPLORER = 'https://stellar.expert/explorer/testnet/contract/'
@@ -33,7 +35,10 @@ function shortAddress(address) {
 
 export function formatCrewAmount(amount) {
   try {
-    return formatCoreAmount(normalizeCoreAmount(amount))
+    const [figure, ...token] = formatCoreAmount(normalizeCoreAmount(amount)).split(' ')
+    const [whole, fraction] = figure.split('.')
+    const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+    return [fraction ? `${grouped}.${fraction}` : grouped, ...token].join(' ')
   } catch {
     return 'Unavailable'
   }
@@ -140,6 +145,41 @@ function ChildNetworkBadges({ child }) {
         />
       ))}
     </div>
+  )
+}
+
+// The deploy event carries the cap either as raw units or as a full amount.
+function childCap(child) {
+  const cap = child.discoveryRow?.cap
+  if (cap && typeof cap === 'object') return formatCrewAmount(cap)
+  if (typeof cap !== 'string' || !cap.trim()) return 'Unavailable'
+  const amount = child.agent?.amount
+  return formatCrewAmount({
+    token: amount?.token ?? 'USDC',
+    units: cap,
+    decimals: amount?.decimals ?? SOROBAN_DECIMALS,
+  })
+}
+
+function childExpiry(child) {
+  const scope = child.agent?.scope
+  return formatUtcSeconds(
+    Number(scope?.state === 'known' ? scope.value?.expiry : child.discoveryRow?.expiry)
+  )
+}
+
+function ChildLimits({ child }) {
+  return (
+    <dl className="pc-crew-limits">
+      <div>
+        <dt>Spending limit</dt>
+        <dd>{childCap(child)}</dd>
+      </div>
+      <div>
+        <dt>Access ends</dt>
+        <dd>{childExpiry(child)}</dd>
+      </div>
+    </dl>
   )
 }
 
@@ -393,6 +433,8 @@ function CrewChild({
         )}
       </div>
 
+      {boundAccount && <ChildLimits child={child} />}
+
       {boundAccount && <ChildTechnicalDetails child={child} identity={identity} />}
 
       {boundAccount && (
@@ -412,11 +454,11 @@ function CrewChild({
             <button
               type="button"
               className="pc-button pc-button--secondary pc-crew-cancel"
-              aria-label={`Cancel ${address}`}
+              aria-label={`Stop access for ${address}`}
               disabled={actionPending}
               onClick={() => onCancelAgent?.(address)}
             >
-              Cancel
+              Stop access
             </button>
           )}
         </div>
@@ -506,10 +548,7 @@ export function CrewLanes({
                 </span>
                 <div className="pc-crew-persona-who">
                   <h3>{persona.name}</h3>
-                  <p>
-                    {persona.children.length}{' '}
-                    {persona.children.length === 1 ? 'account' : 'accounts'}
-                  </p>
+                  {persona.children.length > 1 && <p>{persona.children.length} accounts</p>}
                 </div>
                 <div className="pc-crew-persona-summary">
                   <span className="pc-crew-persona-state" data-tone={STATUS_TONE[status] ?? 'idle'}>

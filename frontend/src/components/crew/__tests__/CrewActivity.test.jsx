@@ -50,7 +50,7 @@ describe('CrewActivity', () => {
     expect(screen.getByText(/Rebalanced, Blend A to Blend B, 12\.00 USDC/)).toBeTruthy()
     expect(screen.getByText('abcdef12…567890')).toBeTruthy()
     expect(screen.getByText('01234567…abcdef')).toBeTruthy()
-    expect(screen.getByText('2026-08-10T23:59:00.000Z')).toBeTruthy()
+    expect(screen.getByText('10 Aug 2026, 23:59 UTC')).toBeTruthy()
     expect(screen.getByText('Keep the current vault')).toBeTruthy()
     expect(screen.getByText('ledger 12345')).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Decisions we logged' })).toBeTruthy()
@@ -173,7 +173,7 @@ describe('CrewActivity', () => {
     )
 
     expect(screen.queryByText(/Observed/)).toBeNull()
-    expect(screen.getByText('2026-08-10T23:59:00.000Z')).toBeTruthy()
+    expect(screen.getByText('10 Aug 2026, 23:59 UTC')).toBeTruthy()
   })
 
   it('defines a mobile wrapping contract for technical keeper evidence', () => {

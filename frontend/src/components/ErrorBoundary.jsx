@@ -1,6 +1,7 @@
 // Small app/page render-error boundary: a short human message plus an explicit reload action.
 // Never renders the caught error or any surrounding app/wallet state into the fallback.
 import { Component } from 'react'
+import { PageSkeleton } from '../ui/Skeleton.jsx'
 
 const reloadPage = () => {
   if (typeof window !== 'undefined' && window.location?.reload) window.location.reload()
@@ -47,10 +48,7 @@ export class ErrorBoundary extends Component {
   }
 }
 
-export function RouteLoading({ label = 'Loading page…' }) {
-  return (
-    <div className="route-loading" role="status" aria-live="polite" aria-busy="true">
-      <span className="pc-visually-hidden">{label}</span>
-    </div>
-  )
+// Every lazy route waits behind the same outline, so nothing jumps when the page arrives.
+export function RouteLoading({ label }) {
+  return <PageSkeleton label={label} />
 }

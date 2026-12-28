@@ -10,6 +10,10 @@ import { t } from './store/settingsStore.js'
 import { BrandLockup } from './components/pocket/BrandLockup.jsx'
 import { DOCS_URL } from './components/NavBar.jsx'
 import { getNetworkMeta, NETWORK_IDS } from './design/networks.js'
+import { SolidIcon } from './components/shell/SolidIcon.jsx'
+import { WalletPocket } from './components/shell/WalletPocket.jsx'
+import { RailTip } from './ui/RailTip.jsx'
+import { useSlidingPill } from './ui/useSlidingPill.js'
 
 /* ---------- Icons (Lucide-style, stroke 1.5) ---------- */
 const Icon = ({ name, size = 16, className = '' }) => {
@@ -152,6 +156,12 @@ const Icon = ({ name, size = 16, className = '' }) => {
         <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
       </>
     ),
+    contrast: (
+      <>
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 3v18M12 8l6-2M12 13l9-3M12 18l7-3" />
+      </>
+    ),
     panelLeftOpen: (
       <>
         <rect width="18" height="18" x="3" y="3" rx="2" />
@@ -185,17 +195,33 @@ const Icon = ({ name, size = 16, className = '' }) => {
 
 /* ---------- Sidebar (self-contained with React Router) ---------- */
 const WORKSPACE_ROUTES = [
-  { key: 'money', icon: 'home', path: '/home' },
-  { key: 'strategy', icon: 'grid', path: '/strategy' },
-  { key: 'crew', icon: 'network', path: '/agent' },
-  { key: 'history', icon: 'layers', path: '/history' },
+  { key: 'money', icon: 'home', solid: 'home', path: '/home' },
+  { key: 'strategy', icon: 'grid', solid: 'plant', path: '/strategy' },
+  { key: 'crew', icon: 'network', solid: 'crew', path: '/agent' },
+  { key: 'history', icon: 'layers', solid: 'receipt', path: '/history' },
 ].map((entry) => ({ ...entry, label: routeLabel(entry.path) }))
 
-const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
+const OPEN_ACCOUNT_EVENT = 'vf:open-account'
+
+const Sidebar = ({
+  extended,
+  onToggle,
+  agentCount = 0,
+  personas,
+  balances = [],
+  walletConnected = false,
+  walletLabel = '',
+  connecting = false,
+  onConnect,
+  theme = 'auto',
+}) => {
   const navigate = useNavigate()
   const location = useLocation()
   const [moreOpen, setMoreOpen] = React.useState(false)
   const activePath = getSidebarPath(location.pathname)
+
+  const navRef = React.useRef(null)
+  useSlidingPill(navRef, `${activePath}:${extended}`, '.sb-item[aria-current="page"]')
 
   const moreButton = React.useRef(null)
   const morePanel = React.useRef(null)
@@ -227,16 +253,30 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
     navigate(path)
   }
 
+  const openCrew = () => go('/agent')
+  const openAccount = () => window.dispatchEvent(new Event(OPEN_ACCOUNT_EVENT))
+
   return (
     <nav
+      ref={navRef}
       className="sidebar"
       aria-label="Primary navigation"
       data-pocket-sidebar
       data-pocket-primary-nav
     >
       <div className="sb-logo">
-        <BrandLockup variant="compact" className="sb-logo-mark" />
+        <BrandLockup variant="compact" tone={theme} className="sb-logo-mark" />
         <span className="sb-logo-text">Vibing Farmer</span>
+        <button
+          type="button"
+          className="sb-toggle"
+          onClick={onToggle}
+          data-tip={extended ? undefined : 'Expand sidebar'}
+          aria-label={extended ? 'Collapse sidebar' : 'Expand sidebar'}
+          aria-expanded={extended}
+        >
+          <Icon name={extended ? 'panelLeftClose' : 'panelLeftOpen'} size={18} />
+        </button>
       </div>
       {WORKSPACE_ROUTES.map((it) => {
         // Fix round 1, F6: the button's own `aria-label` already wins the accessible-name
@@ -251,12 +291,12 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
           <button
             key={it.key}
             className={`sb-item ${activePath === it.path ? 'active' : ''}`}
-            title={it.label}
+            data-tip={it.label}
             aria-label={accessibleLabel}
             aria-current={activePath === it.path ? 'page' : undefined}
             onClick={() => go(it.path)}
           >
-            <Icon name={it.icon} />
+            <SolidIcon name={it.solid} size={22} />
             <span className="sb-label">{it.label}</span>
             {hasBadge && (
               <span className="sb-badge" aria-hidden="true">
@@ -266,41 +306,57 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
           </button>
         )
       })}
+      {walletConnected && balances.length > 0 && (
+        <section className="sb-balances" aria-labelledby="sb-balances-heading">
+          <h2 id="sb-balances-heading">USDC balances</h2>
+          <ul>
+            {balances.map((row) => (
+              <li key={row.key}>
+                {/* The whole row opens where that money can be managed. */}
+                <button type="button" onClick={row.key === 'wallet' ? openAccount : openCrew}>
+                  <span>{row.label}</span>
+                  <span className="sb-balance-value">{row.value ?? 'Unavailable'}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <div className="sb-spacer" style={{ flex: 1 }} />
 
       <div className="sb-footer">
         <button
           type="button"
           className="sb-item sb-secondary"
-          title="Risks"
+          data-tip="Risks"
           aria-label="Risks"
           aria-current={activePath === '/risks' ? 'page' : undefined}
           onClick={() => go('/risks')}
         >
-          <Icon name="shield" />
+          <SolidIcon name="shield" size={18} />
           <span className="sb-label">Risks</span>
         </button>
         <button
           type="button"
           className="sb-item sb-secondary"
-          title="Settings"
+          data-tip="Settings"
           aria-label="Open Settings page"
           aria-current={activePath === '/settings' ? 'page' : undefined}
           onClick={() => go('/settings')}
         >
-          <Icon name="settings" />
+          <SolidIcon name="settings" size={18} />
           <span className="sb-label">Settings</span>
         </button>
         <a
           className="sb-item sb-secondary"
-          title="Docs"
+          data-tip="Docs"
           aria-label="Docs"
           href={DOCS_URL}
           target="_blank"
           rel="noreferrer noopener"
           onClick={() => setMoreOpen(false)}
         >
-          <Icon name="layers" />
+          <SolidIcon name="book" size={18} />
           <span className="sb-label">Docs</span>
         </a>
         <button
@@ -334,22 +390,27 @@ const Sidebar = ({ extended, onToggle, agentCount = 0 }) => {
           </button>
         </div>
       )}
-      <button
-        className="sb-item sb-toggle"
-        onClick={onToggle}
-        title={extended ? 'Collapse sidebar' : 'Expand sidebar'}
-        aria-label={extended ? 'Collapse sidebar' : 'Expand sidebar'}
-        aria-expanded={extended}
-      >
-        <Icon name={extended ? 'panelLeftClose' : 'panelLeftOpen'} />
-        <span className="sb-label">{extended ? 'Collapse' : 'Expand'}</span>
-      </button>
+      <WalletPocket
+        personas={personas}
+        connected={walletConnected}
+        walletLabel={walletLabel}
+        connecting={connecting}
+        onConnect={onConnect}
+        onOpenCrew={openCrew}
+        onOpenAccount={openAccount}
+      />
+      <RailTip containerRef={navRef} />
     </nav>
   )
 }
 
 /* ---------- Top bar — minimal, no chip soup ---------- */
 const NOOP = () => {}
+
+const THEME_OPTIONS = [
+  { id: 'day-field', label: 'Light', icon: 'sun' },
+  { id: 'forest', label: 'Dark', icon: 'moon' },
+]
 
 // Cross-workstream contract with src/design/networks.js: the shell names the mainnet row even
 // though nothing is deployed there yet, so the id falls back to the literal if this file ever
@@ -365,7 +426,15 @@ const MAINNET_LABEL = MAINNET_META.id ? MAINNET_META.label : 'Stellar mainnet'
 const TESTNET_META = getNetworkMeta(NETWORK_IDS.STELLAR_TESTNET)
 const TESTNET_LABEL = TESTNET_META.label
 
-function QuickActions({ onReset, resetDisabled, onConnect, connected, onOpenSettings }) {
+function QuickActions({
+  onReset,
+  resetDisabled,
+  onConnect,
+  connected,
+  onOpenSettings,
+  theme,
+  onThemeChange,
+}) {
   const navigate = useNavigate()
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState('')
@@ -408,6 +477,13 @@ function QuickActions({ onReset, resetDisabled, onConnect, connected, onOpenSett
       icon: 'external',
       run: () => window.open(DOCS_URL, '_blank', 'noopener,noreferrer'),
     },
+    ...(onThemeChange
+      ? [
+          theme === 'forest'
+            ? { label: 'Use light theme', icon: 'contrast', run: () => onThemeChange('day-field') }
+            : { label: 'Use dark theme', icon: 'contrast', run: () => onThemeChange('forest') },
+        ]
+      : []),
   ].filter(({ label }) => label.toLowerCase().includes(query.trim().toLowerCase()))
   const active = Math.min(index, commands.length - 1)
   function select(command) {
@@ -503,6 +579,8 @@ const TopBar = ({
   walletAddress = '',
   walletLabel = '',
   notifications = null,
+  theme = 'day-field',
+  onThemeChange,
   onConnect = NOOP,
   onDisconnect = NOOP,
   onOpenSettings,
@@ -545,11 +623,23 @@ const TopBar = ({
     return () => document.removeEventListener('pointerdown', handlePointerDown)
   }, [])
 
+  // The sidebar's wallet pocket opens this same panel, so there is one account surface, not two.
+  React.useEffect(() => {
+    const openAccount = () => {
+      accountRef.current?.setAttribute('open', '')
+      accountRef.current?.querySelector('summary')?.focus()
+    }
+    window.addEventListener(OPEN_ACCOUNT_EVENT, openAccount)
+    return () => window.removeEventListener(OPEN_ACCOUNT_EVENT, openAccount)
+  }, [])
+
   // The account panel's nav list: Settings / Developers / Documentation are identical
   // rows in the connected and the disconnected panel; only Log out depends on having a wallet --
   // one definition, so the two states cannot drift apart. Each row's trailing mark says where it
   // goes: a chevron for an in-app page, the current value for a toggle, an arrow for a new tab.
   const networkHeadingId = React.useId()
+  const themeRef = React.useRef(null)
+  useSlidingPill(themeRef, theme, '[aria-pressed="true"]')
   const accountActions = (
     <div className="header-wallet-actions header-wallet-nav">
       <button
@@ -582,6 +672,21 @@ const TopBar = ({
         Documentation
         <Icon name="external" className="header-wallet-action-trail" />
       </a>
+      {onThemeChange && (
+        <div ref={themeRef} className="vf-theme" role="group" aria-label="Appearance">
+          {THEME_OPTIONS.map(({ id, label, icon }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={theme === id}
+              onClick={() => onThemeChange(id)}
+            >
+              <SolidIcon name={icon} size={16} />
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
       {walletConnected && (
         <button
           type="button"
@@ -607,7 +712,7 @@ const TopBar = ({
           <strong>{routeLabel(pathname) || 'Vibing Farmer'}</strong>
         </span>
         <span className="vf-mobile-logo">
-          <BrandLockup variant="compact" />
+          <BrandLockup variant="compact" tone={theme} />
         </span>
       </div>
       <div className="topbar-right">
@@ -617,6 +722,8 @@ const TopBar = ({
           onConnect={onConnect}
           connected={walletConnected}
           onOpenSettings={onOpenSettings}
+          theme={theme}
+          onThemeChange={onThemeChange}
         />
         {notifications}
         {/* 2026-08-02 polish (audit item #8): there used to be TWO icon buttons here that both

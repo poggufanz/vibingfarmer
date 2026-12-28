@@ -295,7 +295,7 @@ describe('Strategy a11y -- focus follows a stage change but never a same-stage b
       />
     )
     expect(document.activeElement.tagName).toBe('H2')
-    expect(document.activeElement.textContent).toBe('How much do you want to put to work?')
+    expect(document.activeElement.textContent).toBe('Deposit settings')
   })
 
   it('never moves focus on the very first mount (nothing to transition FROM yet)', () => {

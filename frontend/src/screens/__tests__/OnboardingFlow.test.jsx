@@ -1,240 +1,145 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { normalizeAmount } from '../../design/pocket-crew-foundation.js'
-import { fetchDeFiLlamaVaults } from '../../strategy/defiLlama.js'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { axe } from 'vitest-axe'
+import * as axeMatchers from 'vitest-axe/matchers'
 import OnboardingFlow from '../OnboardingFlow.jsx'
 
-vi.mock('../../strategy/defiLlama.js', () => ({
-  fetchDeFiLlamaVaults: vi.fn(() => Promise.resolve([])),
-}))
+expect.extend(axeMatchers)
 
-vi.mock('../../history/apyHistory.js', () => ({
-  fetchApyHistoryBatch: vi.fn(() => Promise.resolve({})),
-}))
+const ADDRESS = `G${'A'.repeat(55)}`
 
-const CHECKED_AT = '2026-08-11T00:00:00.000Z'
-const AMOUNT = Object.freeze({ token: 'USDC', units: '1234500', decimals: 6 })
-
-const vault = Object.freeze({
-  name: 'Vibing Farmer Autofarm',
-  protocol: 'blend-usdc',
-  apy: 4.8,
-  poolId: null,
-})
-
-const liveVault = Object.freeze({
-  ...vault,
-  source: 'defiLlama',
-  dataFetchedAt: CHECKED_AT,
-})
-
-const fallbackVault = Object.freeze({
-  ...vault,
-  source: 'fallback',
-})
-
-function readResult(state, overrides = {}) {
-  return Object.freeze({
-    fact: Object.freeze({
-      state,
-      value: ['unavailable', 'error', 'empty'].includes(state) ? null : AMOUNT,
-      source: state === 'unavailable' ? null : 'DeFiLlama',
-      checkedAt: state === 'unavailable' ? null : CHECKED_AT,
-      staleAfterMs: 21600000,
-    }),
-    vaults: Object.freeze([vault]),
-    histories: Object.freeze({}),
-    ...overrides,
-  })
+function setup(props = {}) {
+  const handlers = {
+    onConnect: vi.fn(),
+    onOpenWallet: vi.fn(),
+    onUseFaucet: vi.fn(),
+    onComplete: vi.fn(),
+  }
+  const view = render(
+    <OnboardingFlow
+      connected={false}
+      funding={{ status: 'idle', message: '' }}
+      {...handlers}
+      {...props}
+    />
+  )
+  return { ...handlers, view, props: { ...handlers, ...props } }
 }
 
-describe('OnboardingFlow', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
+const button = (name) => screen.getByRole('button', { name })
+const currentStep = () =>
+  screen.getByRole('list', { name: 'Getting started' }).querySelector('[aria-current="step"]')
 
+describe('OnboardingFlow', () => {
+  beforeEach(() => vi.clearAllMocks())
   afterEach(cleanup)
 
-  it.each(['loading', 'current', 'stale', 'empty', 'partial', 'error', 'unavailable'])(
-    'shows a calm Stellar/Blend identity and %s read state',
-    (state) => {
-      render(
-        <OnboardingFlow
-          connected={false}
-          onConnect={() => {}}
-          onComplete={() => {}}
-          onboardingRead={readResult(state)}
-        />
-      )
-
-      expect(screen.getAllByText('Stellar testnet').length).toBeGreaterThan(0)
-      expect(screen.getAllByText('Autofarm Vault').length).toBeGreaterThan(0)
-      expect(screen.getAllByText('Blend Capital v2').length).toBeGreaterThan(0)
-      expect(document.querySelector(`[data-fact-state="${state}"]`)).toBeTruthy()
-      expect(screen.getByRole('status')).toBeTruthy()
-      expect(screen.queryByText(/Source/i)).toBeNull()
-      expect(screen.queryByText(/Checked at/i)).toBeNull()
-      expect(screen.queryByText(/Technical details/i)).toBeNull()
-      expect(screen.queryByText(/Ethereum/i)).toBeNull()
-      expect(screen.queryByText(/0\.0%/)).toBeNull()
-      expect(screen.queryByText(/Live vault rates/i)).toBeNull()
-      expect(screen.queryByText(/4\.8/)).toBeNull()
-    }
-  )
-
-  it.each([
-    ['loading', 'Checking route'],
-    ['unavailable', 'Rates unavailable'],
-  ])('does not label seed catalog rows with provenance during a %s read', (state, label) => {
-    render(
-      <OnboardingFlow
-        connected={false}
-        onConnect={() => {}}
-        onComplete={() => {}}
-        onboardingRead={readResult(state)}
-      />
-    )
-    expect(screen.queryByText('Source-backed read')).toBeNull()
-    expect(screen.getAllByText(label).length).toBeGreaterThan(0)
+  it('opens on the connect step and says connecting grants no access', () => {
+    setup()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Connect your wallet')
+    expect(currentStep().textContent).toMatch(/Connect wallet/)
+    expect(screen.getByText('Stellar testnet')).toBeTruthy()
+    expect(
+      screen.getByText('Connecting a wallet doesn’t give agents access to your funds.')
+    ).toBeTruthy()
   })
 
-  it('keeps APY unavailable when the supplied fact is unavailable', () => {
-    const unavailable = readResult('unavailable', {
-      venue: {
-        venueKind: 'stellar-live',
-        chain: 'stellar',
-        yield: {
-          state: 'live',
-          apy: 9.9,
-          source: 'untrusted fixture',
-          asOf: CHECKED_AT,
-          checkedAt: CHECKED_AT,
-        },
-      },
-    })
-
-    render(
-      <OnboardingFlow
-        connected={false}
-        onConnect={() => {}}
-        onComplete={() => {}}
-        onboardingRead={unavailable}
-      />
-    )
-
-    expect(screen.getAllByText(/Unavailable/i).length).toBeGreaterThan(0)
-    expect(screen.queryByText(/9\.9/)).toBeNull()
-    expect(screen.queryByText(/untrusted fixture/i)).toBeNull()
+  it('makes no yield, provenance, or balance claim before a wallet is connected', () => {
+    setup()
+    expect(document.body.textContent).not.toMatch(/\d\s*%|APY|Source|Checked at|Freshness|0 USDC/i)
   })
 
-  it('preserves connect, screen order, skip, and completion callbacks', () => {
-    const onConnect = vi.fn()
-    const onComplete = vi.fn()
-    const props = {
-      connected: false,
-      onConnect,
-      onComplete,
-      onboardingRead: readResult('unavailable'),
-    }
-    const view = render(<OnboardingFlow {...props} />)
-
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Your USDC can earn yield.')
-    fireEvent.click(screen.getByRole('button', { name: 'Connect wallet' }))
+  it('routes both wallet choices and never requests funds without a recipient', () => {
+    const { onConnect, onOpenWallet, onUseFaucet } = setup()
+    fireEvent.click(button('Connect wallet'))
     expect(onConnect).toHaveBeenCalledTimes(1)
+    fireEvent.click(button('Open VF Wallet'))
+    expect(onOpenWallet).toHaveBeenCalledTimes(1)
 
-    view.rerender(<OnboardingFlow {...props} connected />)
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('How Vibing Farmer works')
-    expect(screen.queryByRole('button', { name: 'Connect wallet' })).toBeNull()
+    fireEvent.click(button('Use faucet'))
+    expect(onUseFaucet).not.toHaveBeenCalled()
+    expect(onConnect).toHaveBeenCalledTimes(2)
+  })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Skip intro' }))
+  it('lets a visitor explore without a wallet', () => {
+    const { onComplete } = setup()
+    fireEvent.click(button('Explore without a wallet'))
     expect(onComplete).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the testnet funding step when the app provides a faucet action', () => {
-    render(
+  it('blocks repeat connection attempts while one is pending', () => {
+    setup({ connecting: true })
+    for (const name of ['Connecting…', 'Open VF Wallet', 'Use faucet', 'Explore without a wallet'])
+      expect(button(name).disabled, name).toBe(true)
+  })
+
+  it('announces a failed connection and keeps the retry available', () => {
+    setup({ connectError: 'Wallet connection didn’t finish. Unlock your wallet and try again.' })
+    expect(screen.getByRole('alert').textContent).toMatch(/didn’t finish/)
+    expect(button('Connect wallet').disabled).toBe(false)
+  })
+
+  it('moves to the funding step after connecting and moves focus to its heading', () => {
+    const { view, props } = setup()
+    view.rerender(
       <OnboardingFlow
+        {...props}
         connected
-        walletAddress={`G${'A'.repeat(55)}`}
-        onConnect={() => {}}
-        onComplete={() => {}}
-        onUseFaucet={() => {}}
+        walletAddress={ADDRESS}
         funding={{ status: 'idle', message: '' }}
-        onboardingRead={readResult('unavailable')}
+        walletBalanceUnits={{ state: 'known', units: 12_5000000n }}
       />
     )
+    const heading = screen.getByRole('heading', { level: 1, name: 'Add testnet USDC' })
+    expect(document.activeElement).toBe(heading)
+    expect(currentStep().textContent).toMatch(/Fund wallet/)
+    expect(screen.getByText(ADDRESS)).toBeTruthy()
+    expect(screen.getByText('12.5 USDC')).toBeTruthy()
 
-    expect(screen.getByRole('heading', { name: 'Add testnet USDC' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Open VF Wallet' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Use faucet' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'I already have testnet USDC' })).toBeTruthy()
+    fireEvent.click(button('Use faucet'))
+    expect(props.onUseFaucet).toHaveBeenCalledTimes(1)
+    fireEvent.click(button('Continue to Overview'))
+    expect(props.onComplete).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps the injected amount canonical at the presentation boundary', () => {
-    const input = readResult('current')
-    render(
-      <OnboardingFlow
-        connected={false}
-        onConnect={() => {}}
-        onComplete={() => {}}
-        onboardingRead={input}
-      />
-    )
+  it.each([
+    [{ state: 'loading', units: null }, 'Checking…'],
+    [{ state: 'unavailable', units: null }, 'Unavailable'],
+    [undefined, 'Unavailable'],
+  ])('never turns an unread balance into zero: %o', (walletBalanceUnits, label) => {
+    setup({ connected: true, walletAddress: ADDRESS, walletBalanceUnits })
+    expect(document.querySelector('.onb-balance strong').textContent).toBe(label)
+  })
 
-    expect(normalizeAmount(input.fact.value)).toEqual({
-      token: 'USDC',
-      units: '1234500',
-      decimals: 6,
+  it('holds the flow while a transfer is pending', () => {
+    setup({
+      connected: true,
+      walletAddress: ADDRESS,
+      funding: { status: 'pending', message: 'Waiting for the testnet transfer to confirm…' },
     })
+    expect(screen.getByRole('status').textContent).toMatch(/Waiting/)
+    expect(button('Requesting…').disabled).toBe(true)
+    expect(button('Continue to Overview').disabled).toBe(true)
   })
 
-  it('derives a source-backed Fact envelope from the production DeFiLlama settlement', async () => {
-    const fetchVaults = vi.mocked(fetchDeFiLlamaVaults)
-    fetchVaults.mockResolvedValueOnce([liveVault])
-
-    render(<OnboardingFlow connected={false} onConnect={() => {}} onComplete={() => {}} />)
-
-    await waitFor(() => {
-      expect(document.querySelector('[data-fact-state="current"]')).toBeTruthy()
-    })
-    expect(screen.getByText(/Vault route ready/i)).toBeTruthy()
-    expect(screen.queryByText('defiLlama')).toBeNull()
-    expect(screen.queryByText(CHECKED_AT)).toBeNull()
-    expect(fetchVaults).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps the production fallback settlement unavailable instead of presenting it as current', async () => {
-    const fetchVaults = vi.mocked(fetchDeFiLlamaVaults)
-    fetchVaults.mockResolvedValueOnce([fallbackVault])
-
-    render(<OnboardingFlow connected={false} onConnect={() => {}} onComplete={() => {}} />)
-
-    await waitFor(() => {
-      expect(document.querySelector('[data-fact-state="unavailable"]')).toBeTruthy()
-    })
-    expect(screen.queryByText(/Verified from/i)).toBeNull()
-    expect(screen.queryByText(/Checked at:\s*\S+/i)).toBeNull()
-    expect(screen.queryByText('Source-backed read')).toBeNull()
-    expect(screen.getByText('Rates unavailable')).toBeTruthy()
-  })
-
-  it('renders APY only for a nested live execution-venue yield record', async () => {
-    const fetchVaults = vi.mocked(fetchDeFiLlamaVaults)
-    fetchVaults.mockResolvedValueOnce([
-      {
-        name: 'Live execution venue',
-        protocol: 'blend-usdc',
-        apy: 4.8,
-        yield: { state: 'live', apy: 6.2, asOf: Date.now() },
-        poolId: null,
+  it('announces a faucet failure and shows when it can be retried', () => {
+    setup({
+      connected: true,
+      walletAddress: ADDRESS,
+      funding: {
+        status: 'error',
+        message: 'Too many faucet requests.',
+        retryAt: Date.now() + 90_000,
       },
-    ])
+    })
+    expect(screen.getByRole('alert').textContent).toBe('Too many faucet requests.')
+    expect(button('Retry in 2m').disabled).toBe(true)
+    expect(button('Continue to Overview').disabled).toBe(false)
+  })
 
-    render(<OnboardingFlow connected={false} onConnect={() => {}} onComplete={() => {}} />)
-
-    expect(await screen.findByText('Live execution venue')).toBeTruthy()
-    await waitFor(() => expect(screen.getByText('Live execution venue')).toBeTruthy())
-    expect(screen.queryByText('6.2% APY')).toBeNull()
-    expect(screen.queryByText('4.8% APY')).toBeNull()
+  it.each([false, true])('has no axe violations when connected is %s', async (connected) => {
+    const { view } = setup({ connected, walletAddress: connected ? ADDRESS : undefined })
+    expect(await axe(view.container)).toHaveNoViolations()
   })
 })

@@ -99,7 +99,7 @@ describe('HistoryPanel', () => {
         <HistoryPanel
           connectedAddress={null}
           pnlLedger={{
-            realizedPnlDisplay: '+2 USDC',
+            realizedPnlUnits: '20000000',
             principalUnavailable: true,
             coverage: { status: 'partial' },
           }}
@@ -113,6 +113,48 @@ describe('HistoryPanel', () => {
     expect(within(summary).getByText('Coverage: partial')).toBeTruthy()
     expect(within(summary).getByText('Unavailable')).toBeTruthy()
   })
+
+  it('shows the signed realized PnL once ledger coverage is complete', () => {
+    render(
+      <MemoryRouter>
+        <HistoryPanel
+          connectedAddress={null}
+          pnlLedger={{
+            realizedPnlUnits: '20000000',
+            principalRemainingUnits: '500000000',
+            principalUnavailable: false,
+            coverage: { status: 'complete' },
+          }}
+        />
+      </MemoryRouter>
+    )
+
+    const summary = screen.getByText('Realized PnL').closest('.history-pnl-summary')
+    expect(within(summary).getByText('+2 USDC')).toBeTruthy()
+    expect(within(summary).queryByText('Unavailable')).toBeNull()
+  })
+
+  it('leaves Base out of the tabs and keyboard order for a Stellar-only wallet', () => {
+    render(
+      <MemoryRouter>
+        <HistoryPanel
+          connectedAddress="GOWNER"
+          historyRead={readResult('current')}
+          showBase={false}
+        />
+      </MemoryRouter>
+    )
+
+    const tabs = screen.getAllByRole('tab')
+    expect(tabs).toHaveLength(4)
+    expect(tabs.some((tab) => /base/i.test(tab.textContent))).toBe(false)
+    expect(screen.queryByText('Base custody')).toBeNull()
+    tabs[0].focus()
+    fireEvent.keyDown(tabs[0], { key: 'ArrowRight' })
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true')
+    expect(document.activeElement).toBe(tabs[1])
+  })
+
   beforeEach(() => vi.clearAllMocks())
   afterEach(() => {
     cleanup()

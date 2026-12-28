@@ -18,7 +18,8 @@
 // Hardened BaseExitSweeper checks YieldRouter.knownPool, not the owner-revocable new-deposit
 // allowlist. A pool disabled after deposit therefore remains sweepable; the preview names the
 // known target set it was given without reviving the obsolete "disabled pools are skipped" copy.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useSlidingPill } from '../../ui/useSlidingPill.js'
 import { Dialog, StatusNotice, VenueTruth } from '../pocket/Primitives.jsx'
 import { NetworkRoute } from '../pocket/NetworkIdentity.jsx'
 import {
@@ -251,6 +252,8 @@ export function WithdrawDialog({
       ? 'Base position data could not be verified. Withdrawal is disabled until every position is read again.'
       : null
   const effectiveMode = mode === 'base' && (baseUnavailable || !hasBaseHistory) ? 'full' : mode
+  const tabsRef = useRef(null)
+  useSlidingPill(tabsRef, `${open}:${effectiveMode}`, '[aria-selected="true"]')
 
   const fullPlan = useMemo(
     () =>
@@ -364,7 +367,7 @@ export function WithdrawDialog({
       className="pc-money-dialog"
       open={open}
       title="Withdraw"
-      description="Review exactly what this withdraws before you confirm. Nothing moves until you do."
+      description="Nothing moves until you confirm."
       onClose={closeIfSafe}
       actions={
         <>
@@ -429,7 +432,7 @@ export function WithdrawDialog({
           <p>{safeMoneyCopy(error)}</p>
         </StatusNotice>
       )}
-      <div role="tablist" aria-label="Withdraw mode">
+      <div ref={tabsRef} className="ui-segmented" role="tablist" aria-label="Withdraw mode">
         <button
           type="button"
           role="tab"
@@ -450,7 +453,7 @@ export function WithdrawDialog({
           disabled={pending}
           onClick={() => setMode('partial')}
         >
-          Partial (one agent)
+          One agent
         </button>
         {hasBaseHistory && (
           <button
@@ -465,7 +468,7 @@ export function WithdrawDialog({
               if (!baseUnavailable) setMode('base')
             }}
           >
-            Base full unwind
+            Base
           </button>
         )}
       </div>
@@ -576,32 +579,37 @@ export function WithdrawDialog({
           )}
           {fullPlan?.ok && (
             <>
-              <p>{safeMoneyCopy(feeModelCopy(fullPlan.model))}</p>
-              <p>{safeMoneyCopy(confirmationsCopy(fullPlan.expectedConfirmations))}</p>
-              {fullPlan.limitation && <p>{safeMoneyCopy(fullPlan.limitation)}</p>}
-              <p>
-                Known amount across every target agent:{' '}
-                {knownTotal != null
-                  ? `${unitsToDisplay(knownTotal.toString(), knownDecimals)} ${knownToken}`
-                  : 'Unavailable'}
-                . Sent to {shortAddr(account?.address)}.
-              </p>
-              <p>
-                Revoke/stop access is not withdrawal. It only stops future access; use withdraw to
-                return money.
-              </p>
-              <ul aria-label="Agents in this exit">
+              <div className="pc-withdraw-total">
+                <p>You get back</p>
+                <strong>
+                  {knownTotal != null
+                    ? `${unitsToDisplay(knownTotal.toString(), knownDecimals)} ${knownToken}`
+                    : 'Unavailable'}
+                </strong>
+                <p>Sent to {shortAddr(account?.address)}.</p>
+              </div>
+              <ul className="ui-rows" aria-label="Agents in this exit">
                 {fullPlan.targets.map((t) => (
-                  <li key={t.address}>
-                    {shortAddr(t.address)}: {targetStateLabel(t.state)}
+                  <li key={t.address} className="ui-row">
+                    <span className="ui-row-title">{shortAddr(t.address)}</span>
+                    <span className="ui-row-value">{targetStateLabel(t.state)}</span>
                   </li>
                 ))}
               </ul>
-              <p>
-                If part of this fails partway, we never assume the rest is done or the position is
-                zero. We recheck the real chain balance before calling it complete, and the parts
-                that already succeeded stay succeeded.
-              </p>
+              <p>{safeMoneyCopy(confirmationsCopy(fullPlan.expectedConfirmations))}</p>
+              <p>{safeMoneyCopy(feeModelCopy(fullPlan.model))}</p>
+              {fullPlan.limitation && <p>{safeMoneyCopy(fullPlan.limitation)}</p>}
+              <details className="ui-details">
+                <summary>If something fails partway</summary>
+                <p>
+                  We never assume the rest is done or the position is zero. We check the chain again
+                  before calling it complete, and the parts that succeeded stay succeeded.
+                </p>
+                <p>
+                  Revoke/stop access is not withdrawal. It only stops future access; use withdraw to
+                  return money.
+                </p>
+              </details>
             </>
           )}
           {progress && (
@@ -623,7 +631,7 @@ export function WithdrawDialog({
           hidden={effectiveMode !== 'partial'}
         >
           <p>Withdraw an exact amount from one agent. The rest keeps farming.</p>
-          <div role="radiogroup" aria-label="Choose agent">
+          <div className="pc-withdraw-agents" role="radiogroup" aria-label="Choose agent">
             {agents.length === 0 && <p>No agents available for partial withdraw.</p>}
             {agents.map((agent, i) => {
               const avail = stellarVaultAvailable(agent)
@@ -643,15 +651,21 @@ export function WithdrawDialog({
                       setAmountInput('')
                     }}
                   />
-                  {shortAddr(agent.address)} (agent {i + 1}):{' '}
-                  {display != null ? `${display} ${canonicalAvail.token} available` : 'Unavailable'}
+                  <span>
+                    {shortAddr(agent.address)} (agent {i + 1}):{' '}
+                  </span>
+                  <strong>
+                    {display != null
+                      ? `${display} ${canonicalAvail.token} available`
+                      : 'Unavailable'}
+                  </strong>
                 </label>
               )
             })}
           </div>
 
           {chosenAgent && (
-            <div>
+            <div className="pc-withdraw-amount">
               <label htmlFor="withdraw-dialog-amount">Amount</label>
               <input
                 id="withdraw-dialog-amount"
