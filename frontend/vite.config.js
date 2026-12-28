@@ -12,6 +12,7 @@ import onrampSessionProxy from './api/onramp-session.js'
 import vfCrossProxy from './api/vf-cross.js'
 import { withJsonBody } from './api/_viteAdapter.js'
 import agentIndexViteUnavailable from './api/agent-index-vite-unavailable.js'
+import harnessRoute from './api/harness.js'
 
 const vfCrossViteProxy = withJsonBody(vfCrossProxy)
 const vfViteProxy = withJsonBody(vfRouter)
@@ -20,6 +21,7 @@ const searchViteProxy = withJsonBody(searchProxy)
 const stellarRelayViteProxy = withJsonBody(stellarRelayProxy)
 const faucetViteProxy = withJsonBody(faucetProxy)
 const onrampSessionViteProxy = withJsonBody(onrampSessionProxy)
+const harnessViteProxy = withJsonBody(harnessRoute)
 
 // Connect strips the mounted `/api/agent-index` prefix before invoking this middleware. The
 // browser imports the pure recovery decision module at `/api/agent-index/recovery.js`, so allow
@@ -124,6 +126,7 @@ export default defineConfig(({ mode }) => {
       if (devApiTarget) return
       s.middlewares.use('/api/vf-cross', vfCrossViteProxy)
       s.middlewares.use('/api/agent-index', agentIndexViteUnavailableMiddleware)
+      s.middlewares.use('/api/harness', harnessViteProxy)
       s.middlewares.use('/api/vf', vfViteProxy)
       s.middlewares.use('/api/ai', aiViteProxy)
       s.middlewares.use('/api/search', searchViteProxy)
@@ -134,6 +137,7 @@ export default defineConfig(({ mode }) => {
     configurePreviewServer(s) {
       s.middlewares.use('/api/vf-cross', vfCrossViteProxy)
       s.middlewares.use('/api/agent-index', agentIndexViteUnavailableMiddleware)
+      s.middlewares.use('/api/harness', harnessViteProxy)
       s.middlewares.use('/api/vf', vfViteProxy)
       s.middlewares.use('/api/ai', aiViteProxy)
       s.middlewares.use('/api/search', searchViteProxy)
