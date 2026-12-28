@@ -21,6 +21,18 @@ afterEach(() => {
 })
 
 describe('settingsStore string persistence', () => {
+  it('bounds monitor thresholds on both load and save', () => {
+    localStorage.setItem(SETTINGS_KEYS.apyDriftThreshold, '-1')
+    localStorage.setItem(SETTINGS_KEYS.varBreachThreshold, '999')
+    expect(loadSettings()).toMatchObject({ apyDriftThreshold: 1, varBreachThreshold: 50 })
+    saveSetting('apyDriftThreshold', 30)
+    saveSetting('varBreachThreshold', 0)
+    expect(localStorage.getItem(SETTINGS_KEYS.apyDriftThreshold)).toBe('20')
+    expect(localStorage.getItem(SETTINGS_KEYS.varBreachThreshold)).toBe('5')
+    localStorage.setItem(SETTINGS_KEYS.varBreachThreshold, 'null')
+    expect(loadSettings().varBreachThreshold).toBe(SETTINGS_DEFAULTS.varBreachThreshold)
+  })
+
   it('keeps arbitrary string values as strings, including JSON-looking ones', () => {
     for (const value of ['123', 'true', 'null', '{"a":1}', '0755']) {
       saveSetting('veniceApiKey', value)

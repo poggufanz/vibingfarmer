@@ -18,6 +18,7 @@ import {
   SETTINGS_DEFAULTS,
   t,
 } from '../store/settingsStore.js'
+import { AGENT_LIMITS, MONITOR_LIMITS, boundedNumber } from '../store/settingLimits.js'
 import {
   getHistorySummary,
   clearTransactions,
@@ -39,26 +40,25 @@ import '../components/settings/settings.css'
 
 const short = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '-')
 
-const AGENT_NUMERIC_LIMITS = Object.freeze({
-  harvestMinUsdc: [0, Number.POSITIVE_INFINITY],
-  positionInterval: [1, Number.POSITIVE_INFINITY],
-  apyInterval: [1, Number.POSITIVE_INFINITY],
-  riskInterval: [1, Number.POSITIVE_INFINITY],
-  rewardInterval: [1, Number.POSITIVE_INFINITY],
-  apyDropPct: [0, 100],
-  rebalanceThresholdPct: [0, Number.POSITIVE_INFINITY],
-  maxDrawdownPct: [0, 100],
-})
+// Only export known preferences. New credential fields must stay private by default.
+const EXPORT_AGENT_FIELDS = {
+  ...Object.fromEntries(Object.keys(AGENT_LIMITS).map((key) => [key, 'number'])),
+  autoHarvest: 'boolean',
+  riskMonitoring: 'boolean',
+  emergencyFull: 'boolean',
+  telegramChatId: 'string',
+}
 
-// Agent notification credentials live inside one settings object for runtime use. Keep the
-// non-secret preferences exportable while dropping credentials from the downloaded archive.
 export function sanitizeExportValue(storageKey, rawValue) {
   if (storageKey !== 'yv_agent_settings') return rawValue
   try {
-    const value = JSON.parse(rawValue || '{}')
-    delete value.discordWebhookUrl
-    delete value.telegramToken
-    return JSON.stringify(value)
+    const value = JSON.parse(rawValue)
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+    const preferences = {}
+    for (const [key, type] of Object.entries(EXPORT_AGENT_FIELDS)) {
+      if (typeof value[key] === type) preferences[key] = value[key]
+    }
+    return JSON.stringify(preferences)
   } catch {
     // Never copy an unparseable blob that could contain a credential.
     return null
@@ -144,20 +144,26 @@ const Radio = ({ sel, onClick, title, desc }) => (
     </span>
   </button>
 )
-const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel, min, max }) => {
+const Num = ({ value, onChange, suffix, step = '1', width = 64, ariaLabel, limits }) => {
   const titleId = useContext(RowTitleId)
+  // Preserve an empty or partly typed value while editing. Persist only bounded numbers.
+  const [draft, setDraft] = useState(null)
   return (
     <span className="pc-settings-number-group" data-size={width > 64 ? 'wide' : 'compact'}>
       <input
         type="number"
         className="mono pc-settings-number"
-        value={value}
+        value={draft ?? value}
         step={step}
-        min={min}
-        max={max}
+        min={limits.min}
+        max={limits.max}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabel ? undefined : titleId}
-        onChange={(e) => onChange(e.target.value)}
+        onChange={(e) => {
+          setDraft(e.target.value)
+          if (e.target.value !== '') onChange(boundedNumber(e.target.valueAsNumber, limits, value))
+        }}
+        onBlur={() => setDraft(null)}
       />
       {suffix && <span className="pc-settings-number-suffix">{suffix}</span>}
     </span>
@@ -334,17 +340,8 @@ export default function SettingsPage({
     setS((p) => ({ ...p, [key]: val }))
     saveSetting(key, val)
   }
-  const setAgent = (k, v) => {
-    const limits = AGENT_NUMERIC_LIMITS[k]
-    if (!limits) {
-      setAgentSettings?.((p) => ({ ...p, [k]: v }))
-      return
-    }
-    const value = Number(v)
-    if (!Number.isFinite(value)) return
-    const [min, max] = limits
-    const safeValue = Math.min(max, Math.max(min, value))
-    setAgentSettings?.((p) => ({ ...p, [k]: safeValue }))
+  const setAgent = (key, value) => {
+    setAgentSettings?.((p) => ({ ...p, [key]: value }))
   }
   const customSkill = skillSource === 'user-local' || skillSource === 'user-file'
 
@@ -431,7 +428,8 @@ export default function SettingsPage({
   const exportData = () => {
     const data = {}
     yvKeys().forEach((k) => {
-      if (SECRET_STORAGE_KEYS.has(k)) return
+      // Old versions stored signing material in a per-agent key outside settings.
+      if (SECRET_STORAGE_KEYS.has(k) || k.startsWith('yv_exit_key_')) return
       const safeValue = sanitizeExportValue(k, localStorage.getItem(k))
       if (safeValue != null) data[k] = safeValue
     })
@@ -613,46 +611,48 @@ export default function SettingsPage({
                 desc="Only harvest when unclaimed rewards exceed this. Prevents harvesting small amounts that waste gas."
               >
                 <Num
+                  limits={AGENT_LIMITS.harvestMinUsdc}
                   value={agentSettings.harvestMinUsdc ?? 1}
-                  min="0"
                   step="0.1"
                   suffix="USDC"
-                  onChange={(v) => setAgent('harvestMinUsdc', Number(v))}
+                  onChange={(v) => setAgent('harvestMinUsdc', v)}
                 />
               </Row>
               <Divider />
-              <SubLabel hint="How often the agent reads each signal.">Monitoring cadence</SubLabel>
+              <SubLabel hint="These preferences are saved in this browser. Background checks still run on a fixed schedule.">
+                Preferred check intervals
+              </SubLabel>
               <div className="pc-settings-dials">
                 <Row label="Position check">
                   <Num
+                    limits={AGENT_LIMITS.positionInterval}
                     value={agentSettings.positionInterval ?? 5}
-                    min="1"
                     suffix="min"
-                    onChange={(v) => setAgent('positionInterval', Number(v))}
+                    onChange={(v) => setAgent('positionInterval', v)}
                   />
                 </Row>
                 <Row label="APY check">
                   <Num
-                    value={agentSettings.apyInterval ?? 10}
-                    min="1"
+                    limits={AGENT_LIMITS.apyInterval}
+                    value={agentSettings.apyInterval ?? 2}
                     suffix="min"
-                    onChange={(v) => setAgent('apyInterval', Number(v))}
+                    onChange={(v) => setAgent('apyInterval', v)}
                   />
                 </Row>
                 <Row label="Risk scan">
                   <Num
+                    limits={AGENT_LIMITS.riskInterval}
                     value={agentSettings.riskInterval ?? 15}
-                    min="1"
                     suffix="min"
-                    onChange={(v) => setAgent('riskInterval', Number(v))}
+                    onChange={(v) => setAgent('riskInterval', v)}
                   />
                 </Row>
                 <Row label="Reward check">
                   <Num
+                    limits={AGENT_LIMITS.rewardInterval}
                     value={agentSettings.rewardInterval ?? 5}
-                    min="1"
                     suffix="min"
-                    onChange={(v) => setAgent('rewardInterval', Number(v))}
+                    onChange={(v) => setAgent('rewardInterval', v)}
                   />
                 </Row>
               </div>
@@ -663,11 +663,10 @@ export default function SettingsPage({
                 desc="Alert when vault APY drops more than this % from baseline (your APY at deposit time)."
               >
                 <Num
+                  limits={AGENT_LIMITS.apyDropPct}
                   value={agentSettings.apyDropPct ?? 20}
-                  min="0"
-                  max="100"
                   suffix="%"
-                  onChange={(v) => setAgent('apyDropPct', Number(v))}
+                  onChange={(v) => setAgent('apyDropPct', v)}
                 />
               </Row>
               <Row
@@ -675,11 +674,11 @@ export default function SettingsPage({
                 desc="Propose rebalance when another vault offers this much higher APY than your current position."
               >
                 <Num
+                  limits={AGENT_LIMITS.rebalanceThresholdPct}
                   value={agentSettings.rebalanceThresholdPct ?? 1.5}
-                  min="0"
                   step="0.1"
                   suffix="%"
-                  onChange={(v) => setAgent('rebalanceThresholdPct', Number(v))}
+                  onChange={(v) => setAgent('rebalanceThresholdPct', v)}
                 />
               </Row>
               <Row
@@ -687,26 +686,17 @@ export default function SettingsPage({
                 desc="Alert and trigger high-severity risk when absolute vault drawdown exceeds this threshold."
               >
                 <Num
+                  limits={AGENT_LIMITS.maxDrawdownPct}
                   value={agentSettings.maxDrawdownPct ?? 10.0}
-                  min="0"
-                  max="100"
                   step="0.5"
                   suffix="%"
-                  onChange={(v) => setAgent('maxDrawdownPct', Number(v))}
+                  onChange={(v) => setAgent('maxDrawdownPct', v)}
                 />
               </Row>
               <Divider />
-              <SubLabel hint="Used when RiskWatcher detects a high-severity threat.">
+              <SubLabel hint="If RiskWatcher flags a high risk, you can review the alert and confirm a withdrawal of 100% of the tracked position. Partial emergency withdrawals are unavailable.">
                 Emergency withdraw
               </SubLabel>
-              <div className="pc-settings-choice">
-                <Radio
-                  sel
-                  onClick={() => setAgent('emergencyFull', true)}
-                  title="Full position"
-                  desc="RiskWatcher withdraws 100% of the tracked position because the vault contract does not support partial emergency redemption."
-                />
-              </div>
             </Section>
           )}
 
@@ -731,10 +721,11 @@ export default function SettingsPage({
                     desc="Min % APY drift from last council snapshot to trigger a re-evaluation."
                   >
                     <Num
+                      limits={MONITOR_LIMITS.apyDriftThreshold}
                       value={s.apyDriftThreshold ?? 5}
                       step="1"
                       suffix="%"
-                      onChange={(v) => set('apyDriftThreshold', Number(v))}
+                      onChange={(v) => set('apyDriftThreshold', v)}
                     />
                   </Row>
                   <Row
@@ -742,10 +733,11 @@ export default function SettingsPage({
                     desc="Min % relative VaR change from last council snapshot to trigger a full debate."
                   >
                     <Num
+                      limits={MONITOR_LIMITS.varBreachThreshold}
                       value={s.varBreachThreshold ?? 10}
                       step="1"
                       suffix="%"
-                      onChange={(v) => set('varBreachThreshold', Number(v))}
+                      onChange={(v) => set('varBreachThreshold', v)}
                     />
                   </Row>
                   <Divider />
@@ -1093,7 +1085,7 @@ export default function SettingsPage({
           {tab === 'data' && (
             <Section
               title="Data & Privacy"
-              lede="Everything below lives in this browser only. Export it or clear it at any time."
+              lede="This data stays in your browser. Exports exclude API keys, signing keys, Telegram tokens and Discord webhooks."
             >
               <SubLabel>Stored in this browser</SubLabel>
               {[

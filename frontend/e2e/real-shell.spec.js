@@ -15,6 +15,7 @@
 // These tests therefore navigate the REAL routes. They assert behaviour, not implementation: a
 // route's bottom must be reachable, whatever mechanism gets it there.
 
+import { readFile } from 'node:fs/promises'
 import { test, expect } from '@playwright/test'
 
 // Task 10 (IA remap) fix round 1, F5: `/agent` used to be My Money here (the "1734.4px of /agent"
@@ -242,6 +243,138 @@ test.describe('route identity', () => {
       ).toHaveCount(1)
     })
   }
+})
+
+test.describe('frontend audit regressions', () => {
+  test.beforeEach(async ({ page }) => {
+    await skipFirstVisitGates(page)
+  })
+
+  test('legacy bookmarks preserve the route, query and anchor', async ({ page }) => {
+    await page.goto('/#/strategy')
+    await expect(page).toHaveURL(/\/strategy$/)
+    await expect(page.locator('.pc-route h1')).toHaveText(ROUTE_H1['/strategy'])
+    await page.goto('/#/settings?tab=wallet#base-mandate')
+    await expect(page).toHaveURL(/\/settings\?tab=wallet#base-mandate$/)
+    await expect(page.locator('#base-mandate')).toBeVisible()
+  })
+
+  test('a protocol-relative hash is never used as a bookmark', async ({ page, baseURL }) => {
+    await page.goto('/#//example.invalid')
+    await expect(page).toHaveURL(new URL('/home', baseURL).href)
+  })
+
+  test('developer fallback and keyboard-accessible examples use the current origin', async ({
+    page,
+    baseURL,
+  }) => {
+    await page.goto('/developers/unknown')
+    await expect(page).toHaveURL(/\/developers$/)
+    await expect(
+      page.getByRole('heading', { name: /welcome to the vibing farmer api/i })
+    ).toBeVisible()
+    await page.goto('/developers/docs')
+    const example = page.locator('pre').first()
+    await expect(example).toContainText(new URL('/api/vf/prices', baseURL).href)
+    await expect(example).toHaveAttribute('tabindex', '0')
+    await example.focus()
+    await expect(example).toBeFocused()
+  })
+
+  test.describe('touch navigation', () => {
+    test.use({ hasTouch: true })
+    test('More opens Settings, Risks and Docs on a narrow viewport', async ({ page, context }) => {
+      test.skip(page.viewportSize().width >= 768, 'More is only shown on narrow viewports')
+      await page.goto('/home')
+      const more = page.getByRole('button', { name: 'More', exact: true })
+      const sheet = page.getByRole('dialog', { name: 'More navigation' })
+      for (const label of ['Settings', 'Risks']) {
+        await more.tap()
+        await sheet.getByRole('button', { name: label }).tap()
+        await expect(page).toHaveURL('/' + label.toLowerCase())
+        await expect(sheet).toBeHidden()
+      }
+      await context.route('https://vibingfarmer.gitbook.io/**', (route) =>
+        route.fulfill({ body: 'Docs' })
+      )
+      await more.tap()
+      const [docs] = await Promise.all([
+        page.waitForEvent('popup'),
+        sheet.getByRole('link', { name: 'Docs' }).tap(),
+      ])
+      await expect(docs).toHaveURL('https://vibingfarmer.gitbook.io/vibingfarmer/')
+      await expect(sheet).toBeHidden()
+    })
+  })
+
+  test('the downloaded export omits signing keys and notification credentials', async ({
+    page,
+  }) => {
+    await page.goto('/settings?tab=data')
+    const button = page.getByRole('button', { name: 'Export all data' })
+    await expect(button).toBeVisible()
+    await page.evaluate(() => {
+      localStorage.setItem('yv_exit_key_example', JSON.stringify({ secret: 'fixture-signer' }))
+      localStorage.setItem('yv_venice_api_key', 'fixture-api')
+      localStorage.setItem(
+        'yv_agent_settings',
+        JSON.stringify({
+          telegramToken: 'fixture-notifications',
+          discordWebhookUrl: 'https://example.invalid/fixture-discord',
+          riskInterval: 7,
+        })
+      )
+    })
+    const [download] = await Promise.all([page.waitForEvent('download'), button.click()])
+    const content = await readFile(await download.path(), 'utf8')
+    const data = JSON.parse(content)
+    expect(data).not.toHaveProperty('yv_exit_key_example')
+    expect(data).not.toHaveProperty('yv_venice_api_key')
+    expect(content).not.toMatch(/fixture-(signer|api|notifications|discord)/)
+    expect(JSON.parse(data.yv_agent_settings)).toEqual({ riskInterval: 7 })
+    expect(await page.evaluate(() => localStorage.getItem('yv_exit_key_example'))).toBeTruthy()
+  })
+
+  test('old agent settings are repaired and interval fields can be retyped', async ({ page }) => {
+    await page.addInitScript(() => {
+      if (localStorage.getItem('yv_agent_settings')) return
+      localStorage.setItem(
+        'yv_agent_settings',
+        JSON.stringify({
+          positionInterval: -5,
+          apyInterval: 0,
+          riskInterval: -3,
+          rewardInterval: 6,
+          emergencyFull: false,
+          emergencyPct: 25,
+          apyDropPct: 101,
+          maxDrawdownPct: -5,
+        })
+      )
+    })
+    await page.goto('/settings?tab=agent')
+    const position = page.getByRole('spinbutton', { name: 'Position check' })
+    await expect(position).toHaveValue('1')
+    await expect(page.getByRole('spinbutton', { name: 'APY check' })).toHaveValue('1')
+    await expect(page.getByRole('spinbutton', { name: 'Risk scan' })).toHaveValue('1')
+    await expect(page.getByRole('spinbutton', { name: 'Reward check' })).toHaveValue('6')
+    await expect(page.getByRole('spinbutton', { name: 'APY drop alert' })).toHaveValue('100')
+    await expect(page.getByRole('spinbutton', { name: 'Max drawdown alert' })).toHaveValue('0')
+    await position.fill('-10')
+    await position.blur()
+    await expect(position).toHaveValue('1')
+    await position.clear()
+    await position.pressSequentially('25')
+    await position.blur()
+    await expect(position).toHaveValue('25')
+    await page.reload()
+    await expect(position).toHaveValue('25')
+    const settings = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem('yv_agent_settings'))
+    )
+    expect(settings.emergencyFull).toBe(true)
+    expect(settings).not.toHaveProperty('emergencyPct')
+  })
 })
 
 test.describe('sidebar highlight and wallet pocket', () => {

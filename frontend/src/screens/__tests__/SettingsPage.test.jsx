@@ -104,11 +104,16 @@ describe('SettingsPage route tab handoff', () => {
           telegramToken: 'bot-secret',
           discordWebhookUrl: 'https://secret',
           telegramChatId: '123',
+          newSecret: 'must not leak',
+          positionInterval: { nestedToken: 'must not leak' },
         })
       )
     )
     expect(exported).toEqual({ telegramChatId: '123' })
     expect(sanitizeExportValue('yv_agent_settings', '{broken')).toBeNull()
+    expect(sanitizeExportValue('yv_agent_settings', '["token"]')).toBeNull()
+    expect(sanitizeExportValue('yv_agent_settings', '"token"')).toBeNull()
+    expect(sanitizeExportValue('yv_agent_settings', 'null')).toBeNull()
     expect(sanitizeExportValue('yv_model_preference', 'auto')).toBe('auto')
   })
 
@@ -119,10 +124,10 @@ describe('SettingsPage route tab handoff', () => {
       agentSettings: { emergencyFull: true, emergencyPct: 50 },
       setAgentSettings,
     })
-    expect(screen.getByRole('button', { name: /full position/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /full position/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /^partial$/i })).toBeNull()
     expect(screen.queryByRole('spinbutton', { name: /partial/i })).toBeNull()
-    expect(screen.getByText(/does not support partial emergency redemption/i)).toBeTruthy()
+    expect(screen.getByText(/confirm a withdrawal of 100% of the tracked position/i)).toBeTruthy()
   })
 
   it('shows the canonical Stellar testnet badge in the real Wallet & Network section', () => {

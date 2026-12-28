@@ -13,10 +13,7 @@ function previewRows(preview) {
       ['Network fee', 'Sponsored'],
     ]
   }
-  const amount =
-    preview.amountUsdc === UNAVAILABLE
-      ? UNAVAILABLE
-      : `${preview.amountUsdc} USDC (${preview.pctLabel})`
+  const amount = preview.amountUsdc ? `${preview.amountUsdc} USDC (100%)` : UNAVAILABLE
   return [
     ['From', preview.vaultName],
     ['Amount', amount],
@@ -26,8 +23,9 @@ function previewRows(preview) {
   ]
 }
 
-export default function AgentActionPreview({ preview, onConfirm, onCancel }) {
+export default function AgentActionPreview({ preview, blocker, onConfirm, onCancel }) {
   const confirmRef = useRef(null)
+  const cancelRef = useRef(null)
   if (!preview) return null
   const isWithdraw = preview.kind === 'withdraw'
   return (
@@ -36,20 +34,26 @@ export default function AgentActionPreview({ preview, onConfirm, onCancel }) {
       title={isWithdraw ? 'Withdraw now?' : 'Claim rewards?'}
       description={
         isWithdraw
-          ? 'This uses the access you already gave your agents.'
+          ? 'This withdraws the full tracked position to your wallet.'
           : 'This claims the yield that has built up so far.'
       }
-      initialFocusRef={confirmRef}
+      initialFocusRef={isWithdraw ? cancelRef : confirmRef}
       onClose={onCancel}
       actions={
         <>
-          <button type="button" className="pc-button pc-button--secondary" onClick={onCancel}>
+          <button
+            ref={cancelRef}
+            type="button"
+            className="pc-button pc-button--secondary"
+            onClick={onCancel}
+          >
             Cancel
           </button>
           <button
             ref={confirmRef}
             type="button"
             className="pc-button pc-button--primary"
+            disabled={!!blocker}
             onClick={onConfirm}
           >
             {isWithdraw ? 'Confirm withdraw' : 'Claim rewards'}
@@ -57,6 +61,7 @@ export default function AgentActionPreview({ preview, onConfirm, onCancel }) {
         </>
       }
     >
+      {blocker && <p role="alert">{blocker}</p>}
       <dl className="vf-values" aria-label="Action summary">
         {previewRows(preview).map(([label, value]) => (
           <div key={label}>
