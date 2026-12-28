@@ -125,6 +125,18 @@ describe('Sidebar', () => {
     ).toBe('true')
   })
 
+  it('labels the Prove route in English and marks it current on /prove', () => {
+    render(
+      <MemoryRouter initialEntries={['/prove']}>
+        <Sidebar extended onToggle={() => {}} />
+      </MemoryRouter>
+    )
+    const item = screen.getByRole('button', { name: 'Prove' })
+    expect(item.getAttribute('aria-current')).toBe('page')
+    expect(item.textContent).toContain('Prove')
+    expect(screen.queryByText('Buktikan')).toBeNull()
+  })
+
   it('renders the "Put to work" label routing to /strategy, current when active', () => {
     render(
       <MemoryRouter initialEntries={['/strategy']}>

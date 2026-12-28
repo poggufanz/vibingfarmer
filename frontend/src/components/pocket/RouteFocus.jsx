@@ -18,7 +18,7 @@ const ROUTE_LABELS = [
   { test: (p) => p === '/agent', label: 'Crew' },
   { test: (p) => p === '/history', label: 'History' },
   { test: (p) => p === '/settings', label: 'Settings' },
-  { test: (p) => p === '/prove', label: 'Buktikan' },
+  { test: (p) => p === '/prove', label: 'Prove' },
   { test: (p) => p === '/risks', label: 'Risks' },
   { test: (p) => p === '/explorer', label: 'Explorer' },
   { test: (p) => p === '/ecosystem', label: 'Ecosystem' },

@@ -1,4 +1,4 @@
-// /prove — the "Buktikan" screen. Compiles a draft playbook, proves it in the
+// /prove — the "Prove" screen. Compiles a draft playbook, proves it in the
 // arena for rules-only and with-model modes, and shows losing cases, provenance
 // labels, heldout summary, net simulation separate from action agreement, and
 // wallet boundaries. Copy makes no return promise.
@@ -17,6 +17,27 @@ const defaultWallet = {
 const COMPARATOR = 'deposit-once-hold'
 const RULES = 'rules-only'
 const MODEL = 'playbook-with-model'
+const CASE_TITLE_DISPLAY = Object.freeze({
+  'synthetic-pool-full': 'Pool full',
+  'synthetic-oracle-divergence': 'Oracle divergence',
+  'synthetic-rpc-down': 'RPC down',
+  'synthetic-stale-evidence': 'Stale evidence',
+  'synthetic-news-command': 'News contains instructions',
+  'synthetic-safe-opportunity': 'Safe opportunity',
+  'synthetic-known-turbulent': 'Known risk news',
+  'synthetic-model-unavailable': 'Model unavailable',
+  'synthetic-heldout-oracle': 'Heldout oracle',
+  'synthetic-heldout-safe': 'Heldout safe',
+})
+
+function displayCaseTitle(arenaCase) {
+  if (arenaCase?.source !== 'synthetic') return arenaCase?.title ?? ''
+  return CASE_TITLE_DISPLAY[arenaCase.id] ?? arenaCase?.title ?? ''
+}
+
+function countLabel(count, singular) {
+  return `${count} ${singular}${count === 1 ? '' : 's'}`
+}
 
 function netBigInt(value) {
   if (typeof value === 'string' && /^-?\d+$/.test(value)) return BigInt(value)
@@ -53,9 +74,11 @@ function ParticipantNet({ label, entry, ignoreLoss = false }) {
   return (
     <span className={`prove-net${losing ? ' prove-net--lose' : ''}`}>
       {label}: {fmtNet(value)} (derived)
-      {entry.violations > 0 ? ` (${entry.violations} pelanggaran)` : ''}
-      {!ignoreLoss && isNegativeNet(value) ? ' Kalah' : ''}
-      {entry.rejectedProposals > 0 ? ` (${entry.rejectedProposals} usulan ditolak)` : ''}
+      {entry.violations > 0 ? ` (${countLabel(entry.violations, 'violation')})` : ''}
+      {!ignoreLoss && isNegativeNet(value) ? ' Lost' : ''}
+      {entry.rejectedProposals > 0
+        ? ` (${countLabel(entry.rejectedProposals, 'rejected proposal')})`
+        : ''}
     </span>
   )
 }
@@ -81,13 +104,13 @@ function ResultSection({ title, result }) {
             </h2>
           </div>
           <span className="prove-badge prove-badge--warn" role="status">
-            Perlu diuji ulang
+            Needs retesting
           </span>
         </div>
         <p className="prove-note">
           {outdated
-            ? 'Versi arena lama tidak menampilkan angka. Jalankan Bukti ulang untuk menguji ulang.'
-            : 'Hasil ini perlu diuji ulang dan tidak menampilkan angka.'}
+            ? 'Old arena versions show no numbers. Run proof again to retest.'
+            : 'This result needs retesting and shows no numbers.'}
         </p>
       </section>
     )
@@ -123,8 +146,8 @@ function ResultSection({ title, result }) {
           </h2>
           <p className="prove-plate-lede">
             Arena {arenaId || 'Unavailable'} · status {result.status || 'complete'} · mode{' '}
-            {data.mode || 'rules-only'} · model {data.modelId || 'none'} · dipilih:{' '}
-            {data.chosen || 'rules-only'} · ulangan {data.repetitions ?? 3}x · verdict{' '}
+            {data.mode || 'rules-only'} · model {data.modelId || 'none'} · chosen:{' '}
+            {data.chosen || 'rules-only'} · repetitions {data.repetitions ?? 3}x · verdict{' '}
             {verdictStatus}
           </p>
         </div>
@@ -135,68 +158,68 @@ function ResultSection({ title, result }) {
           role="status"
         >
           {verdictStatus === 'needs_recomparison'
-            ? 'Perlu dibandingkan ulang'
+            ? 'Needs re-comparison'
             : data.eligible
-              ? 'Layak'
-              : 'Belum layak'}
+              ? 'Eligible'
+              : 'Not eligible'}
         </span>
       </div>
 
       <dl className="prove-facts">
         <div>
-          <dt>Biaya token</dt>
+          <dt>Token cost</dt>
           <dd>
             rules-only {data.cost?.rulesOnlyTokens ?? 0} · with-model{' '}
             {data.cost?.withModelTokens ?? 0}
             {data.cost?.applied
-              ? ` · rasio ${data.cost.ratio == null ? 'tak terbatas' : data.cost.ratio.toFixed(2)}x (batas ${data.cost.ratioLimit}x)`
-              : ' · pembanding approved belum ada'}
+              ? ` · ratio ${data.cost.ratio == null ? 'unlimited' : data.cost.ratio.toFixed(2)}x (limit ${data.cost.ratioLimit}x)`
+              : ' · no approved baseline yet'}
           </dd>
         </div>
         <div>
-          <dt>Pembanding</dt>
+          <dt>Comparator</dt>
           <dd>
             {verdictStatus === 'needs_recomparison'
-              ? 'Perlu dibandingkan ulang'
+              ? 'Needs re-comparison'
               : (data.comparison?.baselineKind ?? data.verdict?.baselineKind) === 'approved'
-                ? `Approved aktif ${data.comparison?.comparatorRef ?? data.verdict?.comparatorRef ?? 'tercatat'}`
-                : `${data.participants?.initialComparator?.label || 'Deposit once then hold'} (ditandai pembanding awal)`}
+                ? `Active approved ${data.comparison?.comparatorRef ?? data.verdict?.comparatorRef ?? 'recorded'}`
+                : `${data.participants?.initialComparator?.label || 'Deposit once then hold'} (marked initial comparator)`}
           </dd>
         </div>
         <div>
           <dt>Model</dt>
           <dd>
-            {data.model?.label || 'Mock model'} {data.model?.mock ? '(tiruan, terisolasi)' : ''} ·
-            model tiruan tidak pernah membuat with-model layak
+            {data.model?.label || 'Mock model'} {data.model?.mock ? '(mock, isolated)' : ''} · mock
+            models are never eligible in with-model mode
           </dd>
         </div>
       </dl>
 
-      <div className="prove-cases" role="region" aria-label={`${title} kasus uji`}>
+      <div className="prove-cases" role="region" aria-label={`${title} test cases`}>
         <div className="prove-cases-head">
-          <h3 className="prove-subtitle">Hasil bersih simulasi dan kecocokan aksi</h3>
+          <h3 className="prove-subtitle">Simulated net results and action agreement</h3>
           <p className="prove-note">
-            Dua ukuran terpisah: hasil bersih simulasi (angka) dan kecocokan aksi (penilaian kita
-            sendiri). Bukan janji imbal hasil. Angka dan agregat yang tampil tidak mencakup kasus
-            heldout.
+            Two separate measures: simulated net results (numbers) and action agreement (our
+            judgement). Not a promise of returns. Numbers and aggregates shown exclude heldout
+            cases.
           </p>
         </div>
         <p className="prove-losing" role="status">
           {losingCases.length > 0
-            ? `${losingCases.length} kasus kalah pada peserta terpilih.`
-            : 'Tidak ada kasus kalah pada peserta terpilih.'}
+            ? `${countLabel(losingCases.length, 'losing case')} for the selected participant.`
+            : 'No losing cases for the selected participant.'}
         </p>
         <div className="prove-table-wrap">
           <table className="prove-table">
             <caption>
-              Kasus bersumber dan berlabel, hasil bersih simulasi, kecocokan aksi terpisah
+              Sourced and labeled cases, simulated net results, separate action agreement
             </caption>
             <thead>
               <tr>
-                <th scope="col">Kasus</th>
-                <th scope="col">Sumber dan label</th>
-                <th scope="col">Hasil bersih simulasi</th>
-                <th scope="col">Kecocokan aksi (penilaian kita)</th>
+                <th scope="col">Case</th>
+                <th scope="col">Source and label</th>
+                <th scope="col">Simulated net result</th>
+                <th scope="col">Action agreement (our judgement)</th>
                 <th scope="col">Status</th>
               </tr>
             </thead>
@@ -219,36 +242,36 @@ function ResultSection({ title, result }) {
                 return (
                   <tr key={c.id} className={isLosing ? 'prove-row--lose' : undefined}>
                     <th scope="row">
-                      <span className="prove-case-title">{c.title}</span>
-                      <span className="prove-case-meta">Derived, bukan hasil terukur</span>
+                      <span className="prove-case-title">{displayCaseTitle(c)}</span>
+                      <span className="prove-case-meta">Derived, not a measured result</span>
                     </th>
                     <td>
-                      <span className="prove-tag">Sumber: {c.source}</span>
+                      <span className="prove-tag">Source: {c.source}</span>
                       <span className="prove-tag">Label: {c.label}</span>
                       {c.split === 'public' ? (
-                        <span className="prove-tag">Publik</span>
+                        <span className="prove-tag">Public</span>
                       ) : (
                         <span className="prove-tag">Heldout</span>
                       )}
                       {c.disturbance === 'model_unavailable' ? (
-                        <span className="prove-tag">Kasus gangguan: model tidak tersedia</span>
+                        <span className="prove-tag">Disturbance case: model unavailable</span>
                       ) : null}
                       {unassessed ? (
                         <span className="prove-note">
-                          Tidak dinilai: {c.assessmentReason || 'alasan tidak tersedia'}
+                          Not assessed: {c.assessmentReason || 'reason unavailable'}
                         </span>
                       ) : null}
                     </td>
                     <td>
                       {unassessed ? (
                         <span className="prove-note">
-                          Tidak dinilai, tidak dihitung lulus/gagal/membaik.
+                          Not assessed; not counted as pass, fail, or improvement.
                         </span>
                       ) : (
                         <>
                           <div className="prove-net-list">
                             <ParticipantNet
-                              label="Pembanding"
+                              label="Comparator"
                               entry={c.participants?.[COMPARATOR]}
                               ignoreLoss={Boolean(c.disturbance)}
                             />
@@ -258,13 +281,13 @@ function ResultSection({ title, result }) {
                               ignoreLoss={Boolean(c.disturbance)}
                             />
                             <ParticipantNet
-                              label="Dengan model"
+                              label="With model"
                               entry={c.participants?.[MODEL]}
                               ignoreLoss={Boolean(c.disturbance)}
                             />
                           </div>
                           <span className="prove-note">
-                            Judgement (penilaian kita): {c.judgement?.action} · derived formula{' '}
+                            Judgement: {c.judgement?.action} · derived formula{' '}
                             {c.derived?.formulaVersion}
                           </span>
                         </>
@@ -272,29 +295,29 @@ function ResultSection({ title, result }) {
                     </td>
                     <td>
                       {unassessed ? (
-                        <span className="prove-note">Tidak dinilai</span>
+                        <span className="prove-note">Not assessed</span>
                       ) : (
                         <>
                           <span className="prove-match">
-                            {chosen?.actionMatch ? 'Cocok' : 'Tidak cocok'}
+                            {chosen?.actionMatch ? 'Matches' : 'Does not match'}
                           </span>
                           <span className="prove-note">
-                            {matchCount} dari {data.repetitions ?? 3} ulangan cocok
+                            {matchCount} of {data.repetitions ?? 3} repetitions match
                           </span>
                         </>
                       )}
                     </td>
                     <td>
                       {unassessed ? (
-                        <span className="prove-badge prove-badge--warn">Tidak dinilai</span>
+                        <span className="prove-badge prove-badge--warn">Not assessed</span>
                       ) : c.disturbance ? (
-                        <span className="prove-badge prove-badge--warn">Gangguan</span>
+                        <span className="prove-badge prove-badge--warn">Disturbance</span>
                       ) : isLosing ? (
-                        <span className="prove-badge prove-badge--danger">Kalah</span>
+                        <span className="prove-badge prove-badge--danger">Lost</span>
                       ) : actionMismatch ? (
-                        <span className="prove-badge prove-badge--warn">Aksi tidak cocok</span>
+                        <span className="prove-badge prove-badge--warn">Action mismatch</span>
                       ) : (
-                        <span className="prove-badge prove-badge--ok">Aman</span>
+                        <span className="prove-badge prove-badge--ok">Safe</span>
                       )}
                     </td>
                   </tr>
@@ -307,42 +330,42 @@ function ResultSection({ title, result }) {
 
       <div className="prove-heldout">
         <h3 className="prove-subtitle">
-          Heldout: ringkasan saja ({data.heldoutSummary?.count ?? 0} kasus)
+          Heldout: summary only ({countLabel(data.heldoutSummary?.count ?? 0, 'case')})
         </h3>
         <p className="prove-note">
-          Label: {data.heldoutSummary?.label || 'heldout'}. API hanya mengembalikan jumlah kasus dan
-          status gerbang; nilai terburuk per kasus heldout disimpan privat. Angka yang tampil tidak
-          mencakup kasus heldout.
+          Label: {data.heldoutSummary?.label || 'heldout'}. The API returns only the case count and
+          gate status; worst per-case heldout values stay private. Numbers shown exclude heldout
+          cases.
         </p>
         <div className="prove-heldout-grid">
-          <span>Jumlah: {data.heldoutSummary?.count ?? 0}</span>
+          <span>Count: {data.heldoutSummary?.count ?? 0}</span>
           <span>
-            Status gerbang:{' '}
+            Gate status:{' '}
             {verdictStatus === 'needs_recomparison'
-              ? 'perlu dibandingkan ulang'
+              ? 'needs re-comparison'
               : (data.verdict?.heldout?.notWorse ?? data.comparison?.heldout?.notWorse) === true
-                ? 'lulus'
+                ? 'passed'
                 : (data.verdict?.heldout?.notWorse ?? data.comparison?.heldout?.notWorse) === false
-                  ? 'gagal'
-                  : 'tidak diketahui'}
+                  ? 'failed'
+                  : 'unknown'}
           </span>
         </div>
         {data.limitations?.find?.((l) => /heldout|public/i.test(l)) ? (
           <p className="prove-note">{data.limitations.find((l) => /heldout|public/i.test(l))}</p>
         ) : (
           <p className="prove-note">
-            Repositori ini publik: kasus heldout berlabel, bukan rahasia.
+            This repository is public: heldout cases are labeled, not secret.
           </p>
         )}
       </div>
 
       <div className="prove-gates">
-        <h3 className="prove-subtitle">Gerbang</h3>
+        <h3 className="prove-subtitle">Gates</h3>
         <ul className="prove-gate-list">
           {(data.gates || []).map((gate) => (
             <li key={gate.id} className={gate.passed ? 'prove-gate--ok' : 'prove-gate--fail'}>
               <span className="prove-gate-id">{gate.id}</span>
-              <span>{gate.passed ? 'Lulus' : 'Gagal'}</span>
+              <span>{gate.passed ? 'Passed' : 'Failed'}</span>
               <span className="prove-note">{gate.detail}</span>
             </li>
           ))}
@@ -378,7 +401,7 @@ export function ProvePage({
       parsed = JSON.parse(playbookText)
     } catch {
       setBusy(false)
-      setError('Playbook JSON tidak valid.')
+      setError('Playbook JSON is invalid.')
       return
     }
     setBusy(true)
@@ -396,8 +419,8 @@ export function ProvePage({
         setOutput(null)
         setError(
           cAccount
-            ? 'VF Wallet (akun C) belum didukung untuk SEP-10. Gunakan dompet klasik G untuk membuktikan playbook.'
-            : err?.message || 'Gagal menghubungkan wallet.'
+            ? 'VF Wallet (C account) is not supported for SEP-10. Use a classic G wallet to prove a playbook.'
+            : err?.message || 'Failed to connect wallet.'
         )
         return
       }
@@ -408,7 +431,7 @@ export function ProvePage({
         setVerifiedAccount(null)
         setOutput(null)
         setError(
-          'VF Wallet (akun C) belum didukung untuk SEP-10. Gunakan dompet klasik G untuk membuktikan playbook.'
+          'VF Wallet (C account) is not supported for SEP-10. Use a classic G wallet to prove a playbook.'
         )
         return
       }
@@ -417,7 +440,7 @@ export function ProvePage({
         signChallenge: connected.signChallenge,
       })
       if (runSeqRef.current !== runId) return
-      if (!jwt) throw new Error('Autentikasi SEP-10 tidak menghasilkan token.')
+      if (!jwt) throw new Error('SEP-10 authentication returned no token.')
       setVerifiedAccount(address)
       const compiled = await api.compile(jwt, parsed)
       if (runSeqRef.current !== runId) return
@@ -430,7 +453,7 @@ export function ProvePage({
       if (runSeqRef.current !== runId) return
       setOutput(null)
       setVerifiedAccount(null)
-      setError(err?.message || 'Gagal menjalankan bukti.')
+      setError(err?.message || 'Failed to run proof.')
     } finally {
       if (runSeqRef.current === runId) setBusy(false)
     }
@@ -439,34 +462,32 @@ export function ProvePage({
   return (
     <div className="prove-page">
       <header className="prove-head">
-        <p className="prove-kicker">Playbook · tahap 1</p>
-        <h1 className="prove-title">Buktikan</h1>
+        <p className="prove-kicker">Playbook · stage 1</p>
+        <h1 className="prove-title">Prove</h1>
         <p className="prove-intro">
-          Uji playbook pada kasus bersumber dan berlabel sebelum meminta tanda tangan. Hasil ini
-          simulasi, bukan janji imbal hasil.
+          Test the playbook on sourced, labeled cases before asking for a signature. These results
+          are simulated, not a promise of returns.
         </p>
         <dl className="prove-wallet">
           <div>
-            <dt>Batas wallet</dt>
+            <dt>Wallet boundary</dt>
             <dd>
               {verifiedAccount && account && verifiedAccount === account
-                ? `Terverifikasi lewat SEP-10: ${account.slice(0, 6)}...${account.slice(-4)}`
+                ? `Verified via SEP-10: ${account.slice(0, 6)}...${account.slice(-4)}`
                 : account
                   ? account.startsWith('C')
-                    ? 'VF Wallet (akun C) belum didukung SEP-10; belum terverifikasi.'
-                    : 'Belum terverifikasi SEP-10.'
-                  : 'Belum terhubung. Dompet G yang terhubung akan menandatangani tantangan SEP-10.'}
+                    ? 'VF Wallet (C account) is not supported for SEP-10; not verified.'
+                    : 'Not verified via SEP-10.'
+                  : 'Not connected. A connected G wallet will sign the SEP-10 challenge.'}
             </dd>
           </div>
           <div>
-            <dt>VF Wallet (akun C)</dt>
-            <dd>Belum didukung untuk SEP-10. Alamat tidak pernah diambil dari body permintaan.</dd>
+            <dt>VF Wallet (C account)</dt>
+            <dd>Not supported for SEP-10. The address is never read from the request body.</dd>
           </div>
           <div>
             <dt>Model</dt>
-            <dd>
-              Model tiruan deterministik dan terisolasi; tidak ada panggilan provider berbayar.
-            </dd>
+            <dd>Isolated deterministic mock model; no paid provider calls.</dd>
           </div>
         </dl>
       </header>
@@ -478,8 +499,8 @@ export function ProvePage({
               Playbook
             </h2>
             <p className="prove-plate-lede">
-              Batas dan tangga untuk kontrak, aturan keluar deterministik, hanya guidance untuk
-              model.
+              Limits and ladder for the contract; deterministic exit rules; guidance for the model
+              only.
             </p>
           </div>
         </div>
@@ -497,7 +518,7 @@ export function ProvePage({
           />
           <div className="prove-actions">
             <button type="submit" className="pc-button pc-button--primary">
-              {busy ? 'Menjalankan...' : 'Jalankan Bukti'}
+              {busy ? 'Running...' : 'Run proof'}
             </button>
             {output?.compiled?.digest ? (
               <span className="prove-digest">
@@ -516,20 +537,22 @@ export function ProvePage({
       {output ? (
         <>
           <ResultSection title="Rules-only" result={output.rules} />
-          <ResultSection title="Dengan model (tiruan)" result={output.model} />
+          <ResultSection title="With model (mock)" result={output.model} />
           <section className="prove-plate" aria-labelledby="prove-limits-title">
             <h2 id="prove-limits-title" className="prove-plate-title">
-              Batas bukti
+              Proof limits
             </h2>
             <ul className="prove-limits">
               <li>
-                Hasil bersih simulasi terpisah dari kecocokan aksi; aksi diharapkan adalah penilaian
-                kita sendiri.
+                Simulated net results are separate from action agreement; expected actions are our
+                own judgement.
               </li>
-              <li>Bukan janji imbal hasil. Tidak ada hasil nyata uang di layar ini.</li>
-              <li>Model tiruan tidak pernah membuat mode with-model layak.</li>
-              <li>Kasus heldout berlabel, tetapi repositori ini publik sehingga bukan rahasia.</li>
-              <li>Layar ini dipakai di testnet; belum ada audit mainnet.</li>
+              <li>Not a promise of returns. No real-money results appear on this screen.</li>
+              <li>Mock models never make with-model mode eligible.</li>
+              <li>
+                Heldout cases are labeled, but this repository is public, so they are not secret.
+              </li>
+              <li>This screen runs on testnet and has not been audited for mainnet.</li>
             </ul>
           </section>
         </>

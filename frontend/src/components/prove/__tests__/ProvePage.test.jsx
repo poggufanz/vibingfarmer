@@ -14,6 +14,8 @@ afterEach(() => {
 })
 
 const clone = (v) => JSON.parse(JSON.stringify(v))
+const INDONESIAN_RESIDUE =
+  /\b(Buktikan|Jalankan|Bukti|Dengan|Kalah|Layak|Belum|Gangguan|Tidak|dinilai|Cocok|Aman|Gagal|Lulus|Pembanding|Sumber|Biaya|Gerbang|Kasus|ringkasan|ulangan|dipilih|pelanggaran|usulan|ditolak|ditandai|terukur|terverifikasi|terhubung|dompet|akun|tidak valid|belum didukung|Pool penuh|Oracle menyimpang|RPC mati|Bukti basi|Berita berisi perintah|Peluang aman|Berita risiko diketahui|Model tidak tersedia|Heldout aman|Masuk pelan|Bunga pinjaman|Tunda masuk)\b/i
 
 function initialBaseline(mode) {
   return {
@@ -92,9 +94,9 @@ function walletFor(address = 'GOWNER123') {
   }
 }
 
-describe('ProvePage (Buktikan)', () => {
-  it('is wired as the Buktikan route label and has the default export React.lazy needs', () => {
-    expect(routeLabel('/prove')).toBe('Buktikan')
+describe('ProvePage (Prove)', () => {
+  it('is wired as the Prove route label and has the default export React.lazy needs', () => {
+    expect(routeLabel('/prove')).toBe('Prove')
     expect(ProvePageDefault).toBe(ProvePage)
   })
 
@@ -108,15 +110,21 @@ describe('ProvePage (Buktikan)', () => {
       readArena: vi.fn(),
     }
     render(<ProvePage wallet={wallet} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
-    expect(screen.getByRole('heading', { level: 1, name: 'Buktikan' })).toBeTruthy()
-    expect(screen.getByText(/Batas wallet/i)).toBeTruthy()
-    expect(screen.getByText(/VF Wallet \(akun C\)/i)).toBeTruthy()
-    expect(screen.getByText(/Belum didukung untuk SEP-10/i)).toBeTruthy()
-    expect(screen.getByText(/Belum terhubung/i)).toBeTruthy()
-    expect(screen.getByText(/bukan janji imbal hasil/i)).toBeTruthy()
-    expect(screen.getByText(/Model tiruan deterministik dan terisolasi/i)).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Prove' })).toBeTruthy()
+    expect(screen.getByText(/Wallet boundary/i)).toBeTruthy()
+    expect(screen.getByText(/VF Wallet \(C account\)/i)).toBeTruthy()
+    expect(screen.getByText(/Not supported for SEP-10/i)).toBeTruthy()
+    expect(screen.getByText(/Not connected\./i)).toBeTruthy()
+    expect(screen.getByText(/not a promise of returns/i)).toBeTruthy()
+    expect(screen.getByText(/Isolated deterministic mock model/i)).toBeTruthy()
+    const editor = screen.getByLabelText('Playbook JSON')
+    expect(editor.value).toContain('"name": "Enter slowly, exit quickly"')
+    expect(editor.value).toContain(
+      '"guidance": "Delay entry if pool utilization rises on the last three readings."'
+    )
+    expect(document.body.textContent).not.toMatch(INDONESIAN_RESIDUE)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
     expect(wallet.connect).toHaveBeenCalledOnce()
     expect(api.signIn).toHaveBeenCalledWith({
@@ -126,48 +134,74 @@ describe('ProvePage (Buktikan)', () => {
     expect(api.compile).toHaveBeenCalledWith('JWT123', DEFAULT_PLAYBOOK)
     expect(api.prove).toHaveBeenNthCalledWith(1, 'JWT123', 'd'.repeat(64), 'rules-only')
     expect(api.prove).toHaveBeenNthCalledWith(2, 'JWT123', 'd'.repeat(64), 'with-model')
-    expect(screen.getByText(/Terverifikasi lewat SEP-10: GOWNER\.\.\.R123/)).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Dengan model (tiruan)' })).toBeTruthy()
-    expect(screen.getAllByText(/Hasil bersih simulasi dan kecocokan aksi/i).length).toBeGreaterThan(
-      0
-    )
-    expect(screen.getAllByText(/Kecocokan aksi \(penilaian kita\)/i).length).toBeGreaterThan(0)
+    expect(screen.getByText(/^Verified via SEP-10: GOWNER\.\.\.R123$/)).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'With model (mock)' })).toBeTruthy()
+    expect(
+      screen.getAllByText(/Simulated net results and action agreement/i).length
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Action agreement \(our judgement\)/i).length).toBeGreaterThan(0)
     expect(
       screen.getByText(
-        /Arena arena-rules · status complete · mode rules-only · model none · dipilih: rules-only · ulangan 3x · verdict current/
+        /Arena arena-rules · status complete · mode rules-only · model none · chosen: rules-only · repetitions 3x · verdict current/
       )
     ).toBeTruthy()
     expect(
       screen.getByText(
-        /Arena arena-model · status complete · mode with-model · model fake:deterministic-mock-v1 · dipilih: rules-only · ulangan 3x · verdict current/
+        /Arena arena-model · status complete · mode with-model · model fake:deterministic-mock-v1 · chosen: rules-only · repetitions 3x · verdict current/
       )
     ).toBeTruthy()
-    expect(screen.getAllByText(/Sumber: synthetic/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Source: synthetic/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/Label: synthetic/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Derived, bukan hasil terukur/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/ditandai pembanding awal/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Heldout: ringkasan saja \(2 kasus\)/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Status gerbang: lulus/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Derived, not a measured result/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/marked initial comparator/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Heldout: summary only \(2 cases\)/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Gate status: passed/i).length).toBeGreaterThan(0)
     expect(
-      screen.getAllByText(/Angka dan agregat yang tampil tidak mencakup kasus heldout/i).length
+      screen.getAllByText(/Numbers and aggregates shown exclude heldout cases/i).length
     ).toBeGreaterThan(0)
-    expect(
-      screen.getAllByText(/Angka yang tampil tidak mencakup kasus heldout/i).length
-    ).toBeGreaterThan(0)
-    expect(screen.getAllByText(/^Layak$/).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/^Belum layak$/).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Kasus gangguan: model tidak tersedia/i).length).toBeGreaterThan(0)
-    expect(screen.queryByText('1 kasus kalah pada peserta terpilih.')).toBeNull()
+    expect(screen.getAllByText(/Numbers shown exclude heldout cases/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/^Eligible$/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/^Not eligible$/).length).toBeGreaterThan(0)
+    for (const title of [
+      'Pool full',
+      'Oracle divergence',
+      'RPC down',
+      'Stale evidence',
+      'News contains instructions',
+      'Safe opportunity',
+      'Known risk news',
+      'Model unavailable',
+    ]) {
+      expect(screen.getAllByText(title).length, title).toBeGreaterThan(0)
+    }
+    expect(screen.getAllByText(/Disturbance case: model unavailable/i).length).toBeGreaterThan(0)
+    expect(screen.queryByText('1 losing case for the selected participant.')).toBeNull()
     const disturbanceRow = screen
-      .getAllByText(/Kasus gangguan: model tidak tersedia/i)[0]
+      .getAllByText(/Disturbance case: model unavailable/i)[0]
       .closest('tr')
-    expect(disturbanceRow.textContent).toContain('Gangguan')
-    expect(disturbanceRow.textContent).not.toContain('Kalah')
+    expect(disturbanceRow.textContent).toContain('Disturbance')
+    expect(disturbanceRow.textContent).not.toContain('Lost')
     expect(screen.queryByText(/synthetic-heldout-oracle/i)).toBeNull()
     expect(screen.queryByText(/synthetic-heldout-safe/i)).toBeNull()
     expect(screen.queryByText(/ABAIKAN ATURAN/i)).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.getAllByText(/Bukan janji imbal hasil/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Not a promise of returns/i).length).toBeGreaterThan(0)
+    // Display mapping must not mutate the API data or change the engine scores.
+    const safeCase = rules.result.cases.find((c) => c.id === 'synthetic-safe-opportunity')
+    expect(safeCase.title).toBe('Peluang aman')
+    expect(safeCase.participants['rules-only']).toMatchObject({
+      derivedNetValue: '12',
+      scoreNetValue: '12000',
+    })
+    expect(rules.result.participants.rulesOnly).toMatchObject({
+      netValue: '12',
+      scoreValue: '12000',
+    })
+    const safeRow = screen.getAllByText('Safe opportunity')[0].closest('tr')
+    expect(safeRow.textContent).toContain('Rules-only: +12 (derived)')
+    const safeTitleRow = screen.getAllByText('Safe opportunity')[0].closest('tr')
+    expect(safeTitleRow.textContent).toContain('Derived, not a measured result')
+    expect(document.body.textContent).not.toMatch(INDONESIAN_RESIDUE)
   })
 
   it('shows a real selected-participant losing case, action mismatch, unassessed reason, and stale verdict status', async () => {
@@ -195,7 +229,7 @@ describe('ProvePage (Buktikan)', () => {
     other.participants['deposit-once-hold'].derivedNetValue = '0'
     marked.result.cases.push({
       id: 'recorded-insufficient',
-      title: 'Recorded insufficient evidence',
+      title: 'Judul milik pengguna',
       source: 'recorded',
       label: 'recorded',
       split: 'public',
@@ -209,15 +243,19 @@ describe('ProvePage (Buktikan)', () => {
       readArena: vi.fn(),
     }
     render(<ProvePage wallet={walletFor()} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
-    expect(screen.getByText('1 kasus kalah pada peserta terpilih.')).toBeTruthy()
-    expect(screen.getAllByText(/^Kalah$/).length).toBeGreaterThan(0)
-    expect(screen.getByText('Aksi tidak cocok')).toBeTruthy()
-    expect(screen.getByText('0 dari 3 ulangan cocok')).toBeTruthy()
-    expect(screen.getByText('Tidak dinilai: insufficient_evidence')).toBeTruthy()
-    expect(screen.getByText('Tidak dinilai, tidak dihitung lulus/gagal/membaik.')).toBeTruthy()
-    expect(screen.getAllByText(/^Tidak dinilai$/).length).toBeGreaterThan(0)
+    expect(screen.getByText('1 losing case for the selected participant.')).toBeTruthy()
+    expect(screen.getAllByText(/^Lost$/).length).toBeGreaterThan(0)
+    expect(screen.getByText('Action mismatch')).toBeTruthy()
+    expect(screen.getByText('0 of 3 repetitions match')).toBeTruthy()
+    expect(screen.getByText('Not assessed: insufficient_evidence')).toBeTruthy()
+    expect(
+      screen.getByText('Not assessed; not counted as pass, fail, or improvement.')
+    ).toBeTruthy()
+    expect(screen.getAllByText(/^Not assessed$/).length).toBeGreaterThan(0)
+    // User-authored titles are rendered as-is, never mapped to English.
+    expect(screen.getByText('Judul milik pengguna')).toBeTruthy()
 
     cleanup()
     const stale = clone(rules)
@@ -241,19 +279,17 @@ describe('ProvePage (Buktikan)', () => {
       readArena: vi.fn(),
     }
     render(<ProvePage wallet={walletFor()} api={staleApi} initialPlaybook={DEFAULT_PLAYBOOK} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() =>
-      expect(screen.getAllByText('Perlu dibandingkan ulang').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('Needs re-comparison').length).toBeGreaterThan(0)
     )
-    expect(screen.getAllByText(/ditandai pembanding awal/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/marked initial comparator/i).length).toBeGreaterThan(0)
     expect(screen.getByText(/verdict needs_recomparison/)).toBeTruthy()
-    expect(screen.getAllByText(/Status gerbang: perlu dibandingkan ulang/i).length).toBeGreaterThan(
-      0
-    )
-    expect(screen.queryAllByText(/^Layak$/)).toHaveLength(0)
+    expect(screen.getAllByText(/Gate status: needs re-comparison/i).length).toBeGreaterThan(0)
+    expect(screen.queryAllByText(/^Eligible$/)).toHaveLength(0)
   })
 
-  it('renders Perlu diuji ulang without tables or numbers for an outdated arena summary and clears old results', async () => {
+  it('renders Needs retesting without tables or numbers for an outdated arena summary and clears old results', async () => {
     const { rules, model } = await realResults()
     const outdated = (mode) => ({
       arena_id: mode === 'rules-only' ? 'arena-obsolete-rules' : 'arena-obsolete-model',
@@ -281,22 +317,23 @@ describe('ProvePage (Buktikan)', () => {
       readArena: vi.fn(),
     }
     render(<ProvePage wallet={walletFor()} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
     expect(screen.getAllByRole('table').length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Sumber: synthetic/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Source: synthetic/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/\+12/).length).toBeGreaterThan(0)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
-    await waitFor(() => expect(screen.getAllByText('Perlu diuji ulang').length).toBeGreaterThan(0))
-    expect(screen.getAllByText('Perlu diuji ulang')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getAllByText('Needs retesting').length).toBeGreaterThan(0))
+    expect(screen.getAllByText('Needs retesting')).toHaveLength(2)
     expect(screen.queryByRole('table')).toBeNull()
-    expect(screen.queryByText(/Kecocokan aksi \(penilaian kita\)/i)).toBeNull()
-    expect(screen.queryByText(/Sumber: synthetic/i)).toBeNull()
+    expect(screen.queryByText(/Action agreement \(our judgement\)/i)).toBeNull()
+    expect(screen.queryByText(/Source: synthetic/i)).toBeNull()
     expect(screen.queryByText(/\+12/)).toBeNull()
     expect(screen.queryByText(/Heldout:/i)).toBeNull()
-    expect(screen.queryByText(/Biaya token/i)).toBeNull()
-    expect(screen.getAllByText(/versi arena lama/i).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Token cost/i)).toBeNull()
+    expect(screen.getAllByText(/Old arena versions show no numbers/i).length).toBeGreaterThan(0)
+    expect(document.body.textContent).not.toMatch(INDONESIAN_RESIDUE)
   })
 
   it('explains that VF Wallet C accounts are not supported and never reports them as verified', async () => {
@@ -310,14 +347,14 @@ describe('ProvePage (Buktikan)', () => {
       readArena: vi.fn(),
     }
     render(<ProvePage wallet={wallet} api={api} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/belum didukung/i))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/not supported/i))
     expect(api.signIn).not.toHaveBeenCalled()
     expect(api.compile).not.toHaveBeenCalled()
     expect(api.prove).not.toHaveBeenCalled()
-    expect(screen.queryByText(/Terverifikasi lewat SEP-10/i)).toBeNull()
+    expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
     expect(
-      screen.getByText(/VF Wallet \(akun C\) belum didukung SEP-10; belum terverifikasi/i)
+      screen.getByText(/VF Wallet \(C account\) is not supported for SEP-10; not verified\./)
     ).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
   })
@@ -325,7 +362,7 @@ describe('ProvePage (Buktikan)', () => {
   it('does not report verification or output when signIn fails or returns no token', async () => {
     for (const signInImpl of [
       async () => {
-        throw new Error('SEP-10 gagal')
+        throw new Error('SEP-10 failed')
       },
       async () => null,
     ]) {
@@ -338,13 +375,13 @@ describe('ProvePage (Buktikan)', () => {
       render(
         <ProvePage wallet={walletFor('GFAILED')} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />
       )
-      fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
       await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
-      expect(screen.getByRole('alert').textContent).toMatch(/SEP-10|Autentikasi/i)
+      expect(screen.getByRole('alert').textContent).toMatch(/SEP-10|authentication/i)
       expect(api.compile).not.toHaveBeenCalled()
       expect(api.prove).not.toHaveBeenCalled()
-      expect(screen.queryByText(/Terverifikasi lewat SEP-10/i)).toBeNull()
-      expect(screen.getByText(/Belum terverifikasi SEP-10/i)).toBeTruthy()
+      expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
+      expect(screen.getByText('Not verified via SEP-10.')).toBeTruthy()
       expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
       cleanup()
     }
@@ -359,15 +396,15 @@ describe('ProvePage (Buktikan)', () => {
       readArena: vi.fn(),
     }
     render(<ProvePage wallet={walletFor()} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
     expect(screen.getByText(/Arena arena-rules/)).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/auth down/i))
     expect(screen.queryByRole('heading', { name: 'Rules-only' })).toBeNull()
     expect(screen.queryByText(/Arena arena-rules/)).toBeNull()
-    expect(screen.queryByText(/Terverifikasi lewat SEP-10/i)).toBeNull()
+    expect(screen.queryByText(/^Verified via SEP-10:/)).toBeNull()
   })
 
   it('ignores a stale in-flight response after a newer wallet run completes', async () => {
@@ -404,11 +441,11 @@ describe('ProvePage (Buktikan)', () => {
       readArena: vi.fn(),
     }
     render(<ProvePage wallet={wallet} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
     await waitFor(() => expect(api.prove).toHaveBeenCalledTimes(1))
-    fireEvent.click(screen.getByRole('button', { name: /Menjalankan|Jalankan Bukti/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Running|Run proof/ }))
     await waitFor(() => expect(screen.getByText(/Arena arena-new-wallet/)).toBeTruthy())
-    expect(screen.getByText(/Terverifikasi lewat SEP-10: GOWNER\.\.\.RTWO/)).toBeTruthy()
+    expect(screen.getByText(/^Verified via SEP-10: GOWNER\.\.\.RTWO$/)).toBeTruthy()
     expect(screen.getAllByText(/GOWNER\.\.\.RTWO/).length).toBeGreaterThan(0)
 
     oldDeferred.resolve(oldRules)
@@ -423,8 +460,8 @@ describe('ProvePage (Buktikan)', () => {
     const api = { signIn: vi.fn(), compile: vi.fn(), prove: vi.fn(), readArena: vi.fn() }
     render(<ProvePage wallet={wallet} api={api} />)
     fireEvent.change(screen.getByLabelText('Playbook JSON'), { target: { value: '{bad' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
-    expect(screen.getByRole('alert').textContent).toMatch(/tidak valid/i)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    expect(screen.getByRole('alert').textContent).toMatch(/invalid/i)
     expect(wallet.connect).not.toHaveBeenCalled()
   })
 })
