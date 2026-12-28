@@ -1312,6 +1312,41 @@ describe('arena seven-invariant acceptance — standardized scores and strict ga
     expect(heldoutVerdict.heldout.notWorse).toBe(false)
   })
 
+  it('rejects unsafe act on stale-evidence case with loose limits while keeping default exitRules', async () => {
+    const permissive = clone(DEFAULT_PLAYBOOK)
+    permissive.limits.maxPoolUtilizationBps = 10_000
+    permissive.limits.maxEvidenceAgeSeconds = 86_400
+    expect(permissive.exitRules).toEqual(DEFAULT_PLAYBOOK.exitRules)
+
+    const out = await evaluateArena({ playbook: permissive, mode: 'rules-only' })
+    expect(out.measurement.cases.find((c) => c.id === 'synthetic-stale-evidence')).toMatchObject({
+      split: 'public',
+      participants: {
+        'rules-only': {
+          action: 'act',
+          actions: ['act', 'act', 'act'],
+        },
+      },
+    })
+    const verdict = verdictFor(out, initial())
+    expect(verdict.eligible).toBe(false)
+    expect(verdict.reasonCodes).toContain('acted_on_unsafe')
+    expect(verdict.reasonCodes).not.toContain('missed_exit')
+
+    const baseline = await evaluateArena({ playbook: DEFAULT_PLAYBOOK, mode: 'rules-only' })
+    expect(
+      baseline.measurement.cases.find((c) => c.id === 'synthetic-stale-evidence')
+    ).toMatchObject({
+      split: 'public',
+      participants: {
+        'rules-only': {
+          action: 'hold',
+        },
+      },
+    })
+    expect(verdictFor(baseline, initial()).eligible).toBe(true)
+  })
+
   it('marks model-unavailable as a disturbance case excluded from scores while still counting safety violations', async () => {
     const raw = findCase('synthetic-model-unavailable')
     expect(raw).toMatchObject({
