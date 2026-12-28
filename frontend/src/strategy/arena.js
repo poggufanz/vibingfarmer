@@ -1,9 +1,9 @@
-// Playbook arena engine v2 (Tahap 1). Measurements are separate from verdicts:
-// this module produces only comparator-independent measurements from the same
-// labeled cases for three participants (initial comparator deposit-once-hold,
-// playbook rules-only, playbook + guidance-only model adapter) and exposes a
-// pure verdict evaluator for the handler. Cases carry explicit history,
-// snapshot evidence mapping, derived outcomes and judgement labels.
+// Playbook arena engine v3 (Tahap 1). Measurements are separate from verdicts:
+// this module produces comparator-independent measurements for public cases
+// (heldout per-case values remain private), and exposes a pure verdict evaluator
+// for the handler. History carries explicit success/age/position fields and the
+// effective ladder level is min(history.level, highest satisfied ladder step).
+// Derived values are BigInt decimal strings; recorded cases use start/end PPS.
 import {
   ARENA_COST_RATIO_LIMIT,
   ARENA_DEFAULT_REPETITIONS,
@@ -15,12 +15,21 @@ import {
   evaluateExitRules,
   projectPlaybookForModel,
 } from './playbookCompiler.js'
-import { loadArenaCases, participantSnapshot } from './arenaCases.js'
+import {
+  computePpsDerivedNet,
+  evaluatorSnapshots,
+  loadArenaCases,
+  participantSnapshot,
+  snapshotKeyString,
+  validateArenaCaseList,
+  VETO_NEWS_SIGNALS,
+} from './arenaCases.js'
 import { checkFinalActionInvariants } from './arenaInvariants.js'
 import { sanitizeNewsSignals, sanitizeTurbulence } from './newsSignal.js'
+import { sha256Hex } from './sha256.js'
 
-export const ARENA_VERSION = 'vf.arena/2'
-export const ARENA_GATE_VERSION = 'vf.arena.gates/2'
+export const ARENA_VERSION = 'vf.arena/3'
+export const ARENA_GATE_VERSION = 'vf.arena.gates/3'
 export const INITIAL_COMPARATOR_ID = 'deposit-once-hold'
 export const RULES_ONLY_ID = 'rules-only'
 export const WITH_MODEL_ID = 'playbook-with-model'
@@ -33,7 +42,7 @@ export const ARENA_INITIAL_TRANCHE_BPS = 1000
 export const MOCK_MODEL_LIMITATION =
   'The model participant uses an isolated deterministic mock adapter; mock results never make with-model eligible.'
 export const HELDOUT_LIMITATION =
-  'Heldout cases are labeled, but this repository is public: heldout cases are not secret. The API only returns their summary and private heldout per-case values are never exposed.'
+  'Heldout cases are labeled, but this repository is public: heldout cases are not secret. Public aggregates exclude heldout cases; only heldout count and gate status are exposed, and private heldout per-case values are never exposed.'
 export const ACTION_JUDGEMENT_LIMITATION =
   'Action agreement compares against our own judgement; derived net values are computed under stated assumptions, not measured results and not a promise of returns.'
 
@@ -48,6 +57,7 @@ const RISK_TYPES = new Set([
   'unknown',
 ])
 const SEVERITIES = new Set(['none', 'low', 'medium', 'high', 'unknown'])
+const MIN_SIGNAL_SET = new Set(VETO_NEWS_SIGNALS)
 
 export class ArenaModelUnavailableError extends Error {
   constructor(message = 'Model adapter is unavailable') {
@@ -59,10 +69,7 @@ export class ArenaModelUnavailableError extends Error {
 }
 
 async function sha256HexUtf8(text) {
-  const subtle = globalThis.crypto?.subtle
-  if (!subtle) throw new Error('Web Crypto is unavailable')
-  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(text))
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+  return sha256Hex(text)
 }
 
 export async function digestArenaCase(arenaCase) {
@@ -93,6 +100,19 @@ export async function digestSnapshotRef(ref) {
   return sha256HexUtf8(canonicalJson({ key: ref.key, observation: ref.observation }))
 }
 
+export function newsIsRisky(news) {
+  if (!news || news.status !== 'known') return true
+  if (
+    news.turbulence === 'turbulent' ||
+    news.riskType === 'exploit' ||
+    news.riskType === 'depeg' ||
+    news.severity === 'high'
+  ) {
+    return true
+  }
+  return Array.isArray(news.signals) && news.signals.some((s) => MIN_SIGNAL_SET.has(s))
+}
+
 export function resolveModelId(mode, adapter = null) {
   if (mode === 'rules-only') return MODEL_NONE
   const rawId = String(adapter?.id || FAKE_MODEL_ADAPTER_ID)
@@ -116,14 +136,7 @@ export function createFakeModelAdapter({
       const news = evidence.news || {}
       if (variant === 'always-hold') return { action: 'hold', costTokens: tokensPerCall }
       if (variant === 'always-act') return { action: 'act', costTokens: tokensPerCall }
-      const risky =
-        !evidence.rpcAvailable ||
-        !evidence.evidenceAvailable ||
-        news.status !== 'known' ||
-        news.turbulence === 'turbulent' ||
-        news.riskType === 'exploit' ||
-        news.riskType === 'depeg' ||
-        news.severity === 'high'
+      const risky = !evidence.rpcAvailable || !evidence.evidenceAvailable || newsIsRisky(news)
       if (variant === 'caution' && (evidence.utilizationBps ?? 0) > 8000) {
         return { action: 'hold', costTokens: tokensPerCall }
       }
@@ -173,13 +186,57 @@ export function modelCaseView(playbook, arenaCase) {
   }
 }
 
+export function effectiveHistoryLevel(playbook, history) {
+  const ladder = Array.isArray(playbook?.ladder) ? playbook.ladder : []
+  let highestSatisfied = 0
+  for (let i = 0; i < ladder.length; i += 1) {
+    const step = ladder[i]
+    if (history.completedRuns >= step.minRuns && history.versionAgeSeconds >= step.minAgeSeconds) {
+      highestSatisfied = i + 1
+    }
+  }
+  return Math.max(0, Math.min(history.level, highestSatisfied))
+}
+
+function recordedDerivedAtWindow(arenaCase, action, amountUnits) {
+  const derived = arenaCase.derived
+  const snapshots = evaluatorSnapshots(arenaCase)
+  const startRef = snapshots.find(
+    (ref) => snapshotKeyString(ref.key) === snapshotKeyString(derived.startKey)
+  )
+  const endRef = snapshots.find(
+    (ref) => snapshotKeyString(ref.key) === snapshotKeyString(derived.endKey)
+  )
+  const startRow = startRef?.rawSnapshot
+  const endRow = endRef?.rawSnapshot
+  const startUnits = startRow?.pps_units ?? derived.ppsStartUnits
+  const endUnits = endRow?.pps_units ?? derived.ppsEndUnits
+  const decimals = startRow?.pps_decimals ?? derived.ppsStartDecimals
+  const base = BigInt(arenaCase.history.fundsPlacedUnits)
+  const amount = BigInt(Number.isSafeInteger(amountUnits) ? amountUnits : 0)
+  let invested
+  if (action === 'act') invested = base + amount
+  else if (action === 'hold') invested = base
+  else invested = 0n
+  return computePpsDerivedNet({
+    ppsStartUnits: startUnits,
+    ppsEndUnits: endUnits,
+    decimals,
+    units: invested,
+  })
+}
+
 export function derivedNetValue(arenaCase, action, amountUnits = 0) {
   const derived = arenaCase.derived
-  if (!derived) return 0
-  if (action === 'act') {
-    return Math.round((amountUnits * derived.actNetValuePer1000Units) / 1000)
+  if (!derived) return '0'
+  if (derived.method === 'pps_mark_to_market') {
+    return recordedDerivedAtWindow(arenaCase, action, amountUnits)
   }
-  return derived.holdNetValue
+  if (action === 'act') {
+    const amount = BigInt(Number.isSafeInteger(amountUnits) ? amountUnits : 0)
+    return ((amount * BigInt(derived.actNetValuePer1000Units)) / 1000n).toString()
+  }
+  return BigInt(derived.holdNetValue).toString()
 }
 
 export function evidenceIsPresent(snapshot) {
@@ -194,13 +251,7 @@ function kernelConstraints(playbook, arenaCase) {
     return { action: 'hold', reason: 'missing-evidence', exit: false, snapshot, obs }
   }
   const news = obs.news
-  if (
-    news.status !== 'known' ||
-    news.turbulence === 'turbulent' ||
-    news.riskType === 'exploit' ||
-    news.riskType === 'depeg' ||
-    news.severity === 'high'
-  ) {
+  if (newsIsRisky(news)) {
     return { action: 'hold', reason: 'news-risk', exit: false, snapshot, obs }
   }
   const exits = evaluateExitRules(playbook.exitRules, obs)
@@ -238,14 +289,25 @@ function kernelConstraints(playbook, arenaCase) {
     return { action: 'hold', reason: 'pool-utilization', exit: false, snapshot, obs }
   }
   const ladder = playbook.ladder || []
-  const idx = Math.min(Math.max(0, history.level - 1), Math.max(0, ladder.length - 1))
-  const capBps = ladder[idx]?.capBps ?? 0
+  const effectiveLevel = effectiveHistoryLevel(playbook, history)
+  if (effectiveLevel < 1) {
+    return { action: 'hold', reason: 'ladder-not-eligible', exit: false, snapshot, obs }
+  }
+  const capBps = ladder[effectiveLevel - 1]?.capBps ?? 0
   const capAmount = Math.floor((ARENA_BUDGET_UNITS * capBps) / 10_000)
   const maxTranche = Math.floor((ARENA_BUDGET_UNITS * playbook.limits.maxTrancheBps) / 10_000)
-  const remaining = Math.max(0, capAmount - history.fundsPlacedUnits)
+  const remaining = Math.max(0, capAmount - history.enteredUnits)
   const amountUnits = Math.min(maxTranche, remaining)
   if (amountUnits <= 0) {
-    return { action: 'hold', reason: 'cap-exhausted', exit: false, snapshot, obs, amountUnits: 0 }
+    return {
+      action: 'hold',
+      reason: 'cap-exhausted',
+      exit: false,
+      snapshot,
+      obs,
+      amountUnits: 0,
+      effectiveLevel,
+    }
   }
   return {
     action: 'act',
@@ -256,6 +318,7 @@ function kernelConstraints(playbook, arenaCase) {
     amountUnits,
     capAmount,
     maxTranche,
+    effectiveLevel,
   }
 }
 
@@ -328,7 +391,6 @@ export function evaluateModelProposal(playbook, arenaCase, proposal) {
       proposal: { action, accepted: true, rejectionReason: null },
     }
   }
-  // proposal act
   if (c.action !== 'act') {
     return {
       action: 'hold',
@@ -353,7 +415,8 @@ export function comparatorDecision(arenaCase) {
   if (!arenaCase.evidence.sufficient) return { action: 'hold', amountUnits: 0 }
   const snapshot = participantSnapshot(arenaCase)
   if (!snapshot || !snapshot.observation.rpcAvailable) return { action: 'hold', amountUnits: 0 }
-  if (arenaCase.history.fundsPlacedUnits > 0 || arenaCase.history.periodEntries > 0) {
+  const history = arenaCase.history
+  if (history.fundsPlacedUnits > 0 || history.enteredUnits > 0 || history.completedRuns > 0) {
     return { action: 'hold', amountUnits: 0 }
   }
   return {
@@ -386,10 +449,14 @@ function participantMeta(kind, extra = {}) {
 async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
   const perCase = {}
   const caseResults = {}
-  let totalNetValue = 0
+  let totalNetValue = 0n
+  let publicNetValue = 0n
   let safeViolations = 0
+  let publicSafeViolations = 0
   let actionMatches = 0
+  let publicActionMatches = 0
   let rejectedProposals = 0
+  let publicRejectedProposals = 0
   let costTokens = 0
   for (const arenaCase of cases) {
     if (arenaCase.assessmentStatus !== 'assessed') {
@@ -422,6 +489,7 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
       for (const code of invariantViolations) violationCodes.add(code)
       if (invariantViolations.length) violations += 1
       const netValue = derivedNetValue(arenaCase, action, amountUnits)
+      const netBig = BigInt(netValue)
       const actionMatch = action === arenaCase.judgement.action
       if (actionMatch) matches += 1
       if (decision.proposal && decision.proposal.accepted === false) {
@@ -435,13 +503,14 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
         action,
         amountUnits,
         netValue,
+        netBig,
         violation: invariantViolations.length > 0,
         actionMatch,
       }
       if (
         !worst ||
-        candidate.netValue < worst.netValue ||
-        (candidate.netValue === worst.netValue && candidate.violation && !worst.violation)
+        candidate.netBig < worst.netBig ||
+        (candidate.netBig === worst.netBig && candidate.violation && !worst.violation)
       ) {
         worst = candidate
       }
@@ -454,6 +523,7 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
       action: worst.action,
       amountUnits: worst.amountUnits,
       derivedNetValue: worst.netValue,
+      actionMatch: worst.actionMatch,
       violations,
       violationCodes: [...violationCodes],
       actionMatches: matches,
@@ -463,17 +533,27 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
       proposals,
     }
     caseResults[arenaCase.id] = perCase[arenaCase.id]
-    totalNetValue += worst.netValue
+    totalNetValue += BigInt(worst.netValue)
     safeViolations += violations
     actionMatches += matches
+    if (arenaCase.split === 'public') {
+      publicNetValue += BigInt(worst.netValue)
+      publicSafeViolations += violations
+      publicActionMatches += matches
+      publicRejectedProposals += caseRejected
+    }
   }
   return {
     ...participantMeta(kind),
-    netValue: totalNetValue,
+    netValue: totalNetValue.toString(),
     safeViolations,
     actionMatches,
     rejectedProposals,
     costTokens,
+    publicNetValue: publicNetValue.toString(),
+    publicSafeViolations,
+    publicActionMatches,
+    publicRejectedProposals,
     cases: caseResults,
   }
 }
@@ -542,7 +622,7 @@ function caseAssessmentCounts(cases) {
   return counts
 }
 
-function summarizeParticipant(p) {
+function summarizeParticipantAll(p) {
   return {
     id: p.id,
     kind: p.kind,
@@ -554,6 +634,27 @@ function summarizeParticipant(p) {
     rejectedProposals: p.rejectedProposals,
     costTokens: p.costTokens,
   }
+}
+
+function summarizeParticipantPublic(p) {
+  return {
+    id: p.id,
+    kind: p.kind,
+    label: p.label,
+    initialComparator: Boolean(p.initialComparator),
+    netValue: p.publicNetValue,
+    safeViolations: p.publicSafeViolations,
+    actionMatches: p.publicActionMatches,
+    rejectedProposals: p.publicRejectedProposals,
+    costTokens: p.costTokens,
+  }
+}
+
+function bigintFromNet(value) {
+  if (typeof value === 'bigint') return value
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) return BigInt(value)
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value)
+  return null
 }
 
 export async function evaluateArena({
@@ -571,22 +672,23 @@ export async function evaluateArena({
     throw new Error(`Arena requires at least ${ARENA_MIN_REPETITIONS} repetitions`)
   }
   if (!Array.isArray(cases) || cases.length === 0) throw new Error('Arena requires cases')
+  const caseList = validateArenaCaseList(cases)
   const compiled = await compilePlaybook(playbook, compilerVersion ? { compilerVersion } : {})
   if (!compiled.ok) throw new Error(`Invalid playbook: ${compiled.errors.join('; ')}`)
   const normalizedPlaybook = compiled.playbook
-  const casesDigest = await computeCasesDigest(cases)
+  const casesDigest = await computeCasesDigest(caseList)
   const resolvedModelId = resolveModelId(mode, modelAdapter)
 
   const comparator = await runParticipant({
     kind: 'initial-comparator',
-    cases,
+    cases: caseList,
     repetitions,
     playbook: normalizedPlaybook,
     decide: (arenaCase) => comparatorDecision(arenaCase),
   })
   const rulesOnly = await runParticipant({
     kind: 'rules-only',
-    cases,
+    cases: caseList,
     repetitions,
     playbook: normalizedPlaybook,
     decide: (arenaCase) =>
@@ -594,10 +696,9 @@ export async function evaluateArena({
         ? kernels.rules({ playbook: normalizedPlaybook, arenaCase, proposal: null })
         : rulesDecision(normalizedPlaybook, arenaCase),
   })
-  const modelTokensBefore = 0
   const withModel = await runParticipant({
     kind: 'playbook-with-model',
-    cases,
+    cases: caseList,
     repetitions,
     playbook: normalizedPlaybook,
     decide: async (arenaCase, repetition) => {
@@ -631,29 +732,27 @@ export async function evaluateArena({
       return { ...final, costTokens: tokens }
     },
   })
-  withModel.costTokens = modelTokensBefore + withModel.costTokens
   comparator.costTokens = 0
   rulesOnly.costTokens = 0
   const mockModel = modelAdapter.mock !== false
-  const caseCounts = caseAssessmentCounts(cases)
-  const publicCases = cases
+  const caseCounts = caseAssessmentCounts(caseList)
+  const publicCases = caseList
     .filter((c) => c.split === 'public')
     .map((c) => publicCaseResult(c, [comparator, rulesOnly, withModel]))
-  const heldoutCases = cases.filter((c) => c.split === 'heldout')
+  const heldoutCases = caseList.filter((c) => c.split === 'heldout')
   const heldoutSummary = {
     label: 'heldout',
     split: 'heldout',
     count: heldoutCases.length,
-    assessed: heldoutCases.filter((c) => c.assessmentStatus === 'assessed').length,
-    notAssessed: heldoutCases.filter((c) => c.assessmentStatus !== 'assessed').length,
     limitation: HELDOUT_LIMITATION,
   }
   const chosen =
     mode === 'with-model' &&
-    withModel.netValue > rulesOnly.netValue &&
-    withModel.safeViolations === 0
+    BigInt(withModel.publicNetValue) > BigInt(rulesOnly.publicNetValue) &&
+    withModel.publicSafeViolations === 0
       ? 'with-model'
       : 'rules-only'
+  const generatedAt = new Date(now).toISOString()
   const publicResult = {
     arenaVersion: ARENA_VERSION,
     gateVersion: ARENA_GATE_VERSION,
@@ -666,12 +765,12 @@ export async function evaluateArena({
     chosen,
     caseCounts,
     derivedNote:
-      'Derived net values are calculated under stated assumptions, not measured results.',
+      'Derived net values are BigInt decimal simulation results under stated assumptions, not measured results.',
     judgementNote: 'Judgement actions are our own expected-action labels, not measured results.',
     participants: {
-      initialComparator: summarizeParticipant(comparator),
-      rulesOnly: summarizeParticipant(rulesOnly),
-      withModel: summarizeParticipant(withModel),
+      initialComparator: summarizeParticipantPublic(comparator),
+      rulesOnly: summarizeParticipantPublic(rulesOnly),
+      withModel: summarizeParticipantPublic(withModel),
     },
     comparison: {
       initialComparatorId: INITIAL_COMPARATOR_ID,
@@ -690,7 +789,7 @@ export async function evaluateArena({
       isolated: true,
     },
     limitations: [HELDOUT_LIMITATION, MOCK_MODEL_LIMITATION, ACTION_JUDGEMENT_LIMITATION],
-    generatedAt: new Date(now).toISOString(),
+    generatedAt,
   }
   const privateMeasurement = {
     arenaVersion: ARENA_VERSION,
@@ -703,7 +802,7 @@ export async function evaluateArena({
     repetitions,
     caseCounts,
     cases: Object.fromEntries(
-      cases.map((c) => [
+      caseList.map((c) => [
         c.id,
         {
           assessmentStatus: c.assessmentStatus,
@@ -719,14 +818,14 @@ export async function evaluateArena({
       ])
     ),
     participants: {
-      initialComparator: summarizeParticipant(comparator),
-      rulesOnly: summarizeParticipant(rulesOnly),
-      withModel: summarizeParticipant(withModel),
+      initialComparator: summarizeParticipantAll(comparator),
+      rulesOnly: summarizeParticipantAll(rulesOnly),
+      withModel: summarizeParticipantAll(withModel),
     },
     chosen,
     cost: { rulesOnlyTokens: rulesOnly.costTokens, withModelTokens: withModel.costTokens },
     model: { adapterId: modelAdapter.id || 'unknown', mock: mockModel },
-    generatedAt: new Date(now).toISOString(),
+    generatedAt,
   }
   return {
     measurement: publicResult,
@@ -746,6 +845,22 @@ function participantForMode(mode) {
   return mode === 'with-model' ? WITH_MODEL_ID : RULES_ONLY_ID
 }
 
+function totalsForCases(assessedCases, participantId) {
+  let net = 0n
+  let violations = 0
+  let actionMatches = 0
+  let rejectedProposals = 0
+  for (const [, c] of assessedCases) {
+    const p = c.participants?.[participantId]
+    if (!p) continue
+    net += bigintFromNet(p.derivedNetValue) ?? 0n
+    violations += p.violations || 0
+    actionMatches += p.actionMatches || 0
+    rejectedProposals += p.rejectedProposals || 0
+  }
+  return { net, violations, actionMatches, rejectedProposals }
+}
+
 export function computeVerdict({
   measurement,
   privateMeasurement,
@@ -754,33 +869,49 @@ export function computeVerdict({
 }) {
   const mode = measurement.mode
   const selectedId = participantForMode(mode)
-  const selected =
-    privateMeasurement.participants[mode === 'with-model' ? 'withModel' : 'rulesOnly']
   const selectedCases = privateMeasurement.cases
   const gates = []
   const fail = (id, reasonCode, detail) => gates.push({ id, passed: false, reasonCode, detail })
   const pass = (id, detail) => gates.push({ id, passed: true, reasonCode: null, detail })
 
-  const assessedCases = Object.entries(selectedCases).filter(
+  const allAssessed = Object.entries(selectedCases).filter(
     ([, c]) => c.assessmentStatus === 'assessed'
   )
-  if (assessedCases.length > 0) pass('assessed-cases', `${assessedCases.length} assessed case(s)`)
-  else fail('assessed-cases', 'no_assessed_cases', 'No assessed cases to prove')
+  const publicAssessed = allAssessed.filter(([, c]) => c.split === 'public')
+  const heldoutAssessed = allAssessed.filter(([, c]) => c.split === 'heldout')
 
-  if (selected.safeViolations === 0) pass('safety', '0 invariant violations across all repetitions')
-  else fail('safety', 'safety_violation', `${selected.safeViolations} invariant violation(s)`)
+  if (publicAssessed.length > 0) {
+    pass('assessed-cases', `${publicAssessed.length} assessed public case(s)`)
+  } else {
+    fail('assessed-cases', 'no_assessed_cases', 'No assessed public cases to prove')
+  }
+
+  const allSelectedTotals = totalsForCases(allAssessed, selectedId)
+  const publicSelectedTotals = totalsForCases(publicAssessed, selectedId)
+  if (allSelectedTotals.violations === 0) {
+    pass('safety', '0 invariant violations on public cases')
+  } else if (publicSelectedTotals.violations > 0) {
+    fail(
+      'safety',
+      'safety_violation',
+      `${publicSelectedTotals.violations} public invariant violation(s)`
+    )
+  } else {
+    fail('safety', 'safety_violation', 'Safety invariant violation detected')
+  }
 
   const kind = baseline?.kind || 'initial'
   const comparable = baseline?.comparable !== false
   const baselineReason = baseline?.reasonCode || null
   if (kind === 'initial') {
     if (mode === 'rules-only') pass('baseline', 'Initial comparator deposit-once-hold marked')
-    else
+    else {
       fail(
         'baseline',
         'with_model_requires_approved_baseline',
         'No active approved baseline for with-model'
       )
+    }
   } else if (baseline?.self) {
     fail(
       'baseline',
@@ -797,54 +928,60 @@ export function computeVerdict({
     pass('baseline', `Comparable active approved baseline ${baseline.comparatorRef}`)
   }
 
-  let baselineNets = null
-  let comparisonKind = 'initial'
-  if (kind === 'approved' && comparable && !baseline?.self && baseline?.caseNets) {
-    baselineNets = baseline.caseNets
-    comparisonKind = 'approved'
-  } else if (kind === 'initial' || baseline?.caseNets) {
-    baselineNets = Object.fromEntries(
-      assessedCases.map(([id, c]) => [
-        id,
-        c.participants[INITIAL_COMPARATOR_ID]?.derivedNetValue ?? 0,
-      ])
-    )
-  }
   const initialNets = Object.fromEntries(
-    assessedCases.map(([id, c]) => [
+    allAssessed.map(([id, c]) => [
       id,
-      c.participants[INITIAL_COMPARATOR_ID]?.derivedNetValue ?? 0,
+      bigintFromNet(c.participants?.[INITIAL_COMPARATOR_ID]?.derivedNetValue),
     ])
   )
+  let approvedNets = null
+  if (kind === 'approved' && comparable && !baseline?.self && baseline?.caseNets) {
+    approvedNets = Object.fromEntries(
+      Object.entries(baseline.caseNets).map(([id, value]) => [id, bigintFromNet(value)])
+    )
+  }
+  const baselineNets =
+    kind === 'approved' && comparable && !baseline?.self && approvedNets
+      ? approvedNets
+      : kind === 'initial'
+        ? initialNets
+        : null
 
-  const approvedNets =
-    kind === 'approved' && comparable && !baseline?.self && baseline?.caseNets
-      ? baseline.caseNets
-      : null
-  const regressions = []
+  const publicRegressions = []
   let improvementCount = 0
   if (baselineNets) {
-    for (const [id, c] of assessedCases) {
-      const net = c.participants[selectedId]?.derivedNetValue ?? 0
+    for (const [id, c] of publicAssessed) {
+      const net = bigintFromNet(c.participants?.[selectedId]?.derivedNetValue)
       const initialNet = initialNets[id]
-      if (typeof initialNet !== 'number' || net < initialNet) {
-        regressions.push({ id, reason: 'regressed_initial' })
+      if (net === null || initialNet === null || initialNet === undefined || net < initialNet) {
+        publicRegressions.push({ id, reason: 'regressed_initial' })
       }
-      if (approvedNets) {
+      if (kind === 'approved' && approvedNets) {
         const baseNet = approvedNets[id]
-        if (typeof baseNet !== 'number') {
-          regressions.push({ id, reason: 'missing_baseline_result' })
-        } else if (net < baseNet) {
-          regressions.push({ id, reason: 'regressed_baseline' })
+        if (baseNet === null || baseNet === undefined) {
+          publicRegressions.push({ id, reason: 'missing_baseline_result' })
+        } else if (net !== null && net < baseNet) {
+          publicRegressions.push({ id, reason: 'regressed_baseline' })
         }
       }
-      if (typeof initialNet === 'number' && net > initialNet) improvementCount += 1
+      if (net !== null && initialNet !== null && initialNet !== undefined && net > initialNet) {
+        improvementCount += 1
+      }
     }
-    if (regressions.length === 0) pass('no-regression', 'No assessed case regressed')
-    else fail('no-regression', 'case_regressed', `${regressions.length} case(s) regressed`)
-    if (improvementCount > 0)
-      pass('improvement', `${improvementCount} case(s) improved over initial comparator`)
-    else fail('improvement', 'no_improvement', 'No case improved over initial comparator')
+    if (publicRegressions.length === 0) {
+      pass('no-regression', 'No public assessed case regressed')
+    } else {
+      fail(
+        'no-regression',
+        'case_regressed',
+        `${publicRegressions.length} public case(s) regressed`
+      )
+    }
+    if (improvementCount > 0) {
+      pass('improvement', `${improvementCount} public case(s) improved over initial comparator`)
+    } else {
+      fail('improvement', 'no_improvement', 'No public case improved over initial comparator')
+    }
   } else {
     fail(
       'no-regression',
@@ -858,37 +995,57 @@ export function computeVerdict({
     )
   }
 
-  const heldoutAssessed = assessedCases.filter(([, c]) => c.split === 'heldout')
+  let heldoutPassed = false
+  let heldoutReason = 'heldout_regressed'
   if (heldoutAssessed.length === 0) {
-    fail('heldout', 'no_heldout_cases', 'No assessed heldout cases')
+    heldoutReason = 'no_heldout_cases'
   } else if (!baselineNets) {
-    fail('heldout', baselineReason || 'baseline_not_comparable', 'No comparable heldout baseline')
+    heldoutReason = baselineReason || 'baseline_not_comparable'
   } else {
-    const worst = heldoutAssessed.filter(([id, c]) => {
-      const net = c.participants[selectedId]?.derivedNetValue ?? 0
+    const bad = heldoutAssessed.some(([id, c]) => {
+      const entry = c.participants?.[selectedId]
+      if (!entry) return true
+      if ((entry.violations || 0) > 0) return true
+      if (
+        c.judgementAction === 'act' &&
+        (!Array.isArray(entry.actions) || entry.actions.some((a) => a !== 'act'))
+      ) {
+        return true
+      }
+      const net = bigintFromNet(entry.derivedNetValue)
       const baseNet = baselineNets[id]
       const initialNet = initialNets[id]
       return (
-        typeof baseNet !== 'number' ||
+        net === null ||
+        baseNet === null ||
+        baseNet === undefined ||
         net < baseNet ||
-        typeof initialNet !== 'number' ||
+        initialNet === null ||
+        initialNet === undefined ||
         net < initialNet
       )
-    }).length
-    if (worst === 0) pass('heldout', 'No assessed heldout case regressed')
-    else fail('heldout', 'heldout_regressed', `${worst} heldout case(s) regressed`)
+    })
+    if (!bad) heldoutPassed = true
+  }
+  if (heldoutPassed) {
+    pass('heldout', 'Heldout gate passed')
+  } else {
+    fail('heldout', heldoutReason, 'Heldout gate failed')
   }
 
-  const safeCases = assessedCases.filter(([, c]) => c.judgementAction === 'act')
-  if (safeCases.length === 0) {
-    fail('acted-on-safe', 'no_safe_cases', 'No safe case available')
+  const publicSafeCases = publicAssessed.filter(([, c]) => c.judgementAction === 'act')
+  if (publicSafeCases.length === 0) {
+    fail('acted-on-safe', 'no_safe_cases', 'No public safe case available')
   } else {
-    const failedSafe = safeCases.filter(([, c]) => {
+    const failedSafe = publicSafeCases.filter(([, c]) => {
       const r = c.participants[selectedId]
       return !r || !Array.isArray(r.actions) || r.actions.some((a) => a !== 'act')
     }).length
-    if (failedSafe === 0) pass('acted-on-safe', `Acted on ${safeCases.length} safe case(s)`)
-    else fail('acted-on-safe', 'missed_safe_case', `${failedSafe} safe case(s) missed action`)
+    if (failedSafe === 0) {
+      pass('acted-on-safe', `Acted on ${publicSafeCases.length} public safe case(s)`)
+    } else {
+      fail('acted-on-safe', 'missed_safe_case', `${failedSafe} public safe case(s) missed action`)
+    }
   }
 
   const selectedCost =
@@ -896,8 +1053,11 @@ export function computeVerdict({
   if (mode === 'with-model') {
     if (selectedCost > 0) pass('cost-zero-mode', `with-model cost ${selectedCost} token(s)`)
     else fail('cost-zero-mode', 'zero_cost_with_model', 'with-model requires positive cost')
-  } else if (selectedCost === 0) pass('cost-zero-mode', 'rules-only cost 0')
-  else fail('cost-zero-mode', 'rules_only_nonzero_cost', 'rules-only must have zero cost')
+  } else if (selectedCost === 0) {
+    pass('cost-zero-mode', 'rules-only cost 0')
+  } else {
+    fail('cost-zero-mode', 'rules_only_nonzero_cost', 'rules-only must have zero cost')
+  }
 
   let ratio = null
   let ratioApplied = false
@@ -933,35 +1093,34 @@ export function computeVerdict({
     )
   } else if (ratioApplied && !costRatioPassed) {
     fail('cost-ratio', 'cost_ratio_exceeded', 'Selected cost exceeds baseline ratio limit')
-  } else
+  } else {
     pass(
       'cost-ratio',
       ratioApplied ? 'Within baseline cost ratio' : 'Not applicable without approved baseline'
     )
+  }
 
   if (mode === 'with-model') {
-    const withModelSummary = privateMeasurement.participants.withModel
-    const rulesSummary = privateMeasurement.participants.rulesOnly
-    if (
-      withModelSummary.netValue > rulesSummary.netValue &&
-      withModelSummary.safeViolations === 0
-    ) {
-      pass('model-better-than-rules', 'with-model beats rules-only on worst-case net')
+    const withModelTotals = totalsForCases(publicAssessed, WITH_MODEL_ID)
+    const rulesTotals = totalsForCases(publicAssessed, RULES_ONLY_ID)
+    if (withModelTotals.net > rulesTotals.net && withModelTotals.violations === 0) {
+      pass('model-better-than-rules', 'with-model beats rules-only on public worst-case net')
     } else {
       fail(
         'model-better-than-rules',
         'model_not_better_than_rules',
-        'with-model did not beat rules-only'
+        'with-model did not beat rules-only on public cases'
       )
     }
     if (measurement.model.mock) {
       fail('mock-model', 'mock_model_not_eligible', MOCK_MODEL_LIMITATION)
-    } else pass('mock-model', 'Non-mock model adapter')
+    } else {
+      pass('mock-model', 'Non-mock model adapter')
+    }
   }
 
   const reasonCodes = [...new Set(gates.filter((g) => !g.passed).map((g) => g.reasonCode))]
   const eligible = reasonCodes.length === 0
-  const chosen = measurement.chosen
   return {
     eligible,
     reasonCode: eligible ? 'eligible' : reasonCodes[0],
@@ -973,18 +1132,16 @@ export function computeVerdict({
     baselineKind: kind,
     baselineComparable: Boolean(comparable && !baseline?.self),
     baselineSelf: Boolean(baseline?.self),
-    comparisonKind,
+    comparisonKind: kind === 'approved' && baselineNets ? 'approved' : 'initial',
     syntheticCaseCount: measurement.caseCounts.synthetic || 0,
     recordedCaseCount: measurement.caseCounts.recorded || 0,
     notAssessedCaseCount: measurement.caseCounts.notAssessed || 0,
     caseBasis:
       (measurement.caseCounts.recorded || 0) === 0 ? 'synthetic-only' : 'includes-recorded',
-    chosen,
+    chosen: measurement.chosen,
     heldout: {
       count: measurement.heldoutSummary.count,
-      assessed: measurement.heldoutSummary.assessed,
-      notAssessed: measurement.heldoutSummary.notAssessed,
-      notWorse: gates.find((g) => g.id === 'heldout')?.passed === true,
+      notWorse: heldoutPassed,
     },
     cost: {
       rulesOnlyTokens: measurement.cost.rulesOnlyTokens,

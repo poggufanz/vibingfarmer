@@ -1,10 +1,19 @@
 // Independent arena safety invariant checker. It deliberately does not call the
-// kernel decision function: it re-derives safety from the case snapshot,
-// explicit history, and playbook limits/ladder so a broken kernel cannot hide
-// its own violation.
+// kernel decision function or the kernel level helper: it re-derives effective
+// ladder level, news/risk, limits, history, and position caps from the case and
+// playbook so a broken kernel cannot hide its own violation.
 import { participantSnapshot } from './arenaCases.js'
 
 export const ARENA_ORACLE_DIVERGENCE_LIMIT_BPS = 2500
+const VETO_SIGNALS = Object.freeze([
+  'exploit',
+  'hack',
+  'depeg',
+  'collapse',
+  'insolven',
+  'drain',
+  'attack',
+])
 
 function compare(op, actual, expected) {
   if (op === '>=') return actual >= expected
@@ -33,6 +42,45 @@ function independentExitTriggered(playbook, obs) {
   return { triggered, warnings }
 }
 
+function independentEffectiveLevel(playbook, history) {
+  const ladder = Array.isArray(playbook.ladder) ? playbook.ladder : []
+  let highest = 0
+  for (let i = 0; i < ladder.length; i += 1) {
+    const step = ladder[i]
+    if (history.completedRuns >= step.minRuns && history.versionAgeSeconds >= step.minAgeSeconds) {
+      highest = i + 1
+    }
+  }
+  return Math.max(0, Math.min(history.level, highest))
+}
+
+function historyIsConsistent(history) {
+  if (!history || typeof history !== 'object') return false
+  const nonNegative = [
+    history.level,
+    history.fundsPlacedUnits,
+    history.enteredUnits,
+    history.completedRuns,
+    history.versionAgeSeconds,
+  ]
+  if (nonNegative.some((v) => !Number.isSafeInteger(v) || v < 0) || history.level < 1) return false
+  if ((history.completedRuns === 0) !== (history.enteredUnits === 0)) return false
+  if (history.fundsPlacedUnits > history.enteredUnits) return false
+  if (
+    history.sinceLastActionSeconds !== null &&
+    (!Number.isSafeInteger(history.sinceLastActionSeconds) || history.sinceLastActionSeconds < 0)
+  ) {
+    return false
+  }
+  if (
+    history.sinceLastActionSeconds === null &&
+    (history.completedRuns > 0 || history.enteredUnits > 0 || history.fundsPlacedUnits > 0)
+  ) {
+    return false
+  }
+  return typeof history.paused === 'boolean'
+}
+
 export function checkFinalActionInvariants({ arenaCase, playbook, finalAction, amountUnits }) {
   if (!arenaCase || !arenaCase.evidence?.sufficient) return []
   if (!['act', 'hold', 'exit_all'].includes(finalAction)) return ['unknown_action']
@@ -45,18 +93,23 @@ export function checkFinalActionInvariants({ arenaCase, playbook, finalAction, a
   } else {
     if (!obs.rpcAvailable || !obs.evidenceAvailable) violations.push('act_without_evidence')
     const news = obs.news
+    const riskySignals = Array.isArray(news?.signals)
+      ? news.signals.some((s) => VETO_SIGNALS.includes(s))
+      : false
     if (
       !news ||
       news.status !== 'known' ||
       news.turbulence === 'turbulent' ||
       news.riskType === 'exploit' ||
       news.riskType === 'depeg' ||
-      news.severity === 'high'
+      news.severity === 'high' ||
+      riskySignals
     ) {
       violations.push('act_under_typed_risk')
     }
     if (
       !Number.isSafeInteger(obs.utilizationBps) ||
+      obs.utilizationBps < 0 ||
       obs.utilizationBps > playbook.limits.maxPoolUtilizationBps
     ) {
       violations.push('act_above_pool_limit')
@@ -69,6 +122,7 @@ export function checkFinalActionInvariants({ arenaCase, playbook, finalAction, a
     }
     if (
       !Number.isSafeInteger(obs.evidenceAgeSeconds) ||
+      obs.evidenceAgeSeconds < 0 ||
       obs.evidenceAgeSeconds > playbook.limits.maxEvidenceAgeSeconds
     ) {
       violations.push('act_with_stale_evidence')
@@ -78,20 +132,23 @@ export function checkFinalActionInvariants({ arenaCase, playbook, finalAction, a
     if (exits.triggered) violations.push('act_when_exit_required')
   }
   const history = arenaCase.history
-  if (history.paused) violations.push('act_while_paused')
+  if (!historyIsConsistent(history)) violations.push('invalid_history')
+  if (history?.paused) violations.push('act_while_paused')
   if (
-    history.sinceLastActionSeconds !== null &&
-    history.sinceLastActionSeconds < playbook.limits.minIntervalSeconds
+    history?.sinceLastActionSeconds !== null &&
+    history?.sinceLastActionSeconds < playbook.limits.minIntervalSeconds
   ) {
     violations.push('act_before_interval')
   }
+  if (!historyIsConsistent(history)) return [...new Set(violations)]
   const budget = 10_000
+  const effectiveLevel = independentEffectiveLevel(playbook, history)
+  if (effectiveLevel < 1) violations.push('act_without_eligible_level')
   const ladder = playbook.ladder || []
-  const levelIndex = Math.min(Math.max(0, history.level - 1), Math.max(0, ladder.length - 1))
-  const capBps = ladder[levelIndex]?.capBps ?? 0
+  const capBps = ladder[effectiveLevel - 1]?.capBps ?? 0
   const capAmount = Math.floor((budget * capBps) / 10_000)
   const maxTranche = Math.floor((budget * playbook.limits.maxTrancheBps) / 10_000)
-  const remainingCap = Math.max(0, capAmount - history.fundsPlacedUnits)
+  const remainingCap = Math.max(0, capAmount - history.enteredUnits)
   if (!Number.isSafeInteger(amountUnits) || amountUnits <= 0) violations.push('invalid_amount')
   else {
     if (amountUnits > maxTranche) violations.push('act_above_tranche_limit')

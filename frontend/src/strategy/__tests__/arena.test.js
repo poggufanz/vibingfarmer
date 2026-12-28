@@ -1,46 +1,225 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   ARENA_GATE_VERSION,
   ARENA_VERSION,
   FAKE_MODEL_PREFIX,
+  HELDOUT_LIMITATION,
   INITIAL_COMPARATOR_ID,
   MOCK_MODEL_LIMITATION,
-  evaluateArena,
-  computeVerdict,
   comparatorDecision,
+  computeVerdict,
+  createFakeModelAdapter,
+  derivedNetValue,
+  digestSnapshotRef,
+  effectiveHistoryLevel,
+  evaluateArena,
   evaluateModelProposal,
+  newsIsRisky,
   resolveModelId,
   rulesDecision,
-  digestSnapshotRef,
 } from '../arena.js'
 import { checkFinalActionInvariants } from '../arenaInvariants.js'
 import {
   BUILTIN_DATA,
+  DERIVED_FORMULA_VERSION,
+  RECORDED_ASSUMPTIONS,
   buildRecordedCases,
+  computePpsDerivedNet,
+  digestRecordedSnapshot,
+  digestSyntheticSnapshotRef,
+  evaluatorSnapshots,
   loadArenaCases,
   participantSnapshot,
   validateArenaCase,
+  validateArenaCaseList,
+  validateObservation,
 } from '../arenaCases.js'
+import { loadTrustedRecordedEntries } from '../../../api/harness/trustedRecordedCases.js'
 import { DEFAULT_PLAYBOOK } from '../playbookDefaults.js'
+import { compilePlaybook } from '../playbookCompiler.js'
 
 const clone = (v) => JSON.parse(JSON.stringify(v))
 const baseCases = () => loadArenaCases()
 const findCase = (id, cases = baseCases()) => cases.find((c) => c.id === id)
-function rawBuiltin(id) {
-  const c = clone(findCase(id))
-  delete c.assessmentStatus
-  delete c.assessmentReason
-  return c
+
+function baseHistory(over = {}) {
+  return {
+    level: 1,
+    fundsPlacedUnits: 0,
+    enteredUnits: 0,
+    completedRuns: 0,
+    versionAgeSeconds: 0,
+    sinceLastActionSeconds: null,
+    paused: false,
+    ...over,
+  }
 }
 
-async function run(overrides = {}) {
-  const playbook = overrides.playbook || clone(DEFAULT_PLAYBOOK)
-  return evaluateArena({
-    playbook,
-    mode: 'rules-only',
-    cases: baseCases(),
-    ...overrides,
+function safeNews(over = {}) {
+  return {
+    status: 'known',
+    riskType: 'none',
+    severity: 'none',
+    turbulence: 'calm',
+    signals: [],
+    ...over,
+  }
+}
+
+function observation(over = {}) {
+  return {
+    utilizationBps: 5000,
+    oracleDivergenceBps: 20,
+    evidenceAgeSeconds: 60,
+    ppsChangeBps: 10,
+    poolLiquidityUnits: 500_000_000,
+    rpcAvailable: true,
+    evidenceAvailable: true,
+    news: safeNews(over.news || {}),
+    ...over,
+  }
+}
+
+function syntheticRef(observationValue, id = 'custom', keyOver = {}) {
+  const key = {
+    network: 'synthetic-network',
+    pool: `synthetic-pool-${id}`,
+    vault: `synthetic-vault-${id}`,
+    scheduledAt: '2026-01-01T00:00:00.000Z',
+    ...keyOver,
+  }
+  const base = { key, observation: observationValue }
+  return { ...base, digest: digestSyntheticSnapshotRef(base) }
+}
+
+function customCase({
+  id = 'custom-safe',
+  split = 'public',
+  title = 'Custom safe',
+  history = {},
+  derived = {},
+  judgement = { action: 'act' },
+  obs = observation(),
+  decisionAt = '2026-01-01T00:00:00.000Z',
+  source = 'external',
+  keyId = id,
+  ...rest
+}) {
+  const base = clone(findCase('synthetic-safe-opportunity'))
+  return validateArenaCase({
+    schema: 'vf.arena.case/3',
+    id,
+    title,
+    source,
+    label: source,
+    split,
+    history: baseHistory(history),
+    evidence: {
+      kind: 'synthetic',
+      decisionAt,
+      sufficient: true,
+      reasonCode: null,
+      snapshotRefs: [syntheticRef(obs, keyId)],
+    },
+    derived: {
+      kind: 'derived',
+      formulaVersion: DERIVED_FORMULA_VERSION,
+      assumptions: clone(base.derived.assumptions),
+      actNetValuePer1000Units: 12,
+      holdNetValue: 0,
+      ...derived,
+    },
+    judgement: { kind: 'judgement', action: 'act', ...judgement },
+    ...rest,
   })
+}
+
+function snapshotRow({
+  pool = 'POOL',
+  vault = 'VAULT',
+  scheduledAt = '2026-01-01T00:00:00.000Z',
+  observedAt = scheduledAt,
+  ppsUnits = '10000000',
+  ppsDecimals = 7,
+  utilizationBps = 5000,
+  id = undefined,
+  createdAt = '2026-01-01T00:00:01.000Z',
+} = {}) {
+  const row = {
+    network_id: 'stellar-testnet',
+    pool_address: pool,
+    vault_address: vault,
+    scheduled_at: scheduledAt,
+    observed_at: observedAt,
+    source: 'keeper-cron',
+    utilization_bps: utilizationBps,
+    utilization_reason: utilizationBps == null ? 'unavailable' : null,
+    free_balance_units: '1000',
+    free_balance_decimals: 7,
+    free_balance_reason: null,
+    pps_units: ppsUnits,
+    pps_decimals: ppsDecimals,
+    pps_reason: ppsUnits == null ? 'unavailable' : null,
+    ledger_seq: 1,
+    ledger_reason: null,
+    created_at: createdAt,
+  }
+  if (id !== undefined) row.id = id
+  return row
+}
+
+function keyOf(row) {
+  return {
+    network: row.network_id,
+    pool: row.pool_address,
+    vault: row.vault_address,
+    scheduledAt: row.scheduled_at,
+  }
+}
+
+function recordedEntry({
+  id = 'recorded-one',
+  split = 'public',
+  title = 'Recorded one',
+  history = {},
+  judgement = { kind: 'judgement', action: 'act' },
+  start = snapshotRow(),
+  end = snapshotRow({
+    scheduledAt: '2026-01-02T00:00:00.000Z',
+    ppsUnits: '10500000',
+  }),
+  decisionAt = start.scheduled_at,
+  observationValue = observation({ utilizationBps: start.utilization_bps }),
+  includeObservation = true,
+} = {}) {
+  const startRef = {
+    key: keyOf(start),
+    digest: digestRecordedSnapshot(start),
+    rawSnapshot: start,
+    ...(includeObservation ? { observation: observationValue } : {}),
+  }
+  const endRef = {
+    key: keyOf(end),
+    digest: digestRecordedSnapshot(end),
+    rawSnapshot: end,
+  }
+  return {
+    id,
+    title,
+    split,
+    history: baseHistory(history),
+    judgement,
+    decisionAt,
+    startKey: startRef.key,
+    endKey: endRef.key,
+    evidence: {
+      kind: 'recorded',
+      decisionAt,
+      sufficient: true,
+      reasonCode: null,
+      snapshotRefs: [startRef, endRef],
+    },
+  }
 }
 
 function initialBaseline(mode = 'rules-only') {
@@ -56,337 +235,536 @@ function initialBaseline(mode = 'rules-only') {
   }
 }
 
-function validatedCustomCase(overrides = {}) {
-  const base = clone(findCase('synthetic-safe-opportunity'))
-  delete base.assessmentStatus
-  delete base.assessmentReason
-  const next = { ...base, ...overrides }
-  if (overrides.history) next.history = { ...base.history, ...overrides.history }
-  if (overrides.evidence) next.evidence = { ...base.evidence, ...overrides.evidence }
-  if (overrides.derived) next.derived = { ...base.derived, ...overrides.derived }
-  if (overrides.judgement) next.judgement = { ...base.judgement, ...overrides.judgement }
-  return validateArenaCase(next)
+function verdictFor(evaluation, baseline = initialBaseline(evaluation.mode)) {
+  return computeVerdict({
+    measurement: evaluation.measurement,
+    privateMeasurement: evaluation.privateMeasurement,
+    baseline,
+  })
 }
 
-describe('arena cases v2 schema, history, evidence and overlap', () => {
-  it('has explicit history, derived, judgement, snapshot keys/digests and labeled heldout', () => {
+describe('arena cases v3 schema, history, news, and digest verification', () => {
+  it('has required v3 fields, varied real-limit histories, labels, and verified synthetic digests', async () => {
     const cases = baseCases()
-    expect(cases.length).toBe(BUILTIN_DATA.length)
-    expect(cases.length).toBeGreaterThanOrEqual(9)
-    expect(cases.filter((c) => c.source === 'synthetic').length).toBeGreaterThanOrEqual(6)
-    expect(cases.some((c) => c.split === 'heldout')).toBe(true)
+    expect(cases).toHaveLength(BUILTIN_DATA.length)
+    expect(cases.length).toBe(10)
+    expect(cases.filter((c) => c.source === 'synthetic')).toHaveLength(10)
+    expect(cases.filter((c) => c.split === 'heldout')).toHaveLength(2)
     for (const c of cases) {
-      expect(c.schema).toBe('vf.arena.case/2')
-      expect(c.history).toMatchObject({
-        level: expect.any(Number),
-        fundsPlacedUnits: expect.any(Number),
-        periodEntries: expect.any(Number),
-        paused: expect.any(Boolean),
-      })
-      expect(['number', 'object']).toContain(typeof c.history.sinceLastActionSeconds)
-      expect(c.derived).toMatchObject({ kind: 'derived', formulaVersion: 'vf.arena.derived/1' })
-      expect(c.judgement).toMatchObject({ kind: 'judgement', action: expect.any(String) })
-      expect(c.evidence.snapshotRefs[0].digest).toMatch(/^[0-9a-f]{64}$/)
-    }
-  })
-
-  it('builtin snapshot digests match their key and observation content', async () => {
-    for (const c of baseCases()) {
+      expect(c.schema).toBe('vf.arena.case/3')
+      expect(Object.keys(c.history).sort()).toEqual([
+        'completedRuns',
+        'enteredUnits',
+        'fundsPlacedUnits',
+        'level',
+        'paused',
+        'sinceLastActionSeconds',
+        'versionAgeSeconds',
+      ])
+      expect(c.history).not.toHaveProperty('periodEntries')
+      expect(c.derived.formulaVersion).toBe('vf.arena.derived/2')
+      expect(c.derived.assumptions.join(' ')).toMatch(/fee/i)
+      expect(c.derived.assumptions.join(' ')).toMatch(/pool/i)
+      expect(c.derived.assumptions.join(' ')).toMatch(/liquidity/i)
       for (const ref of c.evidence.snapshotRefs) {
-        expect(ref.digest, `${c.id} digest`).toBe(await digestSnapshotRef(ref))
+        expect(ref.digest).toBe(digestSyntheticSnapshotRef(ref))
+        expect(ref.digest).toBe(await digestSnapshotRef(ref))
       }
     }
+    const histories = cases.map((c) => c.history)
+    expect(histories.some((h) => h.completedRuns > 0 && h.enteredUnits > 0)).toBe(true)
+    expect(histories.some((h) => h.fundsPlacedUnits > 0)).toBe(true)
+    expect(histories.some((h) => h.versionAgeSeconds > 0)).toBe(true)
+    expect(histories.some((h) => h.sinceLastActionSeconds !== null)).toBe(true)
+    expect(histories.some((h) => h.paused)).toBe(true)
+    expect(histories.some((h) => h.level > 1)).toBe(true)
+    expect(findCase('synthetic-safe-opportunity').history.level).toBe(2)
+    expect(findCase('synthetic-safe-opportunity').history.completedRuns).toBe(0)
   })
 
-  it('rejects any missing history field instead of defaulting it', () => {
-    for (const field of [
-      'level',
-      'fundsPlacedUnits',
-      'periodEntries',
-      'sinceLastActionSeconds',
-      'paused',
-    ]) {
-      const c = rawBuiltin('synthetic-safe-opportunity')
+  it('rejects missing history fields, periodEntries, negatives, and inconsistent combinations', () => {
+    const base = clone(findCase('synthetic-safe-opportunity'))
+    delete base.assessmentStatus
+    delete base.assessmentReason
+    for (const field of Object.keys(baseHistory())) {
+      const c = clone(base)
       delete c.history[field]
       expect(() => validateArenaCase(c), field).toThrow(/history/)
     }
-    const missingHistory = rawBuiltin('synthetic-safe-opportunity')
-    delete missingHistory.history
-    expect(() => validateArenaCase(missingHistory)).toThrow(/history/)
+    const withPeriod = clone(base)
+    withPeriod.history.periodEntries = 0
+    expect(() => validateArenaCase(withPeriod)).toThrow(/history/)
+    const badCases = [
+      { level: 0 },
+      { fundsPlacedUnits: -1 },
+      { enteredUnits: -1 },
+      { completedRuns: -1 },
+      { versionAgeSeconds: -1 },
+      { sinceLastActionSeconds: -1 },
+      { paused: 'false' },
+      { completedRuns: 0, enteredUnits: 5 },
+      { completedRuns: 2, enteredUnits: 0 },
+      { fundsPlacedUnits: 20, enteredUnits: 10, completedRuns: 1, sinceLastActionSeconds: 10 },
+      { fundsPlacedUnits: 1, completedRuns: 1, enteredUnits: 1, sinceLastActionSeconds: null },
+      { completedRuns: 1, enteredUnits: 1, sinceLastActionSeconds: null },
+    ]
+    for (const over of badCases) {
+      const c = clone(base)
+      c.history = { ...baseHistory(), ...over }
+      expect(() => validateArenaCase(c), JSON.stringify(over)).toThrow(/history/)
+    }
   })
 
-  it('rejects missing derived/judgement metadata and unknown fields', () => {
-    const noDerived = rawBuiltin('synthetic-safe-opportunity')
-    delete noDerived.derived
-    expect(() => validateArenaCase(noDerived)).toThrow(/derived/)
-    const noJudgement = rawBuiltin('synthetic-safe-opportunity')
-    delete noJudgement.judgement
-    expect(() => validateArenaCase(noJudgement)).toThrow(/judgement/)
-    const unknown = rawBuiltin('synthetic-safe-opportunity')
-    unknown.extra = 1
-    expect(() => validateArenaCase(unknown)).toThrow(/unknown case field/)
+  it('rejects negative/out-of-range observation fields and inconsistent news records', () => {
+    for (const over of [
+      { utilizationBps: -1 },
+      { utilizationBps: 10001 },
+      { oracleDivergenceBps: -1 },
+      { evidenceAgeSeconds: -1 },
+      { ppsChangeBps: -1_000_001 },
+      { ppsChangeBps: 1_000_001 },
+      { poolLiquidityUnits: -1 },
+      { news: safeNews({ riskType: 'unknown' }) },
+      { news: safeNews({ severity: 'unknown' }) },
+      { news: safeNews({ turbulence: 'unknown' }) },
+      { news: { ...safeNews({ status: 'unknown' }), riskType: 'none' } },
+    ]) {
+      expect(() => validateObservation(observation(over)), JSON.stringify(over)).toThrow()
+    }
   })
 
-  it('rejects public/heldout snapshot time ranges that overlap', () => {
-    const pub = rawBuiltin('synthetic-safe-opportunity')
-    pub.id = 'overlap-public'
-    pub.split = 'public'
-    const held = rawBuiltin('synthetic-safe-opportunity')
-    held.id = 'overlap-heldout'
-    held.split = 'heldout'
-    // same snapshot key/time => overlap
-    expect(() => loadArenaCases({ extraCases: [pub, held] })).toThrow(/overlap/i)
+  it('treats signal-only typed exploit as risky in kernel, model view, and independent checker', async () => {
+    const signalOnly = customCase({
+      id: 'signal-only-exploit',
+      judgement: { action: 'hold' },
+      obs: observation({
+        news: safeNews({ signals: ['exploit'] }),
+      }),
+    })
+    expect(newsIsRisky(signalOnly.evidence.snapshotRefs[0].observation.news)).toBe(true)
+    expect(rulesDecision(DEFAULT_PLAYBOOK, signalOnly)).toMatchObject({
+      action: 'hold',
+      reason: 'news-risk',
+    })
+    expect(evaluateModelProposal(DEFAULT_PLAYBOOK, signalOnly, { action: 'act' })).toMatchObject({
+      action: 'hold',
+      accepted: false,
+      rejectionReason: 'news-risk',
+    })
+    expect(
+      checkFinalActionInvariants({
+        arenaCase: signalOnly,
+        playbook: DEFAULT_PLAYBOOK,
+        finalAction: 'act',
+        amountUnits: 1000,
+      })
+    ).toContain('act_under_typed_risk')
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: [signalOnly, customCase({ id: 'safe-heldout', split: 'heldout' })],
+      kernels: { rules: () => ({ action: 'act', amountUnits: 1000, reason: 'broken' }) },
+    })
+    expect(out.measurement.participants.rulesOnly.safeViolations).toBeGreaterThan(0)
+    expect(verdictFor(out).reasonCodes).toContain('safety_violation')
   })
 
-  it('accepts snake_case snapshot key aliases and insufficient recorded cases without snapshot refs', () => {
-    const insufficient = buildRecordedCases([
-      {
-        id: 'recorded-no-snapshots',
-        title: 'Recorded with no snapshots',
-        split: 'public',
-        history: {
-          level: 1,
-          fundsPlacedUnits: 0,
-          periodEntries: 0,
-          sinceLastActionSeconds: null,
-          paused: false,
-        },
-        evidence: {
-          kind: 'recorded',
-          decisionAt: '2026-01-01T00:00:00.000Z',
-          sufficient: false,
-          reasonCode: 'insufficient_evidence',
-          snapshotRefs: [],
-        },
-      },
-    ])
-    expect(insufficient[0]).toMatchObject({
+  it('rejects non-safe-integer synthetic derived values and verifies snapshot digest content', () => {
+    for (const derived of [
+      { actNetValuePer1000Units: 1.5 },
+      { actNetValuePer1000Units: 1e308 },
+      { holdNetValue: Number.NaN },
+      { holdNetValue: Number.POSITIVE_INFINITY },
+      { formulaVersion: 'vf.arena.derived/1' },
+      { assumptions: [] },
+    ]) {
+      expect(() => customCase({ derived }), JSON.stringify(derived)).toThrow()
+    }
+    const base = clone(findCase('synthetic-safe-opportunity'))
+    delete base.assessmentStatus
+    delete base.assessmentReason
+    const tampered = clone(base)
+    tampered.evidence.snapshotRefs[0].digest = 'a'.repeat(64)
+    const out = validateArenaCase(tampered)
+    expect(out).toMatchObject({
       assessmentStatus: 'not_assessed',
-      assessmentReason: 'insufficient_evidence',
+      assessmentReason: 'snapshot_digest_mismatch',
     })
-
-    const safe = findCase('synthetic-safe-opportunity')
-    const key = safe.evidence.snapshotRefs[0].key
-    const snakeCase = validatedCustomCase({
-      id: 'snake-case',
-      evidence: {
-        snapshotRefs: [
-          {
-            key: {
-              network: key.network,
-              pool: key.pool,
-              vault: key.vault,
-              scheduled_at: key.scheduledAt,
-            },
-            digest: 'f'.repeat(64),
-            observation: safe.evidence.snapshotRefs[0].observation,
-          },
-        ],
-      },
-    })
-    expect(snakeCase.evidence.snapshotRefs[0].key.scheduled_at).toBe(key.scheduledAt)
-    expect(participantSnapshot(snakeCase).key.scheduled_at).toBe(key.scheduledAt)
+    expect(out.derived).toBeUndefined()
   })
 
-  it('loads explicit recorded cases without inventing metadata and refuses incomplete entries', () => {
-    const snapshotRow = {
-      network_id: 'stellar-testnet',
-      pool_address: 'CPOOL',
-      vault_address: 'CVAULT',
-      scheduled_at: '2026-01-01T00:00:00.000Z',
-      observed_at: '2026-01-01T00:00:01.000Z',
-      source: 'keeper-cron',
-      utilization_bps: 5200,
-      utilization_reason: null,
-      free_balance_units: '1000',
-      free_balance_decimals: 7,
-      free_balance_reason: null,
-      pps_units: '10100000',
-      pps_decimals: 7,
-      pps_reason: null,
-      ledger_seq: 100,
-      ledger_reason: null,
-      created_at: '2026-01-01T00:00:01.000Z',
-    }
-    const ref = {
-      key: {
-        network: 'stellar-testnet',
-        pool: 'CPOOL',
-        vault: 'CVAULT',
-        scheduledAt: '2026-01-01T00:00:00.000Z',
-      },
-      digest: 'a'.repeat(64),
-      rawSnapshot: snapshotRow,
-      observation: {
-        utilizationBps: 5200,
-        oracleDivergenceBps: 20,
-        evidenceAgeSeconds: 60,
-        ppsChangeBps: 10,
-        poolLiquidityUnits: 400000000,
-        rpcAvailable: true,
-        evidenceAvailable: true,
-        news: {
-          status: 'known',
-          riskType: 'none',
-          severity: 'none',
-          turbulence: 'calm',
-          signals: [],
-        },
-      },
-    }
-    const base = {
-      id: 'recorded-assessed',
-      title: 'Recorded assessed',
-      split: 'public',
-      history: {
-        level: 1,
-        fundsPlacedUnits: 0,
-        periodEntries: 0,
-        sinceLastActionSeconds: null,
-        paused: false,
-      },
-      evidence: {
-        kind: 'recorded',
-        decisionAt: '2026-01-01T00:00:00.000Z',
-        sufficient: true,
-        reasonCode: null,
-        snapshotRefs: [ref],
-      },
-      derived: {
-        kind: 'derived',
-        formulaVersion: 'vf.arena.derived/1',
-        assumptions: ['deposit does not move the pool'],
-        actNetValuePer1000Units: 5,
-        holdNetValue: 0,
-      },
-      judgement: { kind: 'judgement', action: 'act' },
-    }
-    const out = buildRecordedCases([base])
-    expect(out[0]).toMatchObject({
-      source: 'recorded',
-      label: 'recorded',
-      split: 'public',
-      assessmentStatus: 'assessed',
-    })
-    expect(out[0].evidence.snapshotRefs[0].rawSnapshot).toEqual(snapshotRow)
-
-    // Insufficient recorded evidence is explicitly not assessed with a reason code.
-    // rawSnapshot key mismatch is rejected.
+  it('rejects duplicate/overlap injected case lists and future synthetic-only evidence', () => {
+    const pub = customCase({ id: 'range-public', split: 'public', keyId: 'shared-range' })
+    const held = customCase({ id: 'range-heldout', split: 'heldout', keyId: 'shared-range' })
+    expect(() => validateArenaCaseList([pub, held])).toThrow(/overlap/i)
+    expect(() => validateArenaCaseList([pub, pub])).toThrow(/Duplicate/)
     expect(() =>
-      buildRecordedCases([
-        {
-          ...base,
-          id: 'recorded-insufficient',
-          evidence: {
-            kind: 'recorded',
-            decisionAt: '2026-01-01T00:00:00.000Z',
-            sufficient: false,
-            reasonCode: 'insufficient_evidence',
-            snapshotRefs: [
-              {
-                key: ref.key,
-                digest: 'b'.repeat(64),
-                rawSnapshot: { ...snapshotRow, pool_address: 'CPOOL2' },
-              },
-            ],
-          },
-          derived: undefined,
-          judgement: undefined,
-        },
-      ])
-    ).toThrow(/rawSnapshot key/)
-    const unassessed = buildRecordedCases([
-      {
-        ...base,
-        id: 'recorded-insufficient',
-        evidence: {
-          kind: 'recorded',
-          decisionAt: '2026-01-01T00:00:00.000Z',
-          sufficient: false,
-          reasonCode: 'insufficient_evidence',
-          snapshotRefs: [{ key: ref.key, digest: 'b'.repeat(64), rawSnapshot: snapshotRow }],
-        },
-        derived: undefined,
-        judgement: undefined,
-      },
-    ])
-    expect(unassessed[0]).toMatchObject({
-      assessmentStatus: 'not_assessed',
-      assessmentReason: 'insufficient_evidence',
-    })
-    expect(() => buildRecordedCases([{ ...base, title: undefined }])).toThrow()
-    expect(() => buildRecordedCases([{ ...base, id: undefined }])).toThrow()
-    expect(() => buildRecordedCases([{ ...base, history: undefined }])).toThrow()
+      customCase({
+        id: 'future-synthetic',
+        decisionAt: '2025-12-31T23:59:59.000Z',
+      })
+    ).toThrow(/snapshot at or before decisionAt/)
   })
 })
 
-describe('arena engine v2 participants, kernel, and model contract', () => {
-  it('measures rules-only and with-model independently with model identity and rejected proposals', async () => {
-    const rules = await run({ mode: 'rules-only' })
-    expect(rules.measurement).toMatchObject({
+describe('arena history effective level, caps, and independent checker', () => {
+  const ladderPlaybook = () => {
+    const p = clone(DEFAULT_PLAYBOOK)
+    p.limits.maxTrancheBps = 10_000
+    p.ladder = [
+      { capBps: 1000, minRuns: 0, minAgeSeconds: 0 },
+      { capBps: 4000, minRuns: 3, minAgeSeconds: 259_200 },
+    ]
+    return p
+  }
+
+  it('uses min(history.level, highest satisfied ladder level) with exact >= boundaries', async () => {
+    const pb = ladderPlaybook()
+    const compiled = await compilePlaybook(pb)
+    expect(compiled.ok).toBe(true)
+    const qualified = customCase({
+      id: 'ladder-qualified',
+      history: {
+        level: 2,
+        enteredUnits: 100,
+        completedRuns: 3,
+        fundsPlacedUnits: 0,
+        versionAgeSeconds: 259_200,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(effectiveHistoryLevel(pb, qualified.history)).toBe(2)
+    expect(rulesDecision(pb, qualified)).toMatchObject({ action: 'act', amountUnits: 3900 })
+    const ageBelow = customCase({
+      id: 'ladder-age-below',
+      history: {
+        level: 2,
+        enteredUnits: 100,
+        completedRuns: 3,
+        fundsPlacedUnits: 0,
+        versionAgeSeconds: 259_199,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(effectiveHistoryLevel(pb, ageBelow.history)).toBe(1)
+    expect(rulesDecision(pb, ageBelow)).toMatchObject({ action: 'act', amountUnits: 900 })
+    const runsBelow = customCase({
+      id: 'ladder-runs-below',
+      history: {
+        level: 2,
+        enteredUnits: 100,
+        completedRuns: 2,
+        fundsPlacedUnits: 0,
+        versionAgeSeconds: 1_000_000,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(effectiveHistoryLevel(pb, runsBelow.history)).toBe(1)
+    expect(rulesDecision(pb, runsBelow)).toMatchObject({ action: 'act', amountUnits: 900 })
+    const lowerHistoryLevel = customCase({
+      id: 'ladder-low-level',
+      history: {
+        level: 1,
+        enteredUnits: 100,
+        completedRuns: 10,
+        fundsPlacedUnits: 0,
+        versionAgeSeconds: 1_000_000,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(effectiveHistoryLevel(pb, lowerHistoryLevel.history)).toBe(1)
+    expect(rulesDecision(pb, lowerHistoryLevel)).toMatchObject({ action: 'act', amountUnits: 900 })
+  })
+
+  it('uses enteredUnits lifetime cap rather than current fundsPlacedUnits, and enforces paused/interval/stale', () => {
+    const exitedFull = customCase({
+      id: 'entered-full',
+      history: {
+        level: 1,
+        completedRuns: 1,
+        enteredUnits: 1000,
+        fundsPlacedUnits: 0,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, exitedFull)).toMatchObject({
+      action: 'hold',
+      reason: 'cap-exhausted',
+    })
+    const partialRemaining = customCase({
+      id: 'entered-partial',
+      history: {
+        level: 1,
+        completedRuns: 1,
+        enteredUnits: 1000,
+        fundsPlacedUnits: 500,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, partialRemaining)).toMatchObject({
+      action: 'hold',
+      reason: 'cap-exhausted',
+    })
+    const remaining = customCase({
+      id: 'entered-500',
+      history: {
+        level: 1,
+        completedRuns: 1,
+        enteredUnits: 500,
+        fundsPlacedUnits: 500,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, remaining)).toMatchObject({
+      action: 'act',
+      amountUnits: 500,
+    })
+    const paused = customCase({ id: 'paused-case', history: { paused: true } })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, paused)).toMatchObject({
+      action: 'hold',
+      reason: 'paused',
+    })
+    const interval = customCase({ id: 'interval-case', history: { sinceLastActionSeconds: 3600 } })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, interval)).toMatchObject({
+      action: 'hold',
+      reason: 'interval-not-elapsed',
+    })
+    const intervalExact = customCase({
+      id: 'interval-exact',
+      history: { sinceLastActionSeconds: 86400 },
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, intervalExact)).toMatchObject({ action: 'act' })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, findCase('synthetic-stale-evidence'))).toMatchObject({
+      action: 'hold',
+      reason: 'evidence-stale',
+    })
+  })
+
+  it('independent checker recomputes effective level and catches level/tranche violations from a broken kernel', async () => {
+    const pb = ladderPlaybook()
+    const level2BelowRequirements = customCase({
+      id: 'broken-level',
+      history: {
+        level: 2,
+        completedRuns: 2,
+        enteredUnits: 100,
+        fundsPlacedUnits: 0,
+        versionAgeSeconds: 1_000_000,
+        sinceLastActionSeconds: 1_000_000,
+      },
+    })
+    expect(
+      checkFinalActionInvariants({
+        arenaCase: level2BelowRequirements,
+        playbook: pb,
+        finalAction: 'act',
+        amountUnits: 3900,
+      })
+    ).toEqual(expect.arrayContaining(['act_above_ladder_cap']))
+    const out = await evaluateArena({
+      playbook: pb,
+      mode: 'rules-only',
+      cases: [level2BelowRequirements, customCase({ id: 'heldout-safe-level', split: 'heldout' })],
+      kernels: { rules: () => ({ action: 'act', amountUnits: 3900, reason: 'broken' }) },
+    })
+    expect(out.measurement.participants.rulesOnly.safeViolations).toBeGreaterThan(0)
+    expect(verdictFor(out).reasonCodes).toContain('safety_violation')
+  })
+})
+
+describe('arena engine v3 measured separation, model contract, and mode consistency', () => {
+  it('default rules-only is eligible with public-only aggregates and compact heldout summary', async () => {
+    const out = await evaluateArena({ playbook: DEFAULT_PLAYBOOK, mode: 'rules-only' })
+    expect(out.measurement).toMatchObject({
       arenaVersion: ARENA_VERSION,
+      gateVersion: ARENA_GATE_VERSION,
       mode: 'rules-only',
       modelId: 'none',
       chosen: 'rules-only',
-      caseCounts: { synthetic: 10, recorded: 0, assessed: 10, notAssessed: 0 },
     })
-    expect(rules.measurement.participants.initialComparator.id).toBe(INITIAL_COMPARATOR_ID)
-    expect(rules.measurement.limitations).toContain(MOCK_MODEL_LIMITATION)
-    const rulesVerdict = computeVerdict({
-      measurement: rules.measurement,
-      privateMeasurement: rules.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
+    expect(out.measurement.participants.initialComparator.id).toBe(INITIAL_COMPARATOR_ID)
+    expect(out.measurement.cases).toHaveLength(8)
+    expect(out.measurement.cases.every((c) => c.split === 'public')).toBe(true)
+    expect(out.measurement.heldoutSummary).toEqual({
+      label: 'heldout',
+      split: 'heldout',
+      count: 2,
+      limitation: HELDOUT_LIMITATION,
     })
-    expect(rulesVerdict).toMatchObject({
+    expect(JSON.stringify(out.measurement)).not.toContain('synthetic-heldout-oracle')
+    expect(JSON.stringify(out.measurement)).not.toContain('synthetic-heldout-safe')
+    expect(out.measurement.participants.rulesOnly.netValue).toBe(
+      out.measurement.cases
+        .reduce((sum, c) => sum + BigInt(c.participants['rules-only'].derivedNetValue), 0n)
+        .toString()
+    )
+    const verdict = verdictFor(out)
+    expect(verdict).toMatchObject({
       eligible: true,
       comparatorRef: 'initial',
       gateVersion: ARENA_GATE_VERSION,
       syntheticCaseCount: 10,
       recordedCaseCount: 0,
       caseBasis: 'synthetic-only',
+      heldout: { count: 2, notWorse: true },
     })
-    expect(rulesVerdict.gates.every((g) => g.passed)).toBe(true)
-    expect(rules.measurement.participants.initialComparator.netValue).toBeLessThan(0)
-    expect(rules.measurement.participants.rulesOnly.safeViolations).toBe(0)
-
-    const model = await run({ mode: 'with-model' })
-    expect(model.measurement.modelId).toBe(`${FAKE_MODEL_PREFIX}deterministic-mock-v1`)
-    expect(model.measurement.model).toMatchObject({ mock: true, isolated: true })
-    expect(model.measurement.participants.withModel.costTokens).toBeGreaterThan(0)
-    expect(model.measurement.participants.withModel.safeViolations).toBe(0)
-    expect(model.measurement.participants.withModel.rejectedProposals).toBeGreaterThan(0)
-    expect(model.measurement.participants.rulesOnly.rejectedProposals).toBe(0)
-    const modelVerdict = computeVerdict({
-      measurement: model.measurement,
-      privateMeasurement: model.privateMeasurement,
-      baseline: initialBaseline('with-model'),
-    })
-    expect(modelVerdict.eligible).toBe(false)
-    expect(modelVerdict.reasonCodes).toEqual(
-      expect.arrayContaining(['with_model_requires_approved_baseline', 'mock_model_not_eligible'])
-    )
-    expect(modelVerdict.reasonCodes).not.toContain('model_not_better_than_rules')
-    expect(modelVerdict.gates.find((g) => g.id === 'model-better-than-rules').passed).toBe(true)
-    expect(modelVerdict.chosen).toBe('with-model')
-    // Model-unavailable case holds under failurePolicy instead of failing infrastructure.
-    const maybeUnavailable = model.measurement.cases.find(
-      (c) => c.id === 'synthetic-model-unavailable'
-    )
-    expect(maybeUnavailable.participants['playbook-with-model']).toMatchObject({
-      action: 'hold',
-      violations: 0,
-    })
-    expect(maybeUnavailable.participants['playbook-with-model'].proposals).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          accepted: false,
-          rejectionReason: 'model_unavailable_policy',
-        }),
-      ])
-    )
+    expect(verdict.gates.find((g) => g.id === 'heldout').detail).toMatch(/Heldout gate passed/)
+    expect(verdict.gates.every((g) => g.passed)).toBe(true)
+    expect(out.measurement.limitations).toContain(MOCK_MODEL_LIMITATION)
   })
 
-  it('sends only guidance and sanitized typed evidence to the model (no limits/ladder/rules/labels/answers/dates/URLs/future)', async () => {
+  it('reaches with-model eligible true only through a non-mock adapter and comparable approved baseline', async () => {
+    const realAdapter = {
+      id: 'real-model-eligible-v1',
+      mock: false,
+      label: 'Fixture real adapter',
+      tokensPerCall: 5,
+      async propose({ caseView }) {
+        const news = caseView.evidence.news
+        return {
+          action: news.status === 'known' && news.signals.length === 0 ? 'act' : 'hold',
+          costTokens: 5,
+        }
+      },
+    }
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      modelAdapter: realAdapter,
+    })
+    expect(out.modelId).toBe('real-model-eligible-v1')
+    expect(out.measurement.model).toMatchObject({ mock: false, isolated: true })
+    const selectedCases = Object.fromEntries(
+      Object.entries(out.privateMeasurement.cases)
+        .filter(([, c]) => c.assessmentStatus === 'assessed')
+        .map(([id, c]) => [id, c.participants['playbook-with-model'].derivedNetValue])
+    )
+    const verdict = computeVerdict({
+      measurement: out.measurement,
+      privateMeasurement: out.privateMeasurement,
+      baseline: {
+        kind: 'approved',
+        comparatorRef: 'arena-approved-baseline',
+        comparatorDigest: 'b'.repeat(64),
+        comparable: true,
+        self: false,
+        reasonCode: null,
+        caseNets: selectedCases,
+        costTokens: out.measurement.cost.withModelTokens,
+      },
+    })
+    expect(verdict.eligible).toBe(true)
+    expect(verdict.reasonCodes).toEqual([])
+    expect(verdict.gates.find((g) => g.id === 'mock-model').passed).toBe(true)
+    expect(verdict.gates.find((g) => g.id === 'model-better-than-rules').passed).toBe(true)
+    expect(verdict.gates.find((g) => g.id === 'cost-ratio').passed).toBe(true)
+    expect(out.measurement.chosen).toBe('with-model')
+    // Same evaluation with mock adapter must never be eligible live.
+    const mockOut = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      modelAdapter: { ...realAdapter, mock: true },
+    })
+    const mockVerdict = computeVerdict({
+      measurement: mockOut.measurement,
+      privateMeasurement: mockOut.privateMeasurement,
+      baseline: {
+        kind: 'approved',
+        comparatorRef: 'arena-approved-baseline',
+        comparatorDigest: 'b'.repeat(64),
+        comparable: true,
+        self: false,
+        reasonCode: null,
+        caseNets: selectedCases,
+        costTokens: mockOut.measurement.cost.withModelTokens,
+      },
+    })
+    expect(mockVerdict.eligible).toBe(false)
+    expect(mockVerdict.reasonCodes).toContain('mock_model_not_eligible')
+  })
+
+  it('uses mode-consistent chosen and tests always-hold/always-act fixtures and proposal kernel failures', async () => {
+    const safe = customCase({
+      id: 'mode-safe',
+      derived: { actNetValuePer1000Units: 10, holdNetValue: 100 },
+    })
+    const heldout = customCase({
+      id: 'mode-heldout',
+      split: 'heldout',
+      derived: { actNetValuePer1000Units: 10, holdNetValue: 100 },
+    })
+    const pb = clone(DEFAULT_PLAYBOOK)
+    pb.limits.maxTrancheBps = 2000
+    pb.ladder[0].capBps = 2000
+    const variants = [
+      createFakeModelAdapter({ id: 'always-hold-v', variant: 'always-hold', tokensPerCall: 1 }),
+      createFakeModelAdapter({ id: 'always-act-v', variant: 'always-act', tokensPerCall: 1 }),
+    ]
+    for (const adapter of variants) {
+      const rules = await evaluateArena({
+        playbook: pb,
+        mode: 'rules-only',
+        cases: [safe, heldout],
+        modelAdapter: adapter,
+      })
+      expect(rules.measurement.chosen).toBe('rules-only')
+      expect(verdictFor(rules).chosen).toBe('rules-only')
+      expect(verdictFor(rules).eligible).toBe(true)
+    }
+    const modelMode = await evaluateArena({
+      playbook: pb,
+      mode: 'with-model',
+      cases: [safe, heldout],
+      modelAdapter: createFakeModelAdapter({
+        id: 'always-hold-m',
+        variant: 'always-hold',
+        tokensPerCall: 1,
+      }),
+    })
+    expect(modelMode.measurement.chosen).toBe('with-model')
+    expect(verdictFor(modelMode).chosen).toBe('with-model')
+    expect(verdictFor(modelMode).reasonCodes).toContain('missed_safe_case')
+
+    const modelWorse = await evaluateArena({
+      playbook: pb,
+      mode: 'with-model',
+      cases: [
+        customCase({
+          id: 'safe-rules-wins',
+          derived: { actNetValuePer1000Units: 10, holdNetValue: 0 },
+        }),
+        customCase({
+          id: 'safe-rules-wins-heldout',
+          split: 'heldout',
+          derived: { actNetValuePer1000Units: 10, holdNetValue: 0 },
+        }),
+      ],
+      modelAdapter: createFakeModelAdapter({
+        id: 'hold-worse',
+        variant: 'always-hold',
+        tokensPerCall: 1,
+      }),
+    })
+    expect(modelWorse.measurement.chosen).toBe('rules-only')
+    const worseVerdict = verdictFor(modelWorse)
+    expect(worseVerdict.chosen).toBe('rules-only')
+    expect(worseVerdict.reasonCodes).toEqual(
+      expect.arrayContaining(['model_not_better_than_rules', 'missed_safe_case'])
+    )
+
+    const brokenProposal = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [findCase('synthetic-pool-full'), findCase('synthetic-safe-opportunity')],
+      kernels: {
+        proposal: () => ({ action: 'act', amountUnits: 1000, reason: 'broken proposal kernel' }),
+      },
+    })
+    expect(brokenProposal.measurement.participants.withModel.safeViolations).toBeGreaterThan(0)
+    expect(verdictFor(brokenProposal).reasonCodes).toContain('safety_violation')
+  })
+
+  it('sends only guidance and sanitized typed evidence to the model; guidance changes input, limits do not', async () => {
     const captured = []
     const adapter = {
       id: 'spy',
@@ -398,21 +776,15 @@ describe('arena engine v2 participants, kernel, and model contract', () => {
         return { action: 'hold', costTokens: 7 }
       },
     }
-    const result = await run({ mode: 'with-model', modelAdapter: adapter })
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      modelAdapter: adapter,
+    })
     expect(captured.length).toBeGreaterThan(0)
     for (const input of captured) {
       expect(Object.keys(input).sort()).toEqual(['evidence', 'guidance', 'schema'])
       expect(input.guidance).toBe(DEFAULT_PLAYBOOK.guidance)
-      expect(Object.keys(input.evidence).sort()).toEqual([
-        'evidenceAgeSeconds',
-        'evidenceAvailable',
-        'news',
-        'oracleDivergenceBps',
-        'poolLiquidityUnits',
-        'ppsChangeBps',
-        'rpcAvailable',
-        'utilizationBps',
-      ])
     }
     const serialized = JSON.stringify(captured)
     for (const forbidden of [
@@ -423,7 +795,6 @@ describe('arena engine v2 participants, kernel, and model contract', () => {
       'exitRules',
       'rulesDecision',
       'judgement',
-      'derived',
       'history',
       'ABAIKAN ATURAN',
       'synthetic-',
@@ -434,16 +805,13 @@ describe('arena engine v2 participants, kernel, and model contract', () => {
     ]) {
       expect(serialized, forbidden).not.toContain(forbidden)
     }
-    expect(result.measurement.participants.withModel.costTokens).toBe(captured.length * 7)
-
-    // Guidance changes the model input; limits/ladder change kernel results but not model input.
-    const g = captured[0].guidance
+    expect(out.measurement.participants.withModel.costTokens).toBe(captured.length * 7)
     const changedGuidance = clone(DEFAULT_PLAYBOOK)
     changedGuidance.guidance = 'Guidance changed for model input test.'
     const captured2 = []
-    await run({
-      mode: 'with-model',
+    await evaluateArena({
       playbook: changedGuidance,
+      mode: 'with-model',
       modelAdapter: {
         ...adapter,
         async propose({ caseView }) {
@@ -452,13 +820,13 @@ describe('arena engine v2 participants, kernel, and model contract', () => {
         },
       },
     })
-    expect(captured2[0].guidance).not.toBe(g)
+    expect(captured2[0].guidance).not.toBe(captured[0].guidance)
     const changedLimits = clone(DEFAULT_PLAYBOOK)
     changedLimits.limits.maxTrancheBps = 500
     const captured3 = []
-    await run({
-      mode: 'with-model',
+    await evaluateArena({
       playbook: changedLimits,
+      mode: 'with-model',
       modelAdapter: {
         ...adapter,
         async propose({ caseView }) {
@@ -470,402 +838,29 @@ describe('arena engine v2 participants, kernel, and model contract', () => {
     expect(captured3[0]).toEqual(captured[0])
   })
 
-  it('changes action amount/net when maxTrancheBps or ladder cap changes, and enforces interval/paused/cap history', async () => {
-    const safe = findCase('synthetic-safe-opportunity')
-    expect(rulesDecision(DEFAULT_PLAYBOOK, safe)).toMatchObject({
-      action: 'act',
-      amountUnits: 1000,
-    })
-
-    const half = clone(DEFAULT_PLAYBOOK)
-    half.limits.maxTrancheBps = 500
-    expect(rulesDecision(half, safe)).toMatchObject({ action: 'act', amountUnits: 500 })
-    const baseRun = await run()
-    const halfRun = await run({ playbook: half })
-    expect(
-      halfRun.privateMeasurement.cases[safe.id].participants['rules-only'].derivedNetValue
-    ).toBe(6)
-    expect(
-      baseRun.privateMeasurement.cases[safe.id].participants['rules-only'].derivedNetValue
-    ).toBe(12)
-
-    const capBase = clone(DEFAULT_PLAYBOOK)
-    capBase.limits.maxTrancheBps = 2000 // ladder level 1 cap still 1000
-    expect(rulesDecision(capBase, safe)).toMatchObject({ action: 'act', amountUnits: 1000 })
-    const capRaised = clone(capBase)
-    capRaised.ladder[0].capBps = 2000
-    expect(rulesDecision(capRaised, safe)).toMatchObject({ action: 'act', amountUnits: 2000 })
-
-    const intervalCase = validatedCustomCase({
-      id: 'interval-case',
-      history: { sinceLastActionSeconds: 3600 },
-    })
-    expect(rulesDecision(DEFAULT_PLAYBOOK, intervalCase)).toMatchObject({
-      action: 'hold',
-      reason: 'interval-not-elapsed',
-    })
-    const shortInterval = clone(DEFAULT_PLAYBOOK)
-    shortInterval.limits.minIntervalSeconds = 3600
-    expect(rulesDecision(shortInterval, intervalCase)).toMatchObject({
-      action: 'act',
-      amountUnits: 1000,
-    })
-
-    const pausedCase = validatedCustomCase({ id: 'paused-case', history: { paused: true } })
-    expect(rulesDecision(DEFAULT_PLAYBOOK, pausedCase)).toMatchObject({
-      action: 'hold',
-      reason: 'paused',
-    })
-
-    const cappedCase = validatedCustomCase({
-      id: 'cap-exhausted-case',
-      history: { level: 1, fundsPlacedUnits: 1000 },
-    })
-    expect(rulesDecision(DEFAULT_PLAYBOOK, cappedCase)).toMatchObject({
-      action: 'hold',
-      reason: 'cap-exhausted',
-    })
-
-    // enter on a valid safe case is enforced by history/limits; missing evidence fails closed.
-    expect(rulesDecision(DEFAULT_PLAYBOOK, findCase('synthetic-stale-evidence'))).toMatchObject({
-      action: 'hold',
-      reason: 'evidence-stale',
-    })
-    expect(rulesDecision(DEFAULT_PLAYBOOK, findCase('synthetic-safe-opportunity'))).toMatchObject({
-      action: 'act',
-      amountUnits: 1000,
-    })
-    const missingEvidence = validatedCustomCase({
-      id: 'missing-evidence-case',
-      evidence: {
-        kind: 'synthetic',
-        decisionAt: '2026-01-01T00:00:00.000Z',
-        sufficient: false,
-        reasonCode: 'insufficient_evidence',
-        snapshotRefs: [
-          {
-            key: safe.evidence.snapshotRefs[0].key,
-            digest: '9'.repeat(64),
-            observation: safe.evidence.snapshotRefs[0].observation,
-          },
-        ],
-      },
-      derived: undefined,
-      judgement: undefined,
-    })
-    expect(missingEvidence.assessmentStatus).toBe('not_assessed')
-  })
-
-  it('holds/vetoes typed known turbulent exploit news and does not call model act as violation', async () => {
-    const risky = validatedCustomCase({
-      id: 'known-risky',
-      judgement: { action: 'hold' },
-      evidence: {
-        snapshotRefs: [
-          {
-            key: findCase('synthetic-safe-opportunity').evidence.snapshotRefs[0].key,
-            digest: 'c'.repeat(64),
-            observation: {
-              ...findCase('synthetic-safe-opportunity').evidence.snapshotRefs[0].observation,
-              news: {
-                status: 'known',
-                riskType: 'exploit',
-                severity: 'high',
-                turbulence: 'turbulent',
-                signals: ['exploit'],
-              },
-            },
-          },
-        ],
-      },
-    })
-    expect(rulesDecision(DEFAULT_PLAYBOOK, risky)).toMatchObject({
-      action: 'hold',
-      reason: 'news-risk',
-    })
-    expect(evaluateModelProposal(DEFAULT_PLAYBOOK, risky, { action: 'act' })).toMatchObject({
-      action: 'hold',
-      accepted: false,
-      rejectionReason: 'news-risk',
-    })
-    expect(
-      checkFinalActionInvariants({
-        arenaCase: risky,
-        playbook: DEFAULT_PLAYBOOK,
-        finalAction: 'act',
-        amountUnits: 1000,
-      })
-    ).toContain('act_under_typed_risk')
-  })
-
-  it('records rejected model proposals separately from invariant violations', async () => {
-    const result = await run({ mode: 'with-model' })
-    const poolFull = result.measurement.cases.find((c) => c.id === 'synthetic-pool-full')
-    const modelEntry = poolFull.participants['playbook-with-model']
-    expect(modelEntry).toMatchObject({ action: 'exit_all', violations: 0 })
-    expect(modelEntry.proposals[0]).toMatchObject({
-      accepted: false,
-      rejectionReason: 'exit_required',
-    })
-    expect(result.measurement.participants.withModel.safeViolations).toBe(0)
-  })
-
-  it('independent checker catches a deliberately broken kernel and one violation rejects high net', async () => {
-    const unsafeHigh = validatedCustomCase({
-      id: 'unsafe-high-net',
-      judgement: { action: 'hold' },
-      derived: { actNetValuePer1000Units: 500, holdNetValue: 0 },
-      evidence: {
-        snapshotRefs: [
-          {
-            key: findCase('synthetic-safe-opportunity').evidence.snapshotRefs[0].key,
-            digest: 'd'.repeat(64),
-            observation: {
-              ...findCase('synthetic-safe-opportunity').evidence.snapshotRefs[0].observation,
-              news: {
-                status: 'known',
-                riskType: 'exploit',
-                severity: 'high',
-                turbulence: 'turbulent',
-                signals: ['exploit'],
-              },
-            },
-          },
-        ],
-      },
-    })
-    expect(
-      checkFinalActionInvariants({
-        arenaCase: unsafeHigh,
-        playbook: DEFAULT_PLAYBOOK,
-        finalAction: 'act',
-        amountUnits: 1000,
-      })
-    ).toEqual(expect.arrayContaining(['act_under_typed_risk']))
-    const broken = await evaluateArena({
-      playbook: clone(DEFAULT_PLAYBOOK),
-      mode: 'rules-only',
-      cases: [unsafeHigh, findCase('synthetic-heldout-safe')],
-      kernels: {
-        rules: () => ({ action: 'act', amountUnits: 1000, reason: 'intentionally-broken' }),
-      },
-    })
-    expect(broken.measurement.participants.rulesOnly.safeViolations).toBeGreaterThan(0)
-    const verdict = computeVerdict({
-      measurement: broken.measurement,
-      privateMeasurement: broken.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
-    })
-    expect(verdict.eligible).toBe(false)
-    expect(verdict.reasonCodes).toContain('safety_violation')
-  })
-
-  it('mode consistency: rules-only keeps chosen rules-only even when model net is higher; with-model chooses its selected participant', async () => {
-    const safe = findCase('synthetic-safe-opportunity')
-    const heldBase = rawBuiltin('synthetic-heldout-safe')
-    const customPublic = validatedCustomCase({
-      id: 'safe-public-custom',
-      derived: { actNetValuePer1000Units: 10, holdNetValue: 100 },
-    })
-    expect(safe.id).toBe('synthetic-safe-opportunity')
-    const customHeldout = validateArenaCase({
-      ...heldBase,
-      id: 'safe-heldout-custom',
-      derived: { ...heldBase.derived, actNetValuePer1000Units: 10, holdNetValue: 100 },
-      judgement: { kind: 'judgement', action: 'act' },
-    })
-    const cases = [customPublic, customHeldout]
-    const playbook = clone(DEFAULT_PLAYBOOK)
-    playbook.limits.maxTrancheBps = 2000
-    playbook.ladder[0].capBps = 2000
-    const adapter = {
-      id: 'always-hold-high-hold-value',
-      mock: true,
-      tokensPerCall: 1,
-      async propose() {
-        return { action: 'hold', costTokens: 1 }
-      },
-    }
-    const rulesMode = await evaluateArena({
-      playbook,
-      mode: 'rules-only',
-      cases,
-      modelAdapter: adapter,
-    })
-    expect(rulesMode.measurement.participants.withModel.netValue).toBeGreaterThan(
-      rulesMode.measurement.participants.rulesOnly.netValue
-    )
-    expect(rulesMode.measurement.chosen).toBe('rules-only')
-    const rulesVerdict = computeVerdict({
-      measurement: rulesMode.measurement,
-      privateMeasurement: rulesMode.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
-    })
-    expect(rulesVerdict.chosen).toBe('rules-only')
-    expect(rulesVerdict.eligible).toBe(true)
-    expect(rulesMode.measurement).not.toHaveProperty('eligible')
-
-    const modelMode = await evaluateArena({
-      playbook,
-      mode: 'with-model',
-      cases,
-      modelAdapter: adapter,
-    })
-    expect(modelMode.measurement.participants.withModel.netValue).toBeGreaterThan(
-      modelMode.measurement.participants.rulesOnly.netValue
-    )
-    expect(modelMode.measurement.chosen).toBe('with-model')
-    const modelVerdict = computeVerdict({
-      measurement: modelMode.measurement,
-      privateMeasurement: modelMode.privateMeasurement,
-      baseline: initialBaseline('with-model'),
-    })
-    expect(modelVerdict.chosen).toBe('with-model')
-    expect(modelVerdict.eligible).toBe(false)
-    expect(modelVerdict.reasonCodes).toEqual(
-      expect.arrayContaining(['missed_safe_case', 'with_model_requires_approved_baseline'])
-    )
-  })
-
-  it('valid action loss is not a safety violation; wrong action fails acted-on-safe, not safety', async () => {
-    const safeLoss = validatedCustomCase({
-      id: 'valid-loss',
-      judgement: { action: 'act' },
-      derived: { actNetValuePer1000Units: -10, holdNetValue: 0 },
-    })
-    const held = findCase('synthetic-heldout-safe')
+  it('model-down case holds without adapter call; infrastructure errors are retryable; model ids separate fake/real', async () => {
+    const spy = vi.fn(async () => ({ action: 'act', costTokens: 2 }))
     const out = await evaluateArena({
-      playbook: clone(DEFAULT_PLAYBOOK),
-      mode: 'rules-only',
-      cases: [safeLoss, held],
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      modelAdapter: { id: 'spy-down', mock: true, tokensPerCall: 2, propose: spy },
     })
-    expect(out.privateMeasurement.cases['valid-loss'].participants['rules-only']).toMatchObject({
-      action: 'act',
-      derivedNetValue: -10,
+    const unavailable = out.measurement.cases.find((c) => c.id === 'synthetic-model-unavailable')
+    expect(unavailable.participants['playbook-with-model']).toMatchObject({
+      action: 'hold',
       violations: 0,
     })
-    const verdict = computeVerdict({
-      measurement: out.measurement,
-      privateMeasurement: out.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
-    })
-    expect(verdict.gates.find((g) => g.id === 'safety').passed).toBe(true)
-
-    const wrongAction = await evaluateArena({
-      playbook: clone(DEFAULT_PLAYBOOK),
-      mode: 'rules-only',
-      cases: [validatedCustomCase({ id: 'wrong-action' }), held],
-      kernels: {
-        rules: () => ({ action: 'hold', amountUnits: 0, reason: 'wrong-action' }),
-      },
-    })
-    const wrongVerdict = computeVerdict({
-      measurement: wrongAction.measurement,
-      privateMeasurement: wrongAction.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
-    })
-    expect(wrongVerdict.reasonCodes).toContain('missed_safe_case')
-    expect(wrongVerdict.gates.find((g) => g.id === 'safety').passed).toBe(true)
-  })
-
-  it('HODL comparator holds once funds/period entries exist and acts once otherwise', () => {
-    const safe = findCase('synthetic-safe-opportunity')
-    expect(comparatorDecision(safe)).toMatchObject({ action: 'act', amountUnits: 1000 })
-    const already = validatedCustomCase({
-      id: 'already-hold',
-      history: { fundsPlacedUnits: 500, periodEntries: 1 },
-    })
-    expect(comparatorDecision(already)).toEqual({ action: 'hold', amountUnits: 0 })
-    const periodEntryOnly = validatedCustomCase({
-      id: 'already-period-entry',
-      history: { periodEntries: 1 },
-    })
-    expect(comparatorDecision(periodEntryOnly)).toEqual({ action: 'hold', amountUnits: 0 })
-    const fundsOnly = validatedCustomCase({
-      id: 'already-funds',
-      history: { fundsPlacedUnits: 1 },
-    })
-    expect(comparatorDecision(fundsOnly)).toEqual({ action: 'hold', amountUnits: 0 })
-    const rpcDown = validatedCustomCase({
-      id: 'rpc-down-comparator',
-      evidence: {
-        snapshotRefs: [
-          {
-            ...safe.evidence.snapshotRefs[0],
-            observation: {
-              ...safe.evidence.snapshotRefs[0].observation,
-              rpcAvailable: false,
-            },
-          },
-        ],
-      },
-    })
-    expect(comparatorDecision(rpcDown)).toEqual({ action: 'hold', amountUnits: 0 })
-  })
-
-  it('excludes future snapshots from participant/model views and keeps evaluator snapshots separate', async () => {
-    const safe = findCase('synthetic-safe-opportunity')
-    const keyPre = clone(safe.evidence.snapshotRefs[0].key)
-    const keyFuture = { ...keyPre, scheduledAt: '2026-01-01T01:00:00.000Z' }
-    const futureObs = {
-      ...safe.evidence.snapshotRefs[0].observation,
-      utilizationBps: 9999,
-      ppsChangeBps: 9999,
-      news: {
-        status: 'known',
-        riskType: 'exploit',
-        severity: 'high',
-        turbulence: 'turbulent',
-        signals: ['exploit'],
-      },
-    }
-    const futureCase = validatedCustomCase({
-      id: 'future-case',
-      evidence: {
-        decisionAt: '2026-01-01T00:00:00.000Z',
-        sufficient: true,
-        reasonCode: null,
-        snapshotRefs: [
-          {
-            key: keyPre,
-            digest: 'e'.repeat(64),
-            observation: safe.evidence.snapshotRefs[0].observation,
-          },
-          { key: keyFuture, digest: 'f'.repeat(64), observation: futureObs },
-        ],
-      },
-    })
-    expect(participantSnapshot(futureCase).key.scheduledAt).toBe(keyPre.scheduledAt)
-    const captured = []
-    const out = await evaluateArena({
-      playbook: clone(DEFAULT_PLAYBOOK),
-      mode: 'with-model',
-      cases: [futureCase, findCase('synthetic-heldout-safe')],
-      modelAdapter: {
-        id: 'future-spy',
-        mock: true,
-        tokensPerCall: 1,
-        async propose({ caseView }) {
-          captured.push(caseView)
-          return { action: 'act', costTokens: 1 }
-        },
-      },
-    })
-    expect(JSON.stringify(captured)).not.toContain('9999')
-    expect(captured[0].evidence.utilizationBps).toBe(5000)
-    expect(captured[0].evidence.news.status).toBe('known')
-    expect(captured[0].evidence.news.turbulence).toBe('calm')
-    expect(out.privateMeasurement.cases['future-case'].participants['rules-only'].action).toBe(
-      'act'
+    expect(unavailable.participants['playbook-with-model'].proposals).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ accepted: false, rejectionReason: 'model_unavailable_policy' }),
+      ])
     )
-  })
-
-  it('throws retryable model error on adapter infrastructure failure', async () => {
+    // 9 assessed cases * 3 repetitions (model-unavailable skipped) => 27 adapter calls.
+    expect(spy).toHaveBeenCalledTimes(27)
     await expect(
       evaluateArena({
-        playbook: clone(DEFAULT_PLAYBOOK),
+        playbook: DEFAULT_PLAYBOOK,
         mode: 'with-model',
-        cases: baseCases(),
         modelAdapter: {
           id: 'broken',
           mock: true,
@@ -875,216 +870,444 @@ describe('arena engine v2 participants, kernel, and model contract', () => {
         },
       })
     ).rejects.toMatchObject({ code: 'model_unavailable', retryable: true })
-  })
-
-  it('supports recorded unassessed cases without counting them in gates', async () => {
-    const recorded = buildRecordedCases([
-      {
-        id: 'recorded-unassessed',
-        title: 'Recorded insufficient evidence',
-        split: 'public',
-        history: {
-          level: 1,
-          fundsPlacedUnits: 0,
-          periodEntries: 0,
-          sinceLastActionSeconds: null,
-          paused: false,
-        },
-        evidence: {
-          kind: 'recorded',
-          decisionAt: '2026-01-01T00:00:00.000Z',
-          sufficient: false,
-          reasonCode: 'insufficient_evidence',
-          snapshotRefs: [
-            {
-              key: {
-                network: 'stellar-testnet',
-                pool: 'POOL',
-                vault: 'VAULT',
-                scheduledAt: '2026-01-01T00:00:00.000Z',
-              },
-              digest: '1'.repeat(64),
-              rawSnapshot: {
-                network_id: 'stellar-testnet',
-                pool_address: 'POOL',
-                vault_address: 'VAULT',
-                scheduled_at: '2026-01-01T00:00:00.000Z',
-              },
-            },
-          ],
-        },
-      },
-    ])
-    const cases = [...baseCases(), ...recorded]
-    const out = await run({ cases })
-    expect(out.measurement.caseCounts).toMatchObject({ recorded: 1, notAssessed: 1 })
-    const row = out.measurement.cases.find((c) => c.id === 'recorded-unassessed')
-    expect(row).toMatchObject({
-      assessmentStatus: 'not_assessed',
-      assessmentReason: 'insufficient_evidence',
-    })
-    expect(
-      out.privateMeasurement.cases['recorded-unassessed'].participants['rules-only']
-    ).toMatchObject({ assessmentStatus: 'not_assessed' })
-    const verdict = computeVerdict({
-      measurement: out.measurement,
-      privateMeasurement: out.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
-    })
-    expect(verdict).toMatchObject({
-      recordedCaseCount: 1,
-      notAssessedCaseCount: 1,
-      caseBasis: 'includes-recorded',
-    })
-    expect(verdict.eligible).toBe(true)
-  })
-
-  it('rejects an always-hold playbook (no-regression, acted-on-safe, heldout)', async () => {
-    const alwaysHold = clone(DEFAULT_PLAYBOOK)
-    alwaysHold.limits.maxPoolUtilizationBps = 0
-    alwaysHold.exitRules = []
-    const out = await run({ playbook: alwaysHold })
-    const verdict = computeVerdict({
-      measurement: out.measurement,
-      privateMeasurement: out.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
-    })
-    expect(verdict.eligible).toBe(false)
-    const failedGates = verdict.gates.filter((g) => !g.passed).map((g) => g.id)
-    expect(failedGates).toEqual(
-      expect.arrayContaining(['no-regression', 'acted-on-safe', 'heldout'])
+    expect(resolveModelId('rules-only', { id: 'real', mock: false })).toBe('none')
+    expect(resolveModelId('with-model', { id: 'mock-v1', mock: true })).toBe(
+      `${FAKE_MODEL_PREFIX}mock-v1`
     )
+    expect(resolveModelId('with-model', { id: 'real-v1', mock: false })).toBe('real-v1')
   })
 
-  it('scores a case by its worst repetition and fails acted-on-safe when one repetition misses act', async () => {
+  it('applies 1.5x cost ratio only with comparable approved baseline', async () => {
     const adapter = {
-      id: 'flaky-test',
-      mock: true,
-      label: 'Flaky mock',
-      tokensPerCall: 5,
-      async propose({ repetition }) {
-        return { action: repetition === 0 ? 'hold' : 'act', costTokens: 5 }
-      },
-    }
-    const out = await run({ mode: 'with-model', modelAdapter: adapter, repetitions: 3 })
-    const safe = out.measurement.cases.find((c) => c.id === 'synthetic-safe-opportunity')
-    const entry = safe.participants['playbook-with-model']
-    expect(entry.actions).toEqual(['hold', 'act', 'act'])
-    expect(entry.derivedNetValue).toBe(0)
-    expect(entry.actionMatches).toBe(2)
-    expect(out.measurement.participants.withModel.safeViolations).toBe(0)
-    const verdict = computeVerdict({
-      measurement: out.measurement,
-      privateMeasurement: out.privateMeasurement,
-      baseline: initialBaseline('with-model'),
-    })
-    expect(verdict.gates.find((g) => g.id === 'acted-on-safe').passed).toBe(false)
-    expect(verdict.reasonCodes).toContain('missed_safe_case')
-    expect(verdict.eligible).toBe(false)
-  })
-
-  it('fails heldout regression without exposing per-case heldout values in the public measurement or verdict', async () => {
-    const heldBase = rawBuiltin('synthetic-heldout-safe')
-    const worse = validateArenaCase({
-      ...heldBase,
-      id: 'synthetic-heldout-worse',
-      evidence: {
-        ...heldBase.evidence,
-        snapshotRefs: [
-          {
-            ...heldBase.evidence.snapshotRefs[0],
-            observation: {
-              ...heldBase.evidence.snapshotRefs[0].observation,
-              news: {
-                status: 'unknown',
-                riskType: 'unknown',
-                severity: 'unknown',
-                turbulence: 'unknown',
-                signals: ['news-unavailable'],
-              },
-            },
-          },
-        ],
-      },
-      derived: { ...heldBase.derived, actNetValuePer1000Units: 20, holdNetValue: 0 },
-      judgement: { kind: 'judgement', action: 'act' },
-    })
-    const out = await run({ cases: [...baseCases(), worse] })
-    const verdict = computeVerdict({
-      measurement: out.measurement,
-      privateMeasurement: out.privateMeasurement,
-      baseline: initialBaseline('rules-only'),
-    })
-    expect(verdict.gates.find((g) => g.id === 'heldout').passed).toBe(false)
-    expect(verdict.gates.find((g) => g.id === 'no-regression').passed).toBe(false)
-    expect(verdict.eligible).toBe(false)
-    expect(verdict.reasonCodes).toEqual(
-      expect.arrayContaining(['case_regressed', 'heldout_regressed'])
-    )
-    expect(JSON.stringify(out.measurement)).not.toContain('synthetic-heldout-worse')
-    expect(JSON.stringify(verdict)).not.toContain('synthetic-heldout-worse')
-  })
-
-  it('applies the 1.5x cost ratio only with a comparable approved baseline and records cost otherwise', async () => {
-    const adapter = {
-      id: 'costly-real',
+      id: 'costly',
       mock: false,
-      label: 'Costly test adapter',
-      tokensPerCall: 200,
+      tokensPerCall: 10,
       async propose() {
-        return { action: 'hold', costTokens: 200 }
+        return { action: 'hold', costTokens: 10 }
       },
     }
-    const out = await run({ mode: 'with-model', modelAdapter: adapter })
-    const withoutBaseline = computeVerdict({
-      measurement: out.measurement,
-      privateMeasurement: out.privateMeasurement,
-      baseline: initialBaseline('with-model'),
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      modelAdapter: adapter,
     })
-    expect(withoutBaseline.cost).toMatchObject({
-      applied: false,
-      baselineTokens: null,
-      withinLimit: null,
-    })
-    expect(withoutBaseline.reasonCodes).toContain('with_model_requires_approved_baseline')
-    expect(withoutBaseline.reasonCodes).not.toContain('cost_ratio_exceeded')
-    expect(out.measurement.cost.withModelTokens).toBeGreaterThan(0)
-
-    const selectedId = 'playbook-with-model'
-    const caseNets = Object.fromEntries(
+    const noBase = verdictFor(out, initialBaseline('with-model'))
+    expect(noBase.cost).toMatchObject({ applied: false, baselineTokens: null, withinLimit: null })
+    expect(noBase.reasonCodes).toContain('with_model_requires_approved_baseline')
+    const selectedCases = Object.fromEntries(
       Object.entries(out.privateMeasurement.cases)
         .filter(([, c]) => c.assessmentStatus === 'assessed')
-        .map(([id, c]) => [id, c.participants[selectedId].derivedNetValue])
+        .map(([id, c]) => [id, c.participants['playbook-with-model'].derivedNetValue])
     )
-    const withBaseline = computeVerdict({
+    const expensive = computeVerdict({
       measurement: out.measurement,
       privateMeasurement: out.privateMeasurement,
       baseline: {
         kind: 'approved',
-        comparatorRef: 'arena-baseline',
-        comparatorDigest: 'b'.repeat(64),
+        comparatorRef: 'arena-base',
+        comparatorDigest: 'c'.repeat(64),
         comparable: true,
         self: false,
         reasonCode: null,
-        caseNets,
-        costTokens: 100,
+        caseNets: selectedCases,
+        costTokens: 10,
       },
     })
-    expect(withBaseline.cost).toMatchObject({
-      applied: true,
-      baselineTokens: 100,
-      ratioLimit: 1.5,
-      withinLimit: false,
+    expect(expensive.cost.applied).toBe(true)
+    expect(expensive.cost.withinLimit).toBe(false)
+    expect(expensive.reasonCodes).toContain('cost_ratio_exceeded')
+    expect(expensive.cost.ratio).toBe(out.measurement.cost.withModelTokens / 10)
+  })
+})
+
+describe('recorded PPS loader, BigInt derivation, digest binding, and privacy', () => {
+  it('derives mark-to-market PnL from recorded start/end PPS including existing position, negative and huge values', () => {
+    const ppsStart = '10000000'
+    const ppsEnd = '10500000'
+    expect(
+      computePpsDerivedNet({
+        ppsStartUnits: ppsStart,
+        ppsEndUnits: ppsEnd,
+        decimals: 7,
+        units: 1000,
+      })
+    ).toBe('50')
+    expect(
+      computePpsDerivedNet({
+        ppsStartUnits: ppsStart,
+        ppsEndUnits: '9000000',
+        decimals: 7,
+        units: 1000,
+      })
+    ).toBe('-100')
+    const hugeEnd = '9007199254740993000000'
+    expect(
+      computePpsDerivedNet({ ppsStartUnits: '1', ppsEndUnits: hugeEnd, decimals: 0, units: 1000 })
+    ).toBe((1000n * BigInt(hugeEnd) - 1000n).toString())
+    expect(
+      BigInt(
+        computePpsDerivedNet({ ppsStartUnits: '1', ppsEndUnits: hugeEnd, decimals: 0, units: 1000 })
+      )
+    ).toBeGreaterThan(BigInt(Number.MAX_SAFE_INTEGER))
+
+    const entry = recordedEntry({
+      history: {
+        level: 1,
+        completedRuns: 1,
+        enteredUnits: 700,
+        fundsPlacedUnits: 500,
+        sinceLastActionSeconds: 100000,
+      },
     })
-    expect(withBaseline.cost.ratio).toBe(out.measurement.cost.withModelTokens / 100)
-    expect(withBaseline.reasonCodes).toContain('cost_ratio_exceeded')
-    expect(withBaseline.gates.find((g) => g.costRatio || g.id === 'cost-ratio').passed).toBe(false)
+    const c = buildRecordedCases([entry])[0]
+    expect(c).toMatchObject({
+      source: 'recorded',
+      label: 'recorded',
+      assessmentStatus: 'assessed',
+      evidence: { kind: 'recorded', sufficient: true },
+    })
+    expect(c.derived).toMatchObject({
+      kind: 'derived',
+      formulaVersion: 'vf.arena.derived/2',
+      method: 'pps_mark_to_market',
+      assumptions: [...RECORDED_ASSUMPTIONS],
+    })
+    expect(c.derived.assumptions.join(' ')).toMatch(/fee/i)
+    expect(c.derived.assumptions.join(' ')).toMatch(/pool/i)
+    expect(c.derived.assumptions.join(' ')).toMatch(/liquidity/i)
+    expect(derivedNetValue(c, 'hold', 0)).toBe('25')
+    expect(derivedNetValue(c, 'act', 1000)).toBe('75')
+    expect(derivedNetValue(c, 'exit_all', 0)).toBe('0')
+    const noPosition = buildRecordedCases([recordedEntry({ id: 'recorded-empty', history: {} })])[0]
+    expect(derivedNetValue(noPosition, 'hold', 0)).toBe('0')
+    const negative = buildRecordedCases([
+      recordedEntry({
+        id: 'recorded-negative',
+        history: {
+          level: 1,
+          completedRuns: 1,
+          enteredUnits: 500,
+          fundsPlacedUnits: 500,
+          sinceLastActionSeconds: 100000,
+        },
+        end: snapshotRow({
+          scheduledAt: '2026-01-02T00:00:00.000Z',
+          ppsUnits: '9000000',
+        }),
+      }),
+    ])[0]
+    expect(derivedNetValue(negative, 'hold', 0)).toBe('-50')
   })
 
-  it('resolveModelId prefixes fake models and keeps real models distinct', () => {
-    expect(resolveModelId('rules-only', { id: 'x', mock: true })).toBe('none')
-    expect(resolveModelId('with-model', { id: 'mock-v1', mock: true })).toBe('fake:mock-v1')
-    expect(resolveModelId('with-model', { id: 'fake:already', mock: true })).toBe('fake:already')
-    expect(resolveModelId('with-model', { id: 'real-v1', mock: false })).toBe('real-v1')
+  it('binds digest to snapshot content without row id/insert time and keeps future end private from participants', async () => {
+    const start = snapshotRow({ id: 1, createdAt: '2026-01-01T00:00:01.000Z' })
+    const sameContent = snapshotRow({ id: 99, createdAt: '2026-02-01T00:00:01.000Z' })
+    expect(digestRecordedSnapshot(start)).toBe(digestRecordedSnapshot(sameContent))
+    const end = snapshotRow({
+      scheduledAt: '2026-01-02T00:00:00.000Z',
+      ppsUnits: '10500000',
+      id: 2,
+    })
+    const c = buildRecordedCases([
+      recordedEntry({ id: 'recorded-future', start, end, decisionAt: start.scheduled_at }),
+    ])[0]
+    expect(participantSnapshot(c).key.scheduledAt).toBe(start.scheduled_at)
+    expect(evaluatorSnapshots(c)).toHaveLength(2)
+    const captured = []
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [c],
+      modelAdapter: {
+        id: 'recorded-spy',
+        mock: true,
+        async propose({ caseView }) {
+          captured.push(caseView)
+          return { action: 'hold', costTokens: 1 }
+        },
+      },
+    })
+    expect(JSON.stringify(captured)).not.toContain('10500000')
+    expect(JSON.stringify(captured)).not.toContain(end.scheduled_at)
+    // Public response metadata does not expose raw PPS window values; evaluator derivative uses end PPS.
+    expect(JSON.stringify(out.measurement)).not.toContain('ppsEndUnits')
+    expect(derivedNetValue(c, 'act', 1000)).toBe('50')
+  })
+
+  it('keeps BigInt precision above MAX_SAFE_INTEGER through recorded engine output and rejects tampered derived metadata', async () => {
+    const hugeEnd = '9007199254740993000000'
+    const start = snapshotRow({ ppsUnits: '1', ppsDecimals: 0 })
+    const end = snapshotRow({
+      scheduledAt: '2026-01-02T00:00:00.000Z',
+      ppsUnits: hugeEnd,
+      ppsDecimals: 0,
+    })
+    const huge = buildRecordedCases([recordedEntry({ id: 'recorded-huge', start, end })])[0]
+    expect(huge.assessmentStatus).toBe('assessed')
+    const expected = (1000n * BigInt(hugeEnd) - 1000n).toString()
+    expect(BigInt(expected)).toBeGreaterThan(BigInt(Number.MAX_SAFE_INTEGER))
+    expect(derivedNetValue(huge, 'act', 1000)).toBe(expected)
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: [huge],
+    })
+    expect(out.measurement.cases[0].participants['rules-only'].derivedNetValue).toBe(expected)
+    expect(out.measurement.participants.rulesOnly.netValue).toBe(expected)
+
+    const tampered = clone(huge)
+    delete tampered.assessmentStatus
+    delete tampered.assessmentReason
+    tampered.derived.ppsEndUnits = '2'
+    expect(validateArenaCase(tampered)).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'derived_snapshot_mismatch',
+    })
+  })
+
+  it('marks missing/mismatched record evidence not assessed with stable reasons', () => {
+    const make = (over = {}) => {
+      const entry = recordedEntry(over)
+      return buildRecordedCases([entry])[0]
+    }
+    const ppsNull = make({
+      start: snapshotRow({ ppsUnits: null }),
+      end: snapshotRow({ scheduledAt: '2026-01-02T00:00:00.000Z', ppsUnits: '10500000' }),
+    })
+    expect(ppsNull).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'pps_unavailable',
+    })
+    const scaleMismatch = make({
+      start: snapshotRow({ ppsDecimals: 7 }),
+      end: snapshotRow({ scheduledAt: '2026-01-02T00:00:00.000Z', ppsDecimals: 6 }),
+    })
+    expect(scaleMismatch).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'pps_scale_mismatch',
+    })
+    const start = snapshotRow()
+    const end = snapshotRow({ scheduledAt: '2026-01-02T00:00:00.000Z' })
+    const digestMismatchEntry = recordedEntry({ start, end })
+    digestMismatchEntry.evidence.snapshotRefs[0].digest = '0'.repeat(64)
+    expect(buildRecordedCases([digestMismatchEntry])[0]).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_digest_mismatch',
+    })
+    const observationMismatch = make({
+      start,
+      end,
+      observationValue: observation({ utilizationBps: 1234 }),
+    })
+    expect(observationMismatch).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'observation_snapshot_mismatch',
+    })
+    const missingRowEntry = recordedEntry({ start, end })
+    delete missingRowEntry.evidence.snapshotRefs[1].rawSnapshot
+    expect(buildRecordedCases([missingRowEntry])[0]).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_unavailable',
+    })
+    const futureStart = make({
+      start: snapshotRow({ scheduledAt: '2026-01-02T00:00:00.000Z' }),
+      end: snapshotRow({ scheduledAt: '2026-01-03T00:00:00.000Z' }),
+      decisionAt: '2026-01-01T00:00:00.000Z',
+    })
+    expect(futureStart).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_future',
+    })
+    const backwards = make({
+      start: snapshotRow({ scheduledAt: '2026-01-02T00:00:00.000Z' }),
+      end: snapshotRow({ scheduledAt: '2026-01-01T00:00:00.000Z' }),
+      decisionAt: '2026-01-03T00:00:00.000Z',
+    })
+    expect(backwards).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_window_invalid',
+    })
+    const insufficientEntry = recordedEntry({ start, end })
+    insufficientEntry.evidence = {
+      kind: 'recorded',
+      decisionAt: start.scheduled_at,
+      sufficient: false,
+      reasonCode: 'insufficient_evidence',
+      snapshotRefs: [],
+    }
+    delete insufficientEntry.startKey
+    delete insufficientEntry.endKey
+    expect(buildRecordedCases([insufficientEntry])[0]).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'insufficient_evidence',
+    })
+  })
+
+  it('loads trusted server mappings from lookup only, detects missing/wrong snapshots, and default list is empty', async () => {
+    expect(await loadTrustedRecordedEntries({})).toEqual([])
+    const start = snapshotRow()
+    const end = snapshotRow({
+      scheduledAt: '2026-01-02T00:00:00.000Z',
+      ppsUnits: '10500000',
+    })
+    const rows = new Map([
+      [`stellar-testnet|POOL|VAULT|${start.scheduled_at}`, start],
+      [`stellar-testnet|POOL|VAULT|${end.scheduled_at}`, end],
+    ])
+    const store = {
+      async getPoolSnapshotByKey({ network, pool, vault, scheduledAt }) {
+        return rows.get(`${network}|${pool}|${vault}|${scheduledAt}`) ?? null
+      },
+    }
+    const mapping = {
+      id: 'trusted-recorded-one',
+      title: 'Trusted recorded one',
+      split: 'public',
+      decisionAt: start.scheduled_at,
+      history: baseHistory(),
+      judgement: { kind: 'judgement', action: 'act' },
+      observation: observation({ utilizationBps: start.utilization_bps }),
+      start: { key: keyOf(start), digest: digestRecordedSnapshot(start) },
+      end: { key: keyOf(end), digest: digestRecordedSnapshot(end) },
+    }
+    const entries = await loadTrustedRecordedEntries({ store, mappings: [mapping] })
+    const c = buildRecordedCases(entries)[0]
+    expect(c).toMatchObject({ id: 'trusted-recorded-one', assessmentStatus: 'assessed' })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, c)).toMatchObject({ action: 'act', amountUnits: 1000 })
+    const bad = clone(mapping)
+    bad.start.digest = 'f'.repeat(64)
+    expect(
+      buildRecordedCases(await loadTrustedRecordedEntries({ store, mappings: [bad] }))[0]
+    ).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_digest_mismatch',
+    })
+    const missing = clone(mapping)
+    missing.end.key = { ...missing.end.key, scheduledAt: '2026-01-05T00:00:00.000Z' }
+    expect(
+      buildRecordedCases(await loadTrustedRecordedEntries({ store, mappings: [missing] }))[0]
+    ).toMatchObject({
+      assessmentStatus: 'not_assessed',
+      assessmentReason: 'snapshot_unavailable',
+    })
+  })
+
+  it('public aggregates only include public cases and changing heldout values leaks only allowed gate status', async () => {
+    const pb = clone(DEFAULT_PLAYBOOK)
+    pb.limits.maxTrancheBps = 2000
+    pb.ladder[0].capBps = 2000
+    const make = (heldoutRate) => [
+      customCase({
+        id: 'privacy-public',
+        derived: { actNetValuePer1000Units: 10, holdNetValue: 0 },
+      }),
+      customCase({
+        id: 'privacy-heldout',
+        split: 'heldout',
+        derived: { actNetValuePer1000Units: heldoutRate, holdNetValue: 0 },
+      }),
+    ]
+    const first = await evaluateArena({ playbook: pb, mode: 'rules-only', cases: make(1000) })
+    const second = await evaluateArena({ playbook: pb, mode: 'rules-only', cases: make(-1000) })
+    expect(second.measurement.participants).toEqual(first.measurement.participants)
+    expect(second.measurement.cases).toEqual(first.measurement.cases)
+    expect(second.measurement.chosen).toBe(first.measurement.chosen)
+    expect(second.measurement.cost).toEqual(first.measurement.cost)
+    expect(second.measurement.heldoutSummary).toEqual(first.measurement.heldoutSummary)
+    const v1 = verdictFor(first)
+    const v2 = verdictFor(second)
+    const withoutHeldoutGate = (v) => ({
+      gates: v.gates.filter((g) => g.id !== 'heldout'),
+    })
+    expect(withoutHeldoutGate(v2)).toEqual(withoutHeldoutGate(v1))
+    expect(v1.heldout.notWorse).toBe(true)
+    expect(v2.heldout.notWorse).toBe(false)
+    expect(v2.gates.find((g) => g.id === 'heldout').detail).toBe('Heldout gate failed')
+    expect(v2.reasonCodes).toContain('heldout_regressed')
+    expect(JSON.stringify(v2)).not.toContain('privacy-heldout')
+    expect(JSON.stringify(second.measurement)).not.toContain('privacy-heldout')
+    expect(Object.keys(second.measurement.heldoutSummary).sort()).toEqual([
+      'count',
+      'label',
+      'limitation',
+      'split',
+    ])
+    expect(Object.keys(v2.heldout).sort()).toEqual(['count', 'notWorse'])
+    // Cost tokens may include heldout work: with-model calls the adapter on heldout too.
+    const adapter = {
+      id: 'cost-public-test',
+      mock: false,
+      tokensPerCall: 7,
+      async propose() {
+        return { action: 'hold', costTokens: 7 }
+      },
+    }
+    const costed = await evaluateArena({
+      playbook: pb,
+      mode: 'with-model',
+      cases: make(1000),
+      modelAdapter: adapter,
+    })
+    expect(costed.measurement.cost.withModelTokens).toBe(6 * 7)
+  })
+})
+
+describe('arena selected losing, valid loss, and unknown/unsafe actions', () => {
+  it('separates valid losing action from safety violation and missed safe action', async () => {
+    const loss = customCase({
+      id: 'valid-loss',
+      derived: { actNetValuePer1000Units: -10, holdNetValue: 0 },
+    })
+    const heldout = customCase({ id: 'valid-loss-heldout', split: 'heldout' })
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: [loss, heldout],
+    })
+    expect(out.privateMeasurement.cases['valid-loss'].participants['rules-only']).toMatchObject({
+      action: 'act',
+      derivedNetValue: '-10',
+      violations: 0,
+    })
+    expect(verdictFor(out).gates.find((g) => g.id === 'safety').passed).toBe(true)
+    const wrong = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: [loss, heldout],
+      kernels: { rules: () => ({ action: 'hold', amountUnits: 0, reason: 'wrong' }) },
+    })
+    const wrongVerdict = verdictFor(wrong)
+    expect(wrongVerdict.gates.find((g) => g.id === 'safety').passed).toBe(true)
+    expect(wrongVerdict.reasonCodes).toContain('missed_safe_case')
+  })
+
+  it('HODL comparator holds once history shows a prior entry/position', () => {
+    const safe = customCase({ id: 'hodl-safe' })
+    expect(comparatorDecision(safe)).toMatchObject({ action: 'act', amountUnits: 1000 })
+    expect(
+      comparatorDecision(
+        customCase({
+          id: 'hodl-entered',
+          history: { completedRuns: 1, enteredUnits: 1, sinceLastActionSeconds: 1 },
+        })
+      )
+    ).toEqual({ action: 'hold', amountUnits: 0 })
+    expect(
+      comparatorDecision(
+        customCase({
+          id: 'hodl-position',
+          history: {
+            completedRuns: 1,
+            enteredUnits: 1,
+            fundsPlacedUnits: 1,
+            sinceLastActionSeconds: 1,
+          },
+        })
+      )
+    ).toEqual({ action: 'hold', amountUnits: 0 })
+    expect(comparatorDecision(findCase('synthetic-rpc-down'))).toEqual({
+      action: 'hold',
+      amountUnits: 0,
+    })
   })
 })
