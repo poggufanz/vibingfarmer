@@ -416,6 +416,81 @@ async function buildBlndQuote(server, env, simSource, claimableAmounts) {
 // ----- public API -----
 
 /**
+ * Read-only observation for the Stage 0 pool recorder. Every field degrades
+ * independently to { value:null, reason } so a partial tick still records what
+ * was honestly observed; no state is written and no transaction is built.
+ * @param {object} env keeper env (needs SOROBAN_RPC_URL, USDC, VAULT_ADDRESS, pool env, STELLAR_KEEPER_SECRET)
+ * @param {string} poolAddress one real pool (never max/sum across pools)
+ * @returns {Promise<object>} raw observation fields
+ */
+export async function readPoolObservation(env, poolAddress = env.POOL_1 || env.POOL_ADDRESS) {
+  const server = rpcServer(env);
+  const simSource = keeperKeypair(env).publicKey();
+  const observation = {
+    networkId: env.NETWORK_ID || 'stellar-testnet',
+    poolAddress,
+    vaultAddress: env.VAULT_ADDRESS,
+    utilizationBps: null,
+    utilizationReason: 'utilization-read-failed',
+    freeBalanceUnits: null,
+    freeBalanceDecimals: Math.max(0, Number.isSafeInteger(Number(env.USDC_DECIMALS)) ? Number(env.USDC_DECIMALS) : 7),
+    freeBalanceReason: 'free-balance-read-failed',
+    ppsUnits: null,
+    ppsDecimals: Math.max(0, Number.isSafeInteger(Number(env.VAULT_DECIMALS)) ? Number(env.VAULT_DECIMALS) : 7),
+    ppsReason: 'pps-read-failed',
+    ledgerSeq: null,
+    ledgerReason: 'ledger-read-failed',
+  };
+
+  try {
+    const reserve = await simCall(server, env, simSource, poolAddress, 'get_reserve', [addrScVal(env.USDC)]);
+    const bps = utilizationBps(reserve);
+    if (bps === null) {
+      observation.utilizationReason = 'utilization-no-supply';
+    } else if (!Number.isSafeInteger(bps) || bps < 0 || bps > 10000) {
+      observation.utilizationReason = 'utilization-out-of-range';
+    } else {
+      observation.utilizationBps = bps;
+      observation.utilizationReason = null;
+    }
+  } catch {
+    observation.utilizationReason = 'utilization-unavailable';
+  }
+
+  try {
+    const val = await simCall(server, env, simSource, env.USDC, 'balance', [addrScVal(poolAddress)]);
+    const units = BigInt(val ?? 0);
+    if (units < 0n) throw new Error('negative balance');
+    observation.freeBalanceUnits = units.toString();
+    observation.freeBalanceReason = null;
+  } catch {
+    observation.freeBalanceReason = 'free-balance-unavailable';
+  }
+
+  try {
+    const val = await simCall(server, env, simSource, env.VAULT_ADDRESS, 'price_per_share', []);
+    const units = BigInt(val ?? 0);
+    if (units < 0n) throw new Error('negative pps');
+    observation.ppsUnits = units.toString();
+    observation.ppsReason = null;
+  } catch {
+    observation.ppsReason = 'pps-unavailable';
+  }
+
+  try {
+    const latest = await server.getLatestLedger();
+    const sequence = Number(latest?.sequence);
+    if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('bad ledger');
+    observation.ledgerSeq = sequence;
+    observation.ledgerReason = null;
+  } catch {
+    observation.ledgerReason = 'ledger-unavailable';
+  }
+
+  return observation;
+}
+
+/**
  * Gather live state into the exact shape `decide()` (./decide.js) consumes.
  * @param {object} env wrangler env (vars + STELLAR_KEEPER_SECRET secret)
  * @returns {Promise<import('./decide.js').DecideState>}
