@@ -10,6 +10,7 @@ import {
   projectPlaybookForContract,
   projectPlaybookForModel,
 } from '../playbookCompiler.js'
+import { DEFAULT_PLAYBOOK } from '../playbookDefaults.js'
 
 const vector = JSON.parse(
   readFileSync(fileURLToPath(new URL('./playbookVector.json', import.meta.url)), 'utf8')
@@ -21,12 +22,23 @@ const digestOf = async (playbook, compilerVersion = COMPILER_VERSION) =>
   (await compilePlaybook(playbook, { compilerVersion })).digest
 
 describe('playbook compiler — fixed vector & canonicalization', () => {
-  it('matches the fixed browser+server vector', async () => {
+  it('matches the fixed browser+server vector and the English default draft', async () => {
+    expect(vector.playbook).toEqual(DEFAULT_PLAYBOOK)
     const out = await compilePlaybook(vector.playbook, { compilerVersion: vector.compilerVersion })
     expect(out.ok).toBe(true)
     expect(out.canonical).toBe(vector.canonical)
     expect(out.digest).toBe(vector.digest)
     expect(out.digest).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('keeps the legacy fixed vector digest unchanged for the same playbook data', async () => {
+    const legacy = valid()
+    legacy.name = 'Masuk pelan, keluar cepat'
+    legacy.goal = 'Bunga pinjaman USDC dengan likuiditas terjaga'
+    legacy.guidance = 'Tunda masuk jika kepadatan pool naik pada tiga pembacaan terakhir.'
+    const out = await compilePlaybook(legacy, { compilerVersion: 'vf.playbook.compiler/1' })
+    expect(out.ok).toBe(true)
+    expect(out.digest).toBe('89c5b7d350146d3f77edbe04ad204fe4caf4e1e0962e045468daf4e6d6858a68')
   })
 
   it('is invariant to key order anywhere in the object tree', async () => {

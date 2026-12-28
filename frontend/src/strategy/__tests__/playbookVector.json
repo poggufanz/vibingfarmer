@@ -1,8 +1,8 @@
 {
   "playbook": {
     "schema": "vf.playbook/1",
-    "name": "Masuk pelan, keluar cepat",
-    "goal": "Bunga pinjaman USDC dengan likuiditas terjaga",
+    "name": "Enter slowly, exit quickly",
+    "goal": "USDC lending yield with liquidity kept safe",
     "limits": {
       "maxTrancheBps": 1000,
       "minIntervalSeconds": 86400,
@@ -46,13 +46,13 @@
         "action": "exit_all"
       }
     ],
-    "guidance": "Tunda masuk jika kepadatan pool naik pada tiga pembacaan terakhir.",
+    "guidance": "Delay entry if pool utilization rises on the last three readings.",
     "failurePolicy": {
       "missingEvidence": "hold",
       "modelUnavailable": "hold"
     }
   },
   "compilerVersion": "vf.playbook.compiler/1",
-  "canonical": "{\"compilerVersion\":\"vf.playbook.compiler/1\",\"playbook\":{\"exitRules\":[{\"action\":\"exit_all\",\"id\":\"pool-crowded\",\"when\":{\"field\":\"utilizationBps\",\"op\":\">=\",\"value\":9500}},{\"action\":\"exit_all\",\"id\":\"oracle-diverged\",\"when\":{\"field\":\"oracleDivergenceBps\",\"op\":\">=\",\"value\":2500}}],\"failurePolicy\":{\"missingEvidence\":\"hold\",\"modelUnavailable\":\"hold\"},\"goal\":\"Bunga pinjaman USDC dengan likuiditas terjaga\",\"guidance\":\"Tunda masuk jika kepadatan pool naik pada tiga pembacaan terakhir.\",\"ladder\":[{\"capBps\":1000,\"minAgeSeconds\":0,\"minRuns\":0},{\"capBps\":4000,\"minAgeSeconds\":259200,\"minRuns\":3},{\"capBps\":10000,\"minAgeSeconds\":1209600,\"minRuns\":10}],\"limits\":{\"maxEvidenceAgeSeconds\":900,\"maxPoolUtilizationBps\":8500,\"maxTrancheBps\":1000,\"minIntervalSeconds\":86400},\"name\":\"Masuk pelan, keluar cepat\",\"schema\":\"vf.playbook/1\"}}",
-  "digest": "89c5b7d350146d3f77edbe04ad204fe4caf4e1e0962e045468daf4e6d6858a68"
+  "canonical": "{\"compilerVersion\":\"vf.playbook.compiler/1\",\"playbook\":{\"exitRules\":[{\"action\":\"exit_all\",\"id\":\"pool-crowded\",\"when\":{\"field\":\"utilizationBps\",\"op\":\">=\",\"value\":9500}},{\"action\":\"exit_all\",\"id\":\"oracle-diverged\",\"when\":{\"field\":\"oracleDivergenceBps\",\"op\":\">=\",\"value\":2500}}],\"failurePolicy\":{\"missingEvidence\":\"hold\",\"modelUnavailable\":\"hold\"},\"goal\":\"USDC lending yield with liquidity kept safe\",\"guidance\":\"Delay entry if pool utilization rises on the last three readings.\",\"ladder\":[{\"capBps\":1000,\"minAgeSeconds\":0,\"minRuns\":0},{\"capBps\":4000,\"minAgeSeconds\":259200,\"minRuns\":3},{\"capBps\":10000,\"minAgeSeconds\":1209600,\"minRuns\":10}],\"limits\":{\"maxEvidenceAgeSeconds\":900,\"maxPoolUtilizationBps\":8500,\"maxTrancheBps\":1000,\"minIntervalSeconds\":86400},\"name\":\"Enter slowly, exit quickly\",\"schema\":\"vf.playbook/1\"}}",
+  "digest": "44b40d59077ee7621c820eacac88d2d02a35cb9b9bae2a0519b893d3899ad816"
 }

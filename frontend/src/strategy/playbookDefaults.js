@@ -16,8 +16,8 @@ export const ARENA_COST_RATIO_LIMIT = 1.5
 
 export const DEFAULT_PLAYBOOK = Object.freeze({
   schema: PLAYBOOK_SCHEMA,
-  name: 'Masuk pelan, keluar cepat',
-  goal: 'Bunga pinjaman USDC dengan likuiditas terjaga',
+  name: 'Enter slowly, exit quickly',
+  goal: 'USDC lending yield with liquidity kept safe',
   limits: Object.freeze({
     maxTrancheBps: DEFAULT_MAX_TRANCHE_BPS,
     minIntervalSeconds: DEFAULT_MIN_INTERVAL_SECONDS,
@@ -37,6 +37,6 @@ export const DEFAULT_PLAYBOOK = Object.freeze({
       action: 'exit_all',
     }),
   ]),
-  guidance: 'Tunda masuk jika kepadatan pool naik pada tiga pembacaan terakhir.',
+  guidance: 'Delay entry if pool utilization rises on the last three readings.',
   failurePolicy: Object.freeze({ missingEvidence: 'hold', modelUnavailable: 'hold' }),
 })
