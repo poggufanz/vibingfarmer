@@ -17,6 +17,13 @@ import { loadVaultSkill } from '../skills/skillLoader.js'
 import { toBaseUnits } from '../stellar/format.js'
 import { fetchMarketContext } from './marketSearch.js'
 import { runStrategyFetchDag } from './fetchDag.js'
+import {
+  coerceTypedNews,
+  formatTypedNewsPrompt,
+  typedNewsSignals,
+  typedNewsTurbulence,
+  sanitizeTurbulence,
+} from './newsSignal.js'
 import { saveStrategy, saveReasoning } from '../history/history.js'
 import { loadSettings } from '../store/settingsStore.js'
 import { hashStrategy } from './attestation.js'
@@ -323,7 +330,7 @@ export async function generateStrategy({
     if (dagTimer) clearTimeout(dagTimer)
   }
   const skill = dag.skill
-  const marketContext = dag.marketContext
+  const marketContext = coerceTypedNews(dag.marketContext)
   const liveVaults = dag.pools
   console.log(
     `[Venice] strategy DAG, wall ${Math.round(dag.wallMs)}ms, nodes ${JSON.stringify(dag.timings)}`
@@ -362,9 +369,10 @@ export async function generateStrategy({
     systemPrompt +=
       '\nEntries with "chain":"base" ("venueKind":"base-custody-proxy") live on Base (bridged via CCTP, higher latency, one extra user signature). They are custody-only: no protocol yield exists behind them yet, so their `proxyTarget` name (e.g. "aave-v3") is a planned mainnet integration only, never a live position or its APY -- report expected_apy: null for them.'
   }
-  if (marketContext) {
-    systemPrompt = systemPrompt + '\n\n' + marketContext
-    console.log('[Venice] Market context injected from Tavily')
+  const typedNewsPrompt = formatTypedNewsPrompt(marketContext)
+  if (typedNewsPrompt) {
+    systemPrompt = systemPrompt + '\n\n' + typedNewsPrompt
+    console.log('[Venice] Typed market context injected')
   } else {
     console.log('[Venice] No market context - using static knowledge only')
   }
@@ -777,10 +785,25 @@ export function validateStrategyResponse(response, vaultData = VAULT_CATALOG) {
  * @param {string} protocol - protocol name (e.g. 'morpho-blue')
  * @returns {Promise<'high'|'medium'|'low'|'none'>}
  */
-export async function classifyRisk(searchAnswer, protocol) {
-  if (!searchAnswer || searchAnswer.length < 20) return 'none'
+export async function classifyRisk(newsRecord, protocol) {
+  // Raw web prose is never accepted into this prompt. Only typed, allowlisted
+  // fields from the news boundary are shown; legacy strings become unknown.
+  const news = coerceTypedNews(newsRecord, { reason: 'legacy-risk-input' })
+  if (!news) return 'none'
+  const riskTypes = ['none', 'exploit', 'depeg', 'governance', 'volatility', 'market', 'unknown']
+  const severities = ['none', 'low', 'medium', 'high', 'unknown']
+  const typed = {
+    status: news.status,
+    riskType: riskTypes.includes(news.riskType) ? news.riskType : 'unknown',
+    severity: severities.includes(news.severity) ? news.severity : 'unknown',
+    turbulence: typedNewsTurbulence(news),
+    signals: typedNewsSignals(news).slice(0, 8),
+  }
+  if (news.status !== 'known') {
+    return typed.severity === 'unknown' ? 'none' : typed.severity
+  }
 
-  const provider = resolveProviderFromSettings() // BYOK key if set, else host proxy → fallback
+  const provider = resolveProviderFromSettings()
   const messages = [
     {
       role: 'system',
@@ -789,14 +812,14 @@ export async function classifyRisk(searchAnswer, protocol) {
     },
     {
       role: 'user',
-      content: `Search result about ${protocol}:
-"${searchAnswer}"
+      content: `Typed news record about ${protocol}:
+status=${typed.status} riskType=${typed.riskType} severity=${typed.severity} turbulence=${typed.turbulence} signals=${typed.signals.join(',') || 'none'}
 
 Classify the threat level for a user with funds deposited in ${protocol}:
 - high: active exploit, hack, or depeg happening now
 - medium: vulnerability disclosed, governance concern, unusual activity
-- low: minor concern, old news, speculation
-- none: no real threat, positive news, or irrelevant`,
+- low: minor concern, speculation
+- none: no real threat or irrelevant`,
     },
   ]
 
@@ -814,7 +837,7 @@ Classify the threat level for a user with funds deposited in ${protocol}:
     const word = String(JSON.parse(content).severity || '').toLowerCase()
     return ['high', 'medium', 'low', 'none'].includes(word) ? word : 'none'
   } catch {
-    return 'none'
+    return ['high', 'medium', 'low', 'none'].includes(typed.severity) ? typed.severity : 'none'
   } finally {
     clearTimeout(timeout)
   }
@@ -838,7 +861,7 @@ export async function resolveCouncilConflict(verdicts, market) {
     },
     {
       role: 'user',
-      content: `Market regime: ${market?.turbulence || 'unknown'}.
+      content: `Market regime: ${market?.turbulence ? sanitizeTurbulence(market.turbulence) : 'unknown'}.
 Specialist verdicts:
 ${verdicts.map((v) => `- ${v.role}: ${v.signal} (conf ${v.confidence}) concerns: ${(v.concerns || []).join('; ') || 'none'}`).join('\n')}
 

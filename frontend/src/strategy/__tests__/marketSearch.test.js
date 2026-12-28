@@ -52,7 +52,7 @@ describe('fetchMarketContext cache', () => {
     loadSettings.mockReturnValue({ tavilyApiKey: 'user-key' })
     const direct = await fetchMarketContext('high')
     expect(fetch).toHaveBeenCalledTimes(2)
-    expect(proxy).toBe(direct)
+    expect(proxy).toStrictEqual(direct)
     expect(fetch.mock.calls[0][0]).toBe('/api/search')
     expect(fetch.mock.calls[1][0]).toBe('https://api.tavily.com/search')
   })

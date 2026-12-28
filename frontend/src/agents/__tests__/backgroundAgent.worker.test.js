@@ -306,9 +306,17 @@ describe('backgroundAgent.worker', () => {
     expect(scans).toHaveLength(1)
     expect(scans[0].payload).toMatchObject({
       protocol: 'aave-v3',
-      searchAnswer: 'reported exploit exposure needs review',
       source: 'tavily',
+      news: {
+        schema: 'vf.news/1',
+        status: 'known',
+        riskType: 'exploit',
+        severity: 'high',
+        turbulence: 'turbulent',
+      },
     })
+    expect(JSON.stringify(scans[0].payload)).not.toContain('reported exploit exposure')
+    expect(scans[0].payload).not.toHaveProperty('searchAnswer')
     expect(
       posted.some((m) => m.type === 'RISK_SCAN_RESULT' && m.payload.protocol === 'blend-usdc')
     ).toBe(false)

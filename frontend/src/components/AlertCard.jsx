@@ -71,8 +71,12 @@ const whyText = (a) => {
       return `APY compressed ${a.driftPct}% since deposit (${a.baselineApy}% to ${a.currentApy}%). Consider rebalancing if the drop persists into the next monitoring cycle.`
     case 'rebalance_proposal':
       return `${a.toProtocol} currently offers ${a.toApy}% vs your ${a.fromVault} position at ${a.fromApy}%, a ${a.apyGain}% gap. Rebalancing would capture that extra yield (break-even after gas: ~2 days).`
-    case 'risk_alert':
-      return `Severity ${a.severity}, classified by Venice AI. ${(a.searchAnswer || '').slice(0, 180)}`
+    case 'risk_alert': {
+      const news = a.news
+      return news && news.status === 'known'
+        ? `Severity ${a.severity}. Typed news: ${news.riskType}, ${news.severity}, ${news.turbulence}.`
+        : `Severity ${a.severity}. Typed news is unavailable; treat the market as unknown.`
+    }
     case 'harvest_ready':
       return `${a.rewardsUsdc} USDC of yield has accrued and is ready to claim. Claiming resets the accrual clock.`
     case 'compound_executed':

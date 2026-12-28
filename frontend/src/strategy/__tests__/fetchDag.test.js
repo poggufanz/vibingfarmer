@@ -128,10 +128,23 @@ describe('runFetchDag', () => {
   })
 })
 
+const typedNews = {
+  schema: 'vf.news/1',
+  status: 'known',
+  source: 'tavily',
+  fetchedAt: '2026-01-01T00:00:00.000Z',
+  riskType: 'volatility',
+  severity: 'low',
+  turbulence: 'elevated',
+  signals: ['volatil'],
+  sourceCount: 1,
+  sources: [],
+}
+
 describe('runStrategyFetchDag', () => {
   const deps = {
     loadVaultSkill: async () => ({ content: 'SKILL', source: 'default' }),
-    fetchMarketContext: async () => 'yields stable',
+    fetchMarketContext: async () => typedNews,
   }
 
   it('gathers all nodes and derives signals from market + gas', async () => {
@@ -145,9 +158,10 @@ describe('runStrategyFetchDag', () => {
     expect(out.pools).toEqual([{ address: '0xV', apy: 5 }])
     expect(out.gas.level).toBe('high')
     expect(out.positions).toEqual({ '0xV': { balance: '1000000' } })
-    expect(out.marketContext).toBe('yields stable')
-    // signals = deriveSignals('yields stable', { level:'high' }) -> elevated + gas-spike
+    expect(out.marketContext).toBe(typedNews)
+    // signals = deriveSignals(typedNews, { level:'high' }) -> elevated + gas-spike
     expect(out.signals.turbulence).toBe('elevated')
+    expect(out.signals.signals).toEqual(['volatil', 'gas-spike'])
     expect(out.signals.signals).toContain('gas-spike')
     expect(typeof out.wallMs).toBe('number')
   })

@@ -7,6 +7,8 @@
 // SDK in the worker. On-chain position reconciliation lives on the main thread (Stellar
 // reconcilePositionsFromChain).
 
+import { typedNewsFromSearchData } from '../strategy/newsSignal.js'
+
 const INTERVALS = {
   facts: 10 * 60 * 1000, // 10 min — canonical protocol facts for the owner's real positions
   risk: 15 * 60 * 1000, // 15 min — security news scan
@@ -172,21 +174,20 @@ async function runRiskCheck() {
     // A failed search must never be emitted as a safe ("no findings") scan result.
     if (!scans.has(query)) continue
     const data = scans.get(query) || {}
-    // Post raw findings — main thread asks Venice AI to classify severity. This is the ONLY
-    // "recommendation" this worker ever produces — a search result for a human/AI reviewer to
-    // weigh, never an instruction any code path executes automatically (riskWatchStore.js
-    // records it, it never acts on it).
+    // Convert raw web output into the typed boundary record here; raw prose never
+    // leaves the worker toward a prompt or alert.
+    const now = Date.now()
+    const news = typedNewsFromSearchData(data, { now, source: 'tavily' })
     self.postMessage({
       type: 'RISK_SCAN_RESULT',
       payload: {
         vaultName: vault.name,
         vaultAddress: vault.address,
         protocol: vault.protocol,
-        searchAnswer: data.answer || '',
-        sources: (data.results || []).map((r) => ({ title: r.title, url: r.url })),
+        news,
         source: 'tavily',
-        checkedAt: Date.now(),
-        timestamp: Date.now(),
+        checkedAt: now,
+        timestamp: now,
       },
     })
   }

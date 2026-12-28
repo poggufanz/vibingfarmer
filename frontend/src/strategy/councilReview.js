@@ -8,6 +8,8 @@
 //       convergence, then Validator cross-checks vs simulation (VaR/CVaR).
 //       Hard stop gate → 1-sentence permission summary.
 
+import { sanitizeNewsSignals, sanitizeTurbulence } from './newsSignal.js'
+
 const VETO_CONF = 0.85
 const MARGIN = 0.25
 
@@ -57,9 +59,10 @@ export function buildSpecialistPrompt(role, input, rules) {
       ? `Blended APY: not available\nProjected annual (risk-adjusted): not available\nRisk-adjusted score: not available (penalty ${input.riskPenalty})\nProfile risk: ${input.riskTier}`
       : `Blended APY: ${input.blendedApy}%\nProjected annual (risk-adjusted): ${input.projectedAnnualUsdc} USDC\nRisk-adjusted score: ${input.riskAdjustedScore} (penalty ${input.riskPenalty})\nProfile risk: ${input.riskTier}`
   } else if (role === 'risk') {
-    slice = `Market regime: ${input.turbulence}\nGate violations: ${input.violations.length ? input.violations.join('; ') : 'none'}\nBasket max drawdown (30d): ${input.maxDrawdown}%\nProfile risk tolerance: ${input.riskTier}`
+    slice = `Market regime: ${sanitizeTurbulence(input.turbulence)}\nGate violations: ${input.violations.length ? input.violations.join('; ') : 'none'}\nBasket max drawdown (30d): ${input.maxDrawdown}%\nProfile risk tolerance: ${input.riskTier}`
   } else {
-    slice = `Gas: ${input.gasGwei ?? 'n/a'} gwei (${input.gasLevel ?? 'n/a'})\nMarket regime: ${input.turbulence}\nLive market signals: ${input.marketSignals.length ? input.marketSignals.join('; ') : 'none'}`
+    const safeSignals = sanitizeNewsSignals(input.marketSignals)
+    slice = `Gas: ${input.gasGwei ?? 'n/a'} gwei (${input.gasLevel ?? 'n/a'})\nMarket regime: ${sanitizeTurbulence(input.turbulence)}\nLive market signals: ${safeSignals.length ? safeSignals.join('; ') : 'none'}`
   }
   return `Proposed deposit: ${input.amountUsdc} USDC across ${input.numVaults} vault(s): ${vaults}\n\nYour data:\n${slice}\n\nRules you may cite (use the id):\n${ruleList}\n\nShould we proceed with this deposit? Respond in JSON only.`
 }
@@ -85,13 +88,13 @@ export function buildCouncilInput(strategy, state = {}) {
     riskAdjustedScore: Number(reward.riskAdjustedScore) || 0,
     riskPenalty: Number(reward.riskPenalty) || 0,
     projection: resolveProjection(reward),
-    turbulence: mdp.turbulence || state?.market?.turbulence || 'calm',
+    turbulence: sanitizeTurbulence(mdp.turbulence || state?.market?.turbulence || 'calm'),
     violations: mdp.actionViolations || [],
     maxDrawdown: vaults.reduce((m, v) => Math.max(m, v.drawdown), 0),
     riskTier: strategy?.risk || mdp.profileRisk || 'medium',
     gasGwei: mdp.gasGwei ?? state?.gas?.gwei ?? null,
     gasLevel: mdp.gasLevel ?? state?.gas?.level ?? null,
-    marketSignals: mdp.signals || state?.market?.signals || [],
+    marketSignals: sanitizeNewsSignals(mdp.signals || state?.market?.signals || []),
     vaults,
   }
 }
@@ -231,13 +234,13 @@ export function buildDebateInput(strategy, simulation, state = {}) {
       riskAdjustedScore: null,
       riskPenalty: null,
       projection: { state: 'unavailable', value: null },
-      turbulence: state?.market?.turbulence ?? null,
+      turbulence: state?.market?.turbulence == null ? null : sanitizeTurbulence(state.market.turbulence),
       violations: [],
       maxDrawdown: null,
       riskTier: state?.profile?.riskLevel ?? null,
       gasGwei: state?.gas?.gwei ?? null,
       gasLevel: state?.gas?.level ?? null,
-      marketSignals: state?.market?.signals || [],
+      marketSignals: sanitizeNewsSignals(state?.market?.signals),
       vaults: [],
       VaR: simulation?.VaR ?? null,
       CVaR: simulation?.CVaR ?? null,
@@ -266,13 +269,13 @@ export function buildDebateInput(strategy, simulation, state = {}) {
     riskAdjustedScore: Number(reward.riskAdjustedScore) || 0,
     riskPenalty: Number(reward.riskPenalty) || 0,
     projection: resolveProjection(reward, simulation),
-    turbulence: mdp.turbulence || state?.market?.turbulence || 'calm',
+    turbulence: sanitizeTurbulence(mdp.turbulence || state?.market?.turbulence || 'calm'),
     violations: mdp.actionViolations || [],
     maxDrawdown: vaults.reduce((m, v) => Math.max(m, v.drawdown), 0),
     riskTier: strategy?.risk || mdp.profileRisk || 'medium',
     gasGwei: mdp.gasGwei ?? state?.gas?.gwei ?? null,
     gasLevel: mdp.gasLevel ?? state?.gas?.level ?? null,
-    marketSignals: mdp.signals || state?.market?.signals || [],
+    marketSignals: sanitizeNewsSignals(mdp.signals || state?.market?.signals || []),
     vaults,
     VaR: simulation?.VaR ?? null,
     CVaR: simulation?.CVaR ?? null,

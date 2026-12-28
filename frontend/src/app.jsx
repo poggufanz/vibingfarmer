@@ -229,7 +229,12 @@ import { clearUserSkill } from './skills/skillLoader.js'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 
 import { toSummary as scopeSummary } from './strategy/permissionScope.js'
-import { buildStrategyState, enforceActionSpace, scoreReward } from './strategy/mdp.js'
+import {
+  buildStrategyState,
+  deriveTurbulence,
+  enforceActionSpace,
+  scoreReward,
+} from './strategy/mdp.js'
 import { runSimulation, allocationsFromStrategy } from './strategy/simulation.js'
 import { evaluateGates } from './strategy/gates.js'
 import { createMonitorLoop } from './strategy/monitorLoop.js'
@@ -319,7 +324,11 @@ const sendPushNotification = async (ev, passedSettings) => {
     detail = `Venice AI flagged ${ev.toProtocol} at ${ev.toApy}% vs your current ${ev.fromVault} at ${ev.fromApy}% (potential gain: +${ev.apyGain}%).`
   } else if (ev.kind === 'risk_alert') {
     title = `Risk alert: ${ev.severity}`
-    detail = `Signal on ${ev.vaultName}: ${ev.searchAnswer || 'Security concern detected.'}`
+    const news = ev.news
+    detail =
+      news && news.status === 'known'
+        ? `Typed signal on ${ev.vaultName}: ${news.riskType}, ${news.severity}, ${news.turbulence}.`
+        : `Typed news on ${ev.vaultName} is unavailable. Treat the market as unknown.`
   } else if (ev.kind === 'apy_drift') {
     title = 'APY drop detected'
     detail = `APY on ${ev.vaultName} dropped from ${ev.baselineApy}% to ${ev.currentApy}% (${ev.driftPct}%).`
@@ -2562,10 +2571,15 @@ const App = () => {
     const currentPositions = agentDataRef.current.positions
     if (!currentStrategy?.agents?.length && Object.keys(currentPositions).length === 0) return
     const snapshot = loadLatestSnapshot()
+    const liveTurbulence =
+      marketLiveRef.current == null ? 'calm' : deriveTurbulence(marketLiveRef.current).turbulence
+    const combatTurbulence = currentStrategy?.mdpState?.turbulence
+    const allowedTurbulence = ['calm', 'elevated', 'turbulent', 'unknown']
     const currentData = {
       apyByVault,
-      turbulence:
-        currentStrategy?.mdpState?.turbulence || marketLiveRef.current?.turbulence || 'calm',
+      turbulence: allowedTurbulence.includes(combatTurbulence)
+        ? combatTurbulence
+        : liveTurbulence,
       gasGwei: latestGasRef.current?.gwei ?? null,
       estimatedVaR: snapshot?.result?.VaR ?? snapshot?.marketData?.VaR ?? null,
       estimatedCVaR: snapshot?.result?.CVaR ?? snapshot?.marketData?.CVaR ?? null,
