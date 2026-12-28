@@ -95,3 +95,68 @@ describe('mergePass', () => {
     expect(MERGE_CFG.THRESHOLD).toBe(0.8)
   })
 })
+
+describe('mergePass legacy evidence history', () => {
+  it('combines and deduplicates legacyEvidence from every merged candidate', () => {
+    const a = rule({
+      id: 'older',
+      origin: 'grown',
+      status: 'candidate',
+      text: 'Avoid deposits when gas is very high',
+      helpful: 0,
+      harmful: 0,
+      evals: 0,
+      createdAt: 1,
+      legacyEvidence: [{ helpful: 2, harmful: 1, evals: 3, status: 'active', evidenceEpoch: 1 }],
+    })
+    const b = rule({
+      id: 'newer',
+      origin: 'grown',
+      status: 'candidate',
+      text: 'Avoid deposits when gas is very high now',
+      helpful: 0,
+      harmful: 0,
+      evals: 0,
+      createdAt: 9,
+      legacyEvidence: [
+        { helpful: 2, harmful: 1, evals: 3, status: 'active', evidenceEpoch: 1 },
+        { helpful: 0, harmful: 6, evals: 6, status: 'retired', evidenceEpoch: 1 },
+      ],
+    })
+    const out = mergePass([a, b])
+    expect(out).toHaveLength(1)
+    expect(out[0].legacyEvidence).toEqual([
+      { helpful: 2, harmful: 1, evals: 3, status: 'active', evidenceEpoch: 1 },
+      { helpful: 0, harmful: 6, evals: 6, status: 'retired', evidenceEpoch: 1 },
+    ])
+    // Re-merging/reloading must keep the same snapshots without duplicating them.
+    const again = mergePass([...out, { ...a, legacyEvidence: a.legacyEvidence }])
+    expect(again).toHaveLength(1)
+    expect(again[0].legacyEvidence).toHaveLength(2)
+  })
+
+  it('preserves legacyEvidence from all seed members of a merged seed cluster', () => {
+    const seedA = rule({
+      id: 'seed-a',
+      origin: 'seed',
+      status: 'active',
+      text: 'Gas cost is small relative to yield',
+      createdAt: 1,
+      legacyEvidence: [{ helpful: 4, harmful: 1, evals: 5, status: 'active', evidenceEpoch: 1 }],
+    })
+    const seedB = rule({
+      id: 'seed-b',
+      origin: 'seed',
+      status: 'active',
+      text: 'Gas cost is small relative to the yield',
+      createdAt: 2,
+      legacyEvidence: [{ helpful: 3, harmful: 2, evals: 5, status: 'active', evidenceEpoch: 1 }],
+    })
+    const out = mergePass([seedA, seedB])
+    expect(out).toHaveLength(1)
+    expect(out[0].legacyEvidence).toHaveLength(2)
+    expect(out[0].legacyEvidence).toEqual(
+      expect.arrayContaining(seedA.legacyEvidence.concat(seedB.legacyEvidence))
+    )
+  })
+})

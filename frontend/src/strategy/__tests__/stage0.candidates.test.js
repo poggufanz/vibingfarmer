@@ -222,4 +222,75 @@ describe('Tahap 0 — AI rules are candidates', () => {
     expect(r.helpful).toBe(2)
     expect(weight('grown-x')).toBe(1.0)
   })
+
+  it('preserves merged legacy snapshots across repeated merge and reload without duplicating them', () => {
+    upsertSeeds()
+    const doc = JSON.parse(localStorage.getItem('yv_playbook_v2'))
+    delete doc.evidenceVersion
+    for (const r of doc.rules) delete r.evidenceEpoch
+    doc.rules.push(
+      {
+        id: 'grown-a',
+        role: 'market',
+        category: 'gas',
+        text: 'Avoid deposits when gas is very high',
+        helpful: 2,
+        harmful: 0,
+        evals: 2,
+        status: 'active',
+        origin: 'grown',
+        createdAt: 10,
+      },
+      {
+        id: 'grown-b',
+        role: 'market',
+        category: 'gas',
+        text: 'Avoid deposits when gas is very high now',
+        helpful: 1,
+        harmful: 3,
+        evals: 4,
+        status: 'active',
+        origin: 'grown',
+        createdAt: 11,
+      }
+    )
+    localStorage.setItem('yv_playbook_v2', JSON.stringify(doc))
+
+    const firstRead = getRules()
+    const activeSeeds = firstRead.filter((r) => r.origin === 'seed')
+    const candidates = firstRead.filter((r) => r.origin !== 'seed')
+    const merged = mergePass(candidates)
+    expect(merged).toHaveLength(1)
+    const snapshotsAfterFirstMerge = merged[0].legacyEvidence
+    expect(snapshotsAfterFirstMerge).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ helpful: 2, harmful: 0, evals: 2 }),
+        expect.objectContaining({ helpful: 1, harmful: 3, evals: 4 }),
+      ])
+    )
+    expect(snapshotsAfterFirstMerge).toHaveLength(2)
+
+    replaceAll([...activeSeeds, ...merged])
+    const reloadOnce = getRules().filter((r) => r.origin !== 'seed')
+    expect(reloadOnce).toHaveLength(1)
+    expect(reloadOnce[0].legacyEvidence).toEqual(snapshotsAfterFirstMerge)
+
+    // Merge the reloaded candidate again plus one more near-duplicate carrying another snapshot.
+    const extra = {
+      ...reloadOnce[0],
+      id: 'grown-c',
+      createdAt: 12,
+      legacyEvidence: [{ helpful: 0, harmful: 8, evals: 8, status: 'retired', evidenceEpoch: 1 }],
+    }
+    const mergedAgain = mergePass([...reloadOnce, extra])
+    expect(mergedAgain).toHaveLength(1)
+    expect(mergedAgain[0].legacyEvidence).toHaveLength(3)
+    replaceAll([...activeSeeds, ...mergedAgain])
+    const reloadTwice = getRules().filter((r) => r.origin !== 'seed')
+    expect(reloadTwice).toHaveLength(1)
+    expect(reloadTwice[0].legacyEvidence).toHaveLength(3)
+    expect(new Set(reloadTwice[0].legacyEvidence.map((s) => JSON.stringify(s))).size).toBe(3)
+    // Another read/reload must not append duplicates.
+    expect(getRules().filter((r) => r.origin !== 'seed')[0].legacyEvidence).toHaveLength(3)
+  })
 })

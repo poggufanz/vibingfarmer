@@ -39,14 +39,38 @@ export function trigramCosine(a, b) {
   return denom === 0 ? 0 : dot / denom
 }
 
+function stableValueKey(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stableValueKey).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableValueKey(value[k])}`).join(',')}}`
+}
+
+function collectLegacyEvidence(ordered) {
+  const evidence = []
+  const seen = new Set()
+  for (const rule of ordered) {
+    if (!Array.isArray(rule.legacyEvidence)) continue
+    for (const snapshot of rule.legacyEvidence) {
+      const key = stableValueKey(snapshot)
+      if (seen.has(key)) continue
+      seen.add(key)
+      evidence.push(snapshot)
+    }
+  }
+  return evidence
+}
+
 function combine(cluster) {
   const ordered = [...cluster].sort((x, y) => x.createdAt - y.createdAt)
   const base = ordered[0]
   const seed = ordered.find((r) => r.origin === 'seed')
   const texts = [...new Set(ordered.map((r) => r.text))]
   const sum = (k) => ordered.reduce((s, r) => s + (r[k] || 0), 0)
-  return {
-    ...base,
+  const evidence = collectLegacyEvidence(ordered)
+  const { legacyEvidence: _baseLegacy, ...baseWithoutLegacy } = base
+  const combined = {
+    ...baseWithoutLegacy,
     id: (seed || base).id,
     origin: seed ? 'seed' : base.origin,
     status: seed ? base.status : 'candidate',
@@ -55,6 +79,8 @@ function combine(cluster) {
     harmful: sum('harmful'),
     evals: sum('helpful') + sum('harmful'),
   }
+  if (evidence.length) combined.legacyEvidence = evidence
+  return combined
 }
 
 function mergePartition(items, cfg) {

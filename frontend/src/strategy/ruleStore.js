@@ -13,6 +13,7 @@
 // the old counters are reactivated. History is kept; council weight is neutral.
 // Pure localStorage I/O; never throws across a public boundary.
 import { SEED_RULES, roleToCategory } from './seeds.js'
+import { PRUNE_CFG } from './prune.js'
 
 const KEY = 'yv_playbook_v2'
 const LEGACY_KEY = 'yv_playbook'
@@ -38,17 +39,42 @@ function evidenceSnapshot(r) {
   const harmful = Number(r.harmful) || 0
   const evals = Number(r.evals) || helpful + harmful
   if (!helpful && !harmful && !evals) return null
+  const reason =
+    typeof r.retirementReason === 'string'
+      ? r.retirementReason
+      : typeof r.retiredReason === 'string'
+        ? r.retiredReason
+        : null
   return {
     helpful,
     harmful,
     evals,
     status: r.status ?? null,
     evidenceEpoch: r.evidenceEpoch ?? 1,
+    ...(reason ? { retirementReason: reason } : {}),
   }
 }
 
-function archiveSeedEvidence(r) {
-  const snapshot = evidenceSnapshot(r)
+function explicitMetricRetirement(r) {
+  const raw =
+    typeof r.retirementReason === 'string'
+      ? r.retirementReason
+      : typeof r.retiredReason === 'string'
+        ? r.retiredReason
+        : ''
+  return ['underperform', 'underperforming', 'prune', 'pruned'].includes(raw.toLowerCase())
+}
+
+function retiredByOldMetric(snapshot, rule) {
+  const metricProof =
+    snapshot &&
+    snapshot.evals >= PRUNE_CFG.MIN_EVALS &&
+    snapshot.harmful >= snapshot.helpful * PRUNE_CFG.HARM_RATIO
+  return Boolean(metricProof || explicitMetricRetirement(rule))
+}
+
+function archiveSeedEvidence(r, snapshotOverride = undefined) {
+  const snapshot = snapshotOverride === undefined ? evidenceSnapshot(r) : snapshotOverride
   const history = Array.isArray(r.legacyEvidence) ? [...r.legacyEvidence] : []
   if (snapshot) history.push(snapshot)
   const out = {
@@ -58,8 +84,10 @@ function archiveSeedEvidence(r) {
     evals: 0,
     evidenceEpoch: EVIDENCE_EPOCH,
   }
-  if (history.length) out.legacyEvidence = history
-  return out
+  const { retirementReason: _rr, retiredReason: _dr, ...rest } = out
+  const next = { ...rest }
+  if (history.length) next.legacyEvidence = history
+  return next
 }
 
 function migrateRule(raw) {
@@ -68,8 +96,30 @@ function migrateRule(raw) {
   if (r.evidenceEpoch !== EVIDENCE_EPOCH) {
     if (isSeed(r)) {
       const wasRetired = r.status === 'retired'
-      r = archiveSeedEvidence(r)
-      if (wasRetired) r = { ...r, status: 'active' }
+      const snapshot = evidenceSnapshot(r)
+      const retireProof = retiredByOldMetric(snapshot, r)
+      const archivedSnapshot =
+        snapshot ||
+        (wasRetired
+          ? {
+              helpful: 0,
+              harmful: 0,
+              evals: 0,
+              status: 'retired',
+              evidenceEpoch: r.evidenceEpoch ?? 1,
+              ...(typeof r.retirementReason === 'string'
+                ? { retirementReason: r.retirementReason }
+                : typeof r.retiredReason === 'string'
+                  ? { retirementReason: r.retiredReason }
+                  : {}),
+            }
+          : null)
+      r = archiveSeedEvidence(r, archivedSnapshot)
+      if (wasRetired && retireProof) {
+        r = { ...r, status: 'active' }
+      } else if (wasRetired) {
+        r = { ...r, status: 'retired' }
+      }
     } else {
       // Candidates are neutral in council weight regardless of counters. Keep
       // the recorded numbers as history and copy them into legacyEvidence too.
@@ -214,11 +264,12 @@ function foldLegacy(doc) {
   doc.legacyFolded = true
 }
 
-export function retireRule(id) {
+export function retireRule(id, reason = 'manual') {
   const doc = read()
   const r = doc.rules.find((x) => x.id === id)
   if (r && isSeed(r)) {
     r.status = 'retired'
+    r.retirementReason = typeof reason === 'string' && reason ? reason : 'manual'
     write(doc)
   }
 }

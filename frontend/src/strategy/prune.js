@@ -29,9 +29,14 @@ export function prunePass(rules, cfg = PRUNE_CFG) {
       // Candidate history is preserved; candidates are never active or reactivated.
       out.push(normalizeCandidate(r))
     } else if (underperforms(r, cfg)) {
-      out.push({ ...r, status: 'retired' }) // seed → retire
-    } else if (r.status === 'retired' && r.helpful >= r.harmful) {
-      out.push({ ...r, status: 'active' }) // recovered → reactivate
+      out.push({ ...r, status: 'retired', retirementReason: 'underperform' }) // seed → retire
+    } else if (
+      r.status === 'retired' &&
+      (r.helpful > 0 || r.harmful > 0) &&
+      r.helpful >= r.harmful
+    ) {
+      const { retirementReason: _reason, ...rest } = r
+      out.push({ ...rest, status: 'active' }) // recovered → reactivate
     } else {
       out.push(r)
     }

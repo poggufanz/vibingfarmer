@@ -68,3 +68,25 @@ describe('prunePass', () => {
     expect(PRUNE_CFG.HARM_RATIO).toBe(2)
   })
 })
+
+describe('prunePass retirement safety', () => {
+  it('never reactivates a retired seed with zero evidence and keeps weight influence off', () => {
+    const out = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        helpful: 0,
+        harmful: 0,
+        evals: 0,
+        retirementReason: 'manual',
+      }),
+    ])
+    expect(out[0].status).toBe('retired')
+    expect(out[0].retirementReason).toBe('manual')
+  })
+
+  it('retiring a seed records the underperform reason', () => {
+    const out = prunePass([rule({ origin: 'seed', helpful: 1, harmful: 6, evals: 7 })])
+    expect(out[0]).toMatchObject({ status: 'retired', retirementReason: 'underperform' })
+  })
+})
