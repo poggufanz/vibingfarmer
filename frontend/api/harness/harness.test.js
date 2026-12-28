@@ -1603,6 +1603,146 @@ describe('arena prove + verdict separation + baseline changes', () => {
       sqlite.close()
     }
   })
+  it('stores and reads a recorded measurement whose nominal net and standard score imply opposite chosen values', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const token = await tokenFor(sub)
+      const { digest } = await compileFor(sub, db)
+      const start = snapshotRow({
+        scheduledAt: '2026-01-01T00:00:00.000Z',
+        ppsUnits: '10000000',
+        ppsDecimals: 7,
+      })
+      const end = snapshotRow({
+        scheduledAt: '2026-01-02T00:00:00.000Z',
+        ppsUnits: '9000000',
+        ppsDecimals: 7,
+      })
+      const key = (row) => ({
+        network: row.network_id,
+        pool: row.pool_address,
+        vault: row.vault_address,
+        scheduledAt: row.scheduled_at,
+      })
+      const safeObservation = {
+        utilizationBps: 5000,
+        oracleDivergenceBps: 20,
+        evidenceAgeSeconds: 60,
+        ppsChangeBps: 10,
+        poolLiquidityUnits: 500000000,
+        rpcAvailable: true,
+        evidenceAvailable: true,
+        news: {
+          status: 'known',
+          riskType: 'none',
+          severity: 'none',
+          turbulence: 'calm',
+          signals: [],
+        },
+      }
+      const cases = buildRecordedCases([
+        {
+          id: 'recorded-negative-score',
+          title: 'Recorded negative score ordering',
+          split: 'public',
+          history: baseHistory({
+            level: 1,
+            fundsPlacedUnits: 500,
+            enteredUnits: 500,
+            completedRuns: 1,
+            sinceLastActionSeconds: 100000,
+          }),
+          judgement: { kind: 'judgement', action: 'act' },
+          decisionAt: start.scheduled_at,
+          startKey: key(start),
+          endKey: key(end),
+          evidence: {
+            kind: 'recorded',
+            decisionAt: start.scheduled_at,
+            sufficient: true,
+            reasonCode: null,
+            snapshotRefs: [
+              {
+                key: key(start),
+                digest: digestRecordedSnapshot(start),
+                rawSnapshot: start,
+                observation: safeObservation,
+              },
+              {
+                key: key(end),
+                digest: digestRecordedSnapshot(end),
+                rawSnapshot: end,
+              },
+            ],
+          },
+        },
+      ])
+      expect(cases[0].assessmentStatus).toBe('assessed')
+      const holdAdapter = {
+        id: 'recorded-hold-model',
+        mock: false,
+        label: 'Recorded hold adapter',
+        tokensPerCall: 2,
+        async propose() {
+          return { action: 'hold', costTokens: 2 }
+        },
+      }
+      const store = createHarnessStore(db)
+      const first = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'with-model' },
+        store,
+        cases,
+        modelAdapter: holdAdapter,
+        now: 1_700_000_000_000,
+      })
+      expect(first.status).toBe(202)
+      expect(first.body.result.chosen).toBe('rules-only')
+      const participant = first.body.result.cases[0].participants
+      expect(participant['rules-only']).toMatchObject({
+        action: 'act',
+        derivedNetValue: '-100',
+        scoreNetValue: '-100000',
+      })
+      expect(participant['playbook-with-model']).toMatchObject({
+        action: 'hold',
+        derivedNetValue: '-50',
+        scoreNetValue: '-100000',
+      })
+
+      const get = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${first.body.arena_id}`,
+        token,
+        db,
+      })
+      expect(get.status).toBe(200)
+      expect(get.json).toMatchObject({
+        verdict_status: 'current',
+        result: { chosen: 'rules-only' },
+      })
+
+      const again = await handleArenaProve({
+        owner: sub,
+        digest,
+        body: { mode: 'with-model' },
+        store,
+        cases,
+        modelAdapter: holdAdapter,
+        now: 1_700_000_001_000,
+      })
+      expect(again.status).toBe(202)
+      expect(again.body.arena_id).toBe(first.body.arena_id)
+      expect(again.body.idempotent).toBe(true)
+      expect(again.body.result.chosen).toBe('rules-only')
+      expect(again.body.result.participants).toEqual(first.body.result.participants)
+    } finally {
+      sqlite.close()
+    }
+  })
+
   it('serves a minimal metadata-only GET summary for obsolete arena versions without reading JSON blobs', async () => {
     const { sqlite, db } = freshDb()
     try {
@@ -2455,6 +2595,13 @@ describe('D1 additive migration 0014, constraints, rollback, race, and corrupt r
           'public-case-extra-field',
           (m) => {
             firstAssessed(m).participants['rules-only'].leak = 'LEAKMARK'
+          },
+          (p) => p,
+        ],
+        [
+          'public-case-score-mismatch',
+          (m) => {
+            firstAssessed(m).participants['rules-only'].scoreNetValue = '999999999'
           },
           (p) => p,
         ],

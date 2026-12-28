@@ -1025,7 +1025,7 @@ function parsedMeasurementRow(row) {
     }
     const expectedChosen =
       measurement.mode === 'with-model' &&
-      BigInt(publicSummaries.withModel.netValue) > BigInt(publicSummaries.rulesOnly.netValue) &&
+      BigInt(publicSummaries.withModel.scoreValue) > BigInt(publicSummaries.rulesOnly.scoreValue) &&
       publicSummaries.withModel.safeViolations === 0
         ? 'with-model'
         : 'rules-only'
