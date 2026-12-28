@@ -253,6 +253,52 @@ describe('ProvePage (Buktikan)', () => {
     expect(screen.queryAllByText(/^Layak$/)).toHaveLength(0)
   })
 
+  it('renders Perlu diuji ulang without tables or numbers for an outdated arena summary and clears old results', async () => {
+    const { rules, model } = await realResults()
+    const outdated = (mode) => ({
+      arena_id: mode === 'rules-only' ? 'arena-obsolete-rules' : 'arena-obsolete-model',
+      status: 'complete',
+      mode,
+      model_id: mode === 'rules-only' ? 'none' : 'fake:deterministic-mock-v1',
+      playbook_digest: 'd'.repeat(64),
+      arena_version: 'vf.arena/3',
+      created_at: '2026-01-01T00:00:00.000Z',
+      eligible: false,
+      verdict_status: 'needs_recomparison',
+      reason_code: 'arena_version_outdated',
+      verdict: null,
+      result: null,
+    })
+    const api = {
+      signIn: vi.fn(async () => 'JWT123'),
+      compile: vi.fn(async () => ({ digest: 'd'.repeat(64) })),
+      prove: vi
+        .fn()
+        .mockResolvedValueOnce(rules)
+        .mockResolvedValueOnce(model)
+        .mockResolvedValueOnce(outdated('rules-only'))
+        .mockResolvedValueOnce(outdated('with-model')),
+      readArena: vi.fn(),
+    }
+    render(<ProvePage wallet={walletFor()} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
+    expect(screen.getAllByRole('table').length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Sumber: synthetic/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/\+12/).length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Jalankan Bukti' }))
+    await waitFor(() => expect(screen.getAllByText('Perlu diuji ulang').length).toBeGreaterThan(0))
+    expect(screen.getAllByText('Perlu diuji ulang')).toHaveLength(2)
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByText(/Kecocokan aksi \(penilaian kita\)/i)).toBeNull()
+    expect(screen.queryByText(/Sumber: synthetic/i)).toBeNull()
+    expect(screen.queryByText(/\+12/)).toBeNull()
+    expect(screen.queryByText(/Heldout:/i)).toBeNull()
+    expect(screen.queryByText(/Biaya token/i)).toBeNull()
+    expect(screen.getAllByText(/versi arena lama/i).length).toBeGreaterThan(0)
+  })
+
   it('explains that VF Wallet C accounts are not supported and never reports them as verified', async () => {
     const wallet = {
       connect: vi.fn(async () => ({ address: 'CACCOUNTVF', signChallenge: vi.fn() })),

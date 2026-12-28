@@ -297,3 +297,45 @@ test('Buktikan ignores a stale in-flight response after switching accounts', asy
   await expect(page.getByText(/GOWNER\.\.\.R123/)).toHaveCount(0)
   await expect(page.getByRole('alert')).toHaveCount(0)
 })
+
+test('Buktikan renders outdated arena summaries as Perlu diuji ulang without stale tables or numbers', async ({
+  page,
+}) => {
+  const rules = await apiResponseFor('rules-only', 'arena-rules')
+  const model = await apiResponseFor('with-model', 'arena-model')
+  let outdated = false
+  const summary = (mode) => ({
+    arena_id: mode === 'rules-only' ? 'arena-obsolete-rules' : 'arena-obsolete-model',
+    status: 'complete',
+    mode,
+    model_id: mode === 'rules-only' ? 'none' : 'fake:deterministic-mock-v1',
+    playbook_digest: 'd'.repeat(64),
+    arena_version: 'vf.arena/3',
+    created_at: '2026-01-01T00:00:00.000Z',
+    eligible: false,
+    verdict_status: 'needs_recomparison',
+    reason_code: 'arena_version_outdated',
+    verdict: null,
+    result: null,
+  })
+  await installCommonRoutes(page, {
+    getToken: () => ({ token: 'JWT' }),
+    getRules: () => (outdated ? summary('rules-only') : rules),
+    getModel: () => (outdated ? summary('with-model') : model),
+  })
+
+  await page.goto('/prove')
+  await page.getByRole('button', { name: 'Jalankan Bukti' }).click()
+  await expect(page.getByRole('heading', { name: 'Rules-only' })).toBeVisible()
+  await expect(page.locator('table').first()).toBeVisible()
+  await expect(page.getByText(/Sumber: synthetic/i).first()).toBeVisible()
+
+  outdated = true
+  await page.getByRole('button', { name: 'Jalankan Bukti' }).click()
+  await expect(page.getByText('Perlu diuji ulang')).toHaveCount(2)
+  await expect(page.locator('table')).toHaveCount(0)
+  await expect(page.getByText(/Kecocokan aksi \(penilaian kita\)/i)).toHaveCount(0)
+  await expect(page.getByText(/Sumber: synthetic/i)).toHaveCount(0)
+  await expect(page.getByText(/\+12/)).toHaveCount(0)
+  await expect(page.getByText(/versi arena lama/i).first()).toBeVisible()
+})

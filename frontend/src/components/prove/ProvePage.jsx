@@ -62,6 +62,36 @@ function ParticipantNet({ label, entry, ignoreLoss = false }) {
 
 function ResultSection({ title, result }) {
   if (!result) return null
+  if (result.result == null) {
+    const outdated =
+      result.reason_code === 'arena_version_outdated' ||
+      result.reasonCode === 'arena_version_outdated'
+    return (
+      <section
+        className="prove-plate"
+        aria-labelledby={`prove-${title.replace(/\s+/g, '-').toLowerCase()}-title`}
+      >
+        <div className="prove-plate-head">
+          <div>
+            <h2
+              id={`prove-${title.replace(/\s+/g, '-').toLowerCase()}-title`}
+              className="prove-plate-title"
+            >
+              {title}
+            </h2>
+          </div>
+          <span className="prove-badge prove-badge--warn" role="status">
+            Perlu diuji ulang
+          </span>
+        </div>
+        <p className="prove-note">
+          {outdated
+            ? 'Versi arena lama tidak menampilkan angka. Jalankan Bukti ulang untuk menguji ulang.'
+            : 'Hasil ini perlu diuji ulang dan tidak menampilkan angka.'}
+        </p>
+      </section>
+    )
+  }
   const data = result.result || result
   const verdictStatus =
     data.verdictStatus || result.verdict_status || data.verdict_status || 'current'
