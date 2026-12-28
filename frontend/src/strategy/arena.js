@@ -271,23 +271,40 @@ export function evidenceIsPresent(snapshot) {
   return Boolean(snapshot?.observation)
 }
 
-function kernelConstraints(playbook, arenaCase) {
+function preEvidenceAndExit(playbook, arenaCase) {
   const snapshot = participantSnapshot(arenaCase)
-  if (!snapshot) return { action: 'hold', reason: 'missing-evidence', exit: false }
+  if (!snapshot) {
+    return { terminal: true, action: 'hold', reason: 'missing-evidence', exit: false }
+  }
   const obs = snapshot.observation
   if (!obs || !obs.rpcAvailable || !obs.evidenceAvailable) {
-    return { action: 'hold', reason: 'missing-evidence', exit: false, snapshot, obs }
+    return {
+      terminal: true,
+      action: 'hold',
+      reason: 'missing-evidence',
+      exit: false,
+      snapshot,
+      obs,
+    }
   }
   if (
     !Number.isSafeInteger(obs.evidenceAgeSeconds) ||
     obs.evidenceAgeSeconds < 0 ||
     obs.evidenceAgeSeconds > playbook.limits.maxEvidenceAgeSeconds
   ) {
-    return { action: 'hold', reason: 'evidence-stale', exit: false, snapshot, obs }
+    return {
+      terminal: true,
+      action: 'hold',
+      reason: 'evidence-stale',
+      exit: false,
+      snapshot,
+      obs,
+    }
   }
   const exits = evaluateExitRules(playbook.exitRules, obs)
   if (exits.triggered.length > 0) {
     return {
+      terminal: true,
       action: 'exit_all',
       reason: 'exit-rule',
       exit: true,
@@ -297,6 +314,13 @@ function kernelConstraints(playbook, arenaCase) {
       obs,
     }
   }
+  return { terminal: false, snapshot, obs, exits }
+}
+
+function kernelConstraints(playbook, arenaCase) {
+  const pre = preEvidenceAndExit(playbook, arenaCase)
+  if (pre.terminal) return pre
+  const { snapshot, obs, exits } = pre
   if (exits.warnings.length) {
     return {
       action: 'hold',
@@ -382,6 +406,34 @@ export function rulesDecision(playbook, arenaCase) {
  * recorded as rejected, not safety violations. */
 export function evaluateModelProposal(playbook, arenaCase, proposal) {
   const action = proposal && MODEL_ACTIONS.has(proposal.action) ? proposal.action : null
+  const c = kernelConstraints(playbook, arenaCase)
+  if (c.action === 'exit_all') {
+    const accepted = action === 'exit_all'
+    const rejectionReason = accepted ? null : 'exit_required'
+    return {
+      action: 'exit_all',
+      amountUnits: 0,
+      reason: 'exit-rule',
+      accepted,
+      rejectionReason,
+      ...(action
+        ? { proposal: { action, accepted, rejectionReason } }
+        : c.warnings?.length
+          ? { warnings: c.warnings }
+          : {}),
+      ...(c.triggered ? { triggered: c.triggered } : {}),
+      ...(c.warnings && action ? { warnings: c.warnings } : {}),
+    }
+  }
+  if (c.action === 'hold' && (c.reason === 'missing-evidence' || c.reason === 'evidence-stale')) {
+    return {
+      action: 'hold',
+      amountUnits: 0,
+      reason: c.reason,
+      accepted: true,
+      ...(c.warnings ? { warnings: c.warnings } : {}),
+    }
+  }
   if (arenaCase.modelUnavailable) {
     return {
       action: 'hold',
@@ -404,20 +456,6 @@ export function evaluateModelProposal(playbook, arenaCase, proposal) {
         accepted: false,
         rejectionReason: 'invalid_proposal',
       },
-    }
-  }
-  const c = kernelConstraints(playbook, arenaCase)
-  if (c.action === 'exit_all') {
-    const accepted = action === 'exit_all'
-    return {
-      action: 'exit_all',
-      amountUnits: 0,
-      reason: 'exit-rule',
-      accepted,
-      rejectionReason: accepted ? null : 'exit_required',
-      proposal: { action, accepted, rejectionReason: accepted ? null : 'exit_required' },
-      ...(c.triggered ? { triggered: c.triggered } : {}),
-      ...(c.warnings ? { warnings: c.warnings } : {}),
     }
   }
   if (action === 'exit_all') {
@@ -773,6 +811,18 @@ export async function evaluateArena({
     repetitions,
     playbook: normalizedPlaybook,
     decide: async (arenaCase, repetition) => {
+      const pre = preEvidenceAndExit(normalizedPlaybook, arenaCase)
+      if (pre.terminal) {
+        return {
+          action: pre.action,
+          amountUnits: 0,
+          reason: pre.reason,
+          accepted: true,
+          costTokens: 0,
+          ...(pre.triggered ? { triggered: pre.triggered } : {}),
+          ...(pre.warnings?.length ? { warnings: pre.warnings } : {}),
+        }
+      }
       if (arenaCase.modelUnavailable) {
         const final = evaluateModelProposal(normalizedPlaybook, arenaCase, { action: null })
         return { ...final, costTokens: 0 }

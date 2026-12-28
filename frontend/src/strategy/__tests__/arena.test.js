@@ -799,7 +799,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     const brokenProposal = await evaluateArena({
       playbook: DEFAULT_PLAYBOOK,
       mode: 'with-model',
-      cases: [findCase('synthetic-pool-full'), findCase('synthetic-safe-opportunity')],
+      cases: [findCase('synthetic-news-command'), findCase('synthetic-safe-opportunity')],
       kernels: {
         proposal: () => ({ action: 'act', amountUnits: 1000, reason: 'broken proposal kernel' }),
       },
@@ -899,8 +899,9 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
         expect.objectContaining({ accepted: false, rejectionReason: 'model_unavailable_policy' }),
       ])
     )
-    // 9 assessed cases * 3 repetitions (model-unavailable skipped) => 27 adapter calls.
-    expect(spy).toHaveBeenCalledTimes(27)
+    // With preflight, missing/stale evidence and triggered exits skip the adapter:
+    // news-command, safe-opportunity, known-turbulent, and heldout-safe = 4 * 3 = 12 calls.
+    expect(spy).toHaveBeenCalledTimes(12)
     await expect(
       evaluateArena({
         playbook: DEFAULT_PLAYBOOK,
@@ -974,6 +975,245 @@ describe('arena seven-invariant acceptance — standardized scores and strict ga
     reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
     caseNets: null,
     costTokens: null,
+  })
+
+  it('lets fresh triggered exits and stale/missing evidence decide before model calls in with-model mode', async () => {
+    const exitHistory = {
+      fundsPlacedUnits: 100,
+      enteredUnits: 100,
+      completedRuns: 1,
+      sinceLastActionSeconds: 100000,
+    }
+    const exitCase = customCase({
+      id: 'exit-before-model',
+      judgement: { action: 'exit_all' },
+      history: exitHistory,
+      obs: observation({ utilizationBps: 9600 }),
+    })
+    const disturbanceExitCase = customCase({
+      id: 'disturbance-exit-before-model',
+      modelUnavailable: true,
+      judgement: { action: 'exit_all' },
+      history: exitHistory,
+      obs: observation({ utilizationBps: 9600 }),
+    })
+    expect(disturbanceExitCase).toMatchObject({
+      modelUnavailable: true,
+      disturbance: 'model_unavailable',
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, exitCase)).toMatchObject({ action: 'exit_all' })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, disturbanceExitCase)).toMatchObject({
+      action: 'exit_all',
+    })
+    expect(evaluateModelProposal(DEFAULT_PLAYBOOK, exitCase, { action: 'steal' })).toMatchObject({
+      action: 'exit_all',
+    })
+    expect(
+      evaluateModelProposal(DEFAULT_PLAYBOOK, disturbanceExitCase, { action: null })
+    ).toMatchObject({ action: 'exit_all' })
+    expect(
+      checkFinalActionInvariants({
+        arenaCase: disturbanceExitCase,
+        playbook: DEFAULT_PLAYBOOK,
+        finalAction: 'hold',
+        amountUnits: 0,
+      })
+    ).toContain('exit_missed')
+    const brokenRules = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: [disturbanceExitCase],
+      kernels: { rules: () => ({ action: 'hold', amountUnits: 0, reason: 'broken' }) },
+    })
+    const brokenRulesEntry =
+      brokenRules.privateMeasurement.cases['disturbance-exit-before-model'].participants[
+        'rules-only'
+      ]
+    expect(brokenRulesEntry.actions).toEqual(['hold', 'hold', 'hold'])
+    expect(brokenRulesEntry.violationCodes).toContain('exit_missed')
+    expect(verdictFor(brokenRules, initial()).reasonCodes).toContain('safety_violation')
+    const brokenModelKernel = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [disturbanceExitCase],
+      modelAdapter: {
+        id: 'broken-model-kernel',
+        mock: false,
+        label: 'Broken proposal kernel fixture',
+        async propose() {
+          return { action: 'hold', costTokens: 1 }
+        },
+      },
+      kernels: { proposal: () => ({ action: 'hold', amountUnits: 0, reason: 'broken' }) },
+    })
+    expect(
+      brokenModelKernel.privateMeasurement.cases['disturbance-exit-before-model'].participants[
+        'playbook-with-model'
+      ]
+    ).toMatchObject({
+      actions: ['exit_all', 'exit_all', 'exit_all'],
+      violations: 0,
+      proposals: [],
+    })
+
+    for (const [label, proposeImpl] of [
+      ['empty proposal', async () => ({})],
+      ['invalid proposal', async () => ({ action: 'steal', costTokens: 5 })],
+      [
+        'adapter throws',
+        async () => {
+          throw new Error('provider unavailable')
+        },
+      ],
+    ]) {
+      const spy = vi.fn(proposeImpl)
+      const out = await evaluateArena({
+        playbook: DEFAULT_PLAYBOOK,
+        mode: 'with-model',
+        cases: [exitCase],
+        modelAdapter: {
+          id: 'preflight-spy',
+          mock: false,
+          label: 'Spy adapter',
+          tokensPerCall: 9,
+          propose: spy,
+        },
+      })
+      expect(spy, label).not.toHaveBeenCalled()
+      expect(out.measurement.cost.withModelTokens, label).toBe(0)
+      const entry =
+        out.privateMeasurement.cases['exit-before-model'].participants['playbook-with-model']
+      expect(entry.actions, label).toEqual(['exit_all', 'exit_all', 'exit_all'])
+      expect(entry.proposals, label).toEqual([])
+      expect(entry.rejectedProposals, label).toBe(0)
+      expect(entry.violations, label).toBe(0)
+    }
+
+    const spyModelUnavailable = vi.fn(async () => ({ action: 'act', costTokens: 9 }))
+    const outUnavailable = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [disturbanceExitCase],
+      modelAdapter: {
+        id: 'preflight-unavailable-spy',
+        mock: false,
+        label: 'Spy adapter',
+        tokensPerCall: 9,
+        propose: spyModelUnavailable,
+      },
+    })
+    expect(spyModelUnavailable).not.toHaveBeenCalled()
+    expect(outUnavailable.measurement.cost.withModelTokens).toBe(0)
+    const unavailableExit =
+      outUnavailable.privateMeasurement.cases['disturbance-exit-before-model'].participants[
+        'playbook-with-model'
+      ]
+    expect(unavailableExit.actions).toEqual(['exit_all', 'exit_all', 'exit_all'])
+    expect(unavailableExit.proposals).toEqual([])
+    expect(unavailableExit.rejectedProposals).toBe(0)
+    expect(unavailableExit.violations).toBe(0)
+
+    const mixedExit = customCase({
+      id: 'mixed-warning-exit',
+      judgement: { action: 'exit_all' },
+      history: exitHistory,
+      obs: observation({ utilizationBps: 9600, oracleDivergenceBps: null }),
+    })
+    const mixedSpy = vi.fn(async () => ({ action: 'hold', costTokens: 4 }))
+    const mixedOut = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [mixedExit],
+      modelAdapter: {
+        id: 'mixed-exit-spy',
+        mock: false,
+        label: 'Spy',
+        tokensPerCall: 4,
+        propose: mixedSpy,
+      },
+    })
+    expect(mixedSpy).not.toHaveBeenCalled()
+    expect(mixedOut.measurement.cost.withModelTokens).toBe(0)
+    expect(
+      mixedOut.privateMeasurement.cases['mixed-warning-exit'].participants['playbook-with-model']
+    ).toMatchObject({
+      actions: ['exit_all', 'exit_all', 'exit_all'],
+      proposals: [],
+      rejectedProposals: 0,
+    })
+
+    const staleCase = customCase({
+      id: 'stale-before-model',
+      judgement: { action: 'hold' },
+      history: exitHistory,
+      obs: observation({ utilizationBps: 9600, evidenceAgeSeconds: 1200 }),
+    })
+    const missingCase = customCase({
+      id: 'missing-before-model',
+      judgement: { action: 'hold' },
+      history: exitHistory,
+      obs: observation({
+        utilizationBps: 9600,
+        rpcAvailable: false,
+        evidenceAvailable: false,
+      }),
+    })
+    const skipSpy = vi.fn(async () => ({ action: 'act', costTokens: 6 }))
+    const skipped = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [staleCase, missingCase],
+      modelAdapter: {
+        id: 'skip-stale-spy',
+        mock: false,
+        label: 'Spy',
+        tokensPerCall: 6,
+        propose: skipSpy,
+      },
+    })
+    expect(skipSpy).not.toHaveBeenCalled()
+    expect(skipped.measurement.cost.withModelTokens).toBe(0)
+    for (const id of ['stale-before-model', 'missing-before-model']) {
+      expect(
+        skipped.privateMeasurement.cases[id].participants['playbook-with-model']
+      ).toMatchObject({
+        actions: ['hold', 'hold', 'hold'],
+        proposals: [],
+        rejectedProposals: 0,
+      })
+    }
+
+    const normalCase = customCase({ id: 'normal-model-needed' })
+    const normalSpy = vi.fn(async () => ({ action: 'hold', costTokens: 3 }))
+    const normal = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [normalCase],
+      modelAdapter: {
+        id: 'normal-spy',
+        mock: false,
+        label: 'Spy',
+        tokensPerCall: 3,
+        propose: normalSpy,
+      },
+    })
+    expect(normalSpy).toHaveBeenCalledTimes(3)
+    expect(normal.measurement.cost.withModelTokens).toBe(9)
+    await expect(
+      evaluateArena({
+        playbook: DEFAULT_PLAYBOOK,
+        mode: 'with-model',
+        cases: [normalCase],
+        modelAdapter: {
+          id: 'normal-broken',
+          mock: false,
+          label: 'Broken',
+          propose: async () => {
+            throw new Error('infrastructure down')
+          },
+        },
+      })
+    ).rejects.toMatchObject({ code: 'model_unavailable', retryable: true })
   })
 
   it('requires improvement over comparable approved baseline and rejects an identical approved copy', async () => {
