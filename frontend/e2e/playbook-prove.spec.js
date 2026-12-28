@@ -4,7 +4,7 @@
 // cases with action mismatch/unassessed reason, and compact heldout output. No extension,
 // secret, provider call, or real network is used; the wallet stub lives only in this test.
 import { test, expect } from '@playwright/test'
-import { computeVerdict, evaluateArena } from '../src/strategy/arena.js'
+import { HELDOUT_LIMITATION, computeVerdict, evaluateArena } from '../src/strategy/arena.js'
 import { DEFAULT_PLAYBOOK } from '../src/strategy/playbookDefaults.js'
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
@@ -18,7 +18,6 @@ async function expectNoIndonesianCopy(page) {
   const text = await page.locator('body').innerText()
   expect(text).not.toMatch(INDONESIAN_RESIDUE)
   expect(text).not.toMatch(LEGACY_COPY_RESIDUE)
-  expect(text).not.toContain(';')
 }
 
 function initialBaseline(mode) {
@@ -163,6 +162,11 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   ).toBeVisible()
   await expect(page.getByText(/Limits and ladder set contract caps/i)).toBeVisible()
   await expect(page.getByText(/Guidance is only for the model/i)).toBeVisible()
+  await expect(
+    page.getByText(
+      /Only your verified wallet identifies you\. Editing the playbook can't change the account used for this test\./
+    )
+  ).toBeVisible()
   await expect(page.getByText('Playbook JSON')).toBeVisible()
   const editor = await page.getByLabel('Playbook JSON').inputValue()
   expect(editor).toContain('"name": "Enter slowly, exit quickly"')
@@ -186,7 +190,7 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
     )
   ).toBeVisible()
   await expect(page.getByText('Baseline').first()).toBeVisible()
-  await expect(page.getByText('Deposit once and hold · initial baseline').first()).toBeVisible()
+  await expect(page.getByText('Deposit once then hold · initial baseline').first()).toBeVisible()
   await expect(
     page
       .getByText('Mock model (deterministic) · Isolated and never eligible in with-model mode.')
@@ -205,15 +209,12 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   await expect(page.getByRole('heading', { name: 'Heldout' }).first()).toBeVisible()
   await expect(page.getByText('Count: 2').first()).toBeVisible()
   await expect(page.getByText('Gate status: passed').first()).toBeVisible()
+  await expect(page.getByText(HELDOUT_LIMITATION).first()).toBeVisible()
   await expect(
-    page
-      .getByText(
-        /Heldout cases are labeled, but this repository is public, so they are not secret\./
-      )
-      .first()
+    page.getByText(/private heldout per-case values are never exposed/i).first()
   ).toBeVisible()
-  await expect(page.getByText(/Per-case values stay private/).first()).toBeVisible()
   await expect(page.getByText(/Numbers and aggregates exclude heldout cases/).first()).toBeVisible()
+  await expect(page.getByText(/Per-case values stay private/)).toHaveCount(0)
   await expect(page.getByText(/Heldout: summary only/)).toHaveCount(0)
   await expect(page.getByText(/synthetic-heldout-oracle/i)).toHaveCount(0)
   await expect(page.getByText(/synthetic-heldout-safe/i)).toHaveCount(0)
@@ -305,6 +306,9 @@ test('Prove shows selected losing cases, action mismatch, unassessed reason, and
   const rules = await apiResponseFor('rules-only', 'arena-marked')
   const model = await apiResponseFor('with-model', 'arena-model')
   const marked = clone(rules)
+  const markedModel = clone(model)
+  marked.result.participants.initialComparator.label = 'Hold once then rebalance'
+  markedModel.result.participants.initialComparator.label = 'Hold once then rebalance'
   for (const c of marked.result.cases) {
     if (!c.participants) continue
     for (const entry of Object.values(c.participants)) {
@@ -335,12 +339,14 @@ test('Prove shows selected losing cases, action mismatch, unassessed reason, and
   await installCommonRoutes(page, {
     getToken: () => ({ token: 'JWT' }),
     getRules: () => marked,
-    getModel: () => model,
+    getModel: () => markedModel,
   })
 
   await page.goto('/prove')
   await page.getByRole('button', { name: 'Run proof' }).click()
   await expect(page.getByRole('heading', { name: 'Rules-only' })).toBeVisible()
+  await expect(page.getByText('Hold once then rebalance · initial baseline').first()).toBeVisible()
+  await expect(page.getByText('Deposit once then hold · initial baseline')).toHaveCount(0)
   await expect(page.getByText('1 losing case for the selected option.')).toBeVisible()
   await expect(page.getByText(/^Lost$/).first()).toBeVisible()
   await expect(page.getByText('Action mismatch')).toBeVisible()

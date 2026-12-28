@@ -39,7 +39,9 @@ function countLabel(count, singular) {
   return `${count} ${singular}${count === 1 ? '' : 's'}`
 }
 
-const INITIAL_BASELINE_LABEL = 'Deposit once and hold'
+const BASELINE_FALLBACK_LABEL = 'Deposit once then hold'
+const HELDOUT_FALLBACK_LIMITATION =
+  'Heldout cases are labeled, but this repository is public, so they are not secret. Only the count and gate status are shown. Per-case values stay private and are excluded from public numbers.'
 const GATE_LABELS = Object.freeze({
   'assessed-cases': 'Cases assessed',
   safety: 'Safety',
@@ -66,18 +68,17 @@ const GATE_DETAIL_PATTERNS = [
     /^(\d+) public invariant violation\(s\)$/,
     (_, n) => `${countLabel(Number(n), 'safety violation')} on public cases`,
   ],
-  [/^Safety invariant violation detected$/, () => 'Safety issue detected'],
-  [
-    /^Initial comparator deposit-once-hold marked$/,
-    () => `${INITIAL_BASELINE_LABEL} · initial baseline`,
-  ],
+  [/^Safety invariant violation detected$/, () => 'A safety rule was broken.'],
   [/^No active approved baseline for with-model$/, () => 'No approved baseline for with-model yet'],
   [
     /^Active approved version compared with itself cannot be newly eligible$/,
     () => 'Active approved version cannot become newly eligible against itself',
   ],
   [/^Active approved baseline is not comparable$/, () => 'Approved baseline is not comparable'],
-  [/^Comparable active approved baseline (.+)$/, (_, ref) => `Approved baseline ${ref}`],
+  [
+    /^Comparable active approved baseline (.+)$/,
+    (_, ref) => `Comparable active approved baseline ${ref}`,
+  ],
   [/^No public assessed case regressed$/, () => 'No public case regressed'],
   [
     /^(\d+) public case\(s\) regressed$/,
@@ -161,13 +162,36 @@ function gateLabel(id) {
     .replace(/^./, (c) => c.toUpperCase())
 }
 
-function gateDetail(detail) {
+function gateDetail(detail, baselineName) {
   if (typeof detail !== 'string' || !detail) return ''
+  if (detail === 'Initial comparator deposit-once-hold marked') {
+    return `${baselineName} · initial baseline`
+  }
   for (const [pattern, format] of GATE_DETAIL_PATTERNS) {
     const match = detail.match(pattern)
     if (match) return format(...match)
   }
   return detail.replaceAll('case(s)', 'cases').replaceAll('token(s)', 'tokens')
+}
+
+function baselineLabel(data) {
+  const label = data?.participants?.initialComparator?.label
+  return typeof label === 'string' && label.trim() ? label : BASELINE_FALLBACK_LABEL
+}
+
+function heldoutLimitations(data) {
+  const raw = Array.isArray(data?.limitations) ? data.limitations : []
+  const seen = new Set()
+  const limitations = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim() || !/heldout|public|private|aggregate/i.test(item))
+      continue
+    const key = item.trim()
+    if (seen.has(key)) continue
+    seen.add(key)
+    limitations.push(item)
+  }
+  return limitations
 }
 
 function netBigInt(value) {
@@ -252,6 +276,8 @@ function ResultSection({ title, result }) {
   const arenaId = result.arena_id || data.arena_id || null
   const chosenId = data.chosen === 'with-model' ? MODEL : RULES
   const publicCases = Array.isArray(data.cases) ? data.cases : []
+  const baseline = baselineLabel(data)
+  const heldoutLimitNotes = heldoutLimitations(data)
   const losingCases = publicCases.filter((c) => {
     if (c.assessmentStatus !== 'assessed' || c.disturbance) return false
     const chosen = c.participants?.[chosenId]
@@ -313,7 +339,7 @@ function ResultSection({ title, result }) {
               ? 'Needs re-comparison'
               : (data.comparison?.baselineKind ?? data.verdict?.baselineKind) === 'approved'
                 ? `Approved baseline ${data.comparison?.comparatorRef ?? data.verdict?.comparatorRef ?? 'recorded'}`
-                : `${INITIAL_BASELINE_LABEL} · initial baseline`}
+                : `${baseline} · initial baseline`}
           </dd>
         </div>
         <div>
@@ -459,11 +485,15 @@ function ResultSection({ title, result }) {
 
       <div className="prove-heldout">
         <h3 className="prove-subtitle">Heldout</h3>
-        <p className="prove-note">
-          Heldout cases are labeled, but this repository is public, so they are not secret. Only the
-          count and gate status are shown. Per-case values stay private and are excluded from public
-          numbers.
-        </p>
+        {heldoutLimitNotes.length > 0 ? (
+          heldoutLimitNotes.map((limitation, index) => (
+            <p className="prove-note" key={`heldout-limit-${index}`}>
+              {limitation}
+            </p>
+          ))
+        ) : (
+          <p className="prove-note">{HELDOUT_FALLBACK_LIMITATION}</p>
+        )}
         <div className="prove-heldout-grid">
           <span>Count: {data.heldoutSummary?.count ?? 0}</span>
           <span>
@@ -486,7 +516,7 @@ function ResultSection({ title, result }) {
             <li key={gate.id} className={gate.passed ? 'prove-gate--ok' : 'prove-gate--fail'}>
               <span className="prove-gate-id">{gateLabel(gate.id)}</span>
               <span>{gate.passed ? 'Passed' : 'Failed'}</span>
-              <span className="prove-note">{gateDetail(gate.detail)}</span>
+              <span className="prove-note">{gateDetail(gate.detail, baseline)}</span>
             </li>
           ))}
         </ul>
@@ -611,6 +641,10 @@ export function ProvePage({
             <dd>Isolated deterministic mock model. No paid provider calls.</dd>
           </div>
         </dl>
+        <p className="prove-note">
+          Only your verified wallet identifies you. Editing the playbook can't change the account
+          used for this test.
+        </p>
       </header>
 
       <section className="prove-plate" aria-labelledby="prove-editor-title">

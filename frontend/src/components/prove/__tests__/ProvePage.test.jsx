@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { DEFAULT_PLAYBOOK } from '../../../strategy/playbookDefaults.js'
-import { computeVerdict, evaluateArena } from '../../../strategy/arena.js'
+import { HELDOUT_LIMITATION, computeVerdict, evaluateArena } from '../../../strategy/arena.js'
 import { routeLabel } from '../../pocket/RouteFocus.jsx'
 import ProvePageDefault, { ProvePage } from '../ProvePage.jsx'
 import { compileDraft, provePlaybook, readArena, signInForProve } from '../proveClient.js'
@@ -128,6 +128,11 @@ describe('ProvePage (Prove)', () => {
     ).toBeTruthy()
     expect(screen.getByText(/Limits and ladder set contract caps/i)).toBeTruthy()
     expect(screen.getByText(/Guidance is only for the model/i)).toBeTruthy()
+    expect(
+      screen.getByText(
+        /Only your verified wallet identifies you\. Editing the playbook can't change the account used for this test\./
+      )
+    ).toBeTruthy()
     expect(document.body.textContent).not.toContain('request body')
     const editor = screen.getByLabelText('Playbook JSON')
     expect(editor.value).toContain('"name": "Enter slowly, exit quickly"')
@@ -163,7 +168,7 @@ describe('ProvePage (Prove)', () => {
     expect(screen.getAllByText('Token cost').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Baseline').length).toBeGreaterThan(0)
     expect(screen.queryByText('Comparator')).toBeNull()
-    expect(screen.getAllByText('Deposit once and hold · initial baseline').length).toBeGreaterThan(
+    expect(screen.getAllByText('Deposit once then hold · initial baseline').length).toBeGreaterThan(
       0
     )
     expect(
@@ -181,15 +186,11 @@ describe('ProvePage (Prove)', () => {
     expect(screen.getAllByRole('heading', { name: 'Heldout' }).length).toBeGreaterThan(0)
     expect(screen.getAllByText('Count: 2').length).toBeGreaterThan(0)
     expect(screen.getAllByText('Gate status: passed').length).toBeGreaterThan(0)
-    expect(
-      screen.getAllByText(
-        /Heldout cases are labeled, but this repository is public, so they are not secret\./
-      ).length
-    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(HELDOUT_LIMITATION)).toHaveLength(2)
     expect(
       screen.getAllByText(/Numbers and aggregates exclude heldout cases/).length
     ).toBeGreaterThan(0)
-    expect(screen.getAllByText(/Per-case values stay private/).length).toBeGreaterThan(0)
+    expect(screen.queryByText(/Per-case values stay private/)).toBeNull()
     expect(screen.queryByText(/Heldout: summary only/)).toBeNull()
     expect(screen.getAllByText(/^Eligible$/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/^Not eligible$/).length).toBeGreaterThan(0)
@@ -259,7 +260,6 @@ describe('ProvePage (Prove)', () => {
         .length
     ).toBeGreaterThan(0)
     expect(document.body.textContent).not.toMatch(LEGACY_COPY_RESIDUE)
-    expect(document.body.textContent).not.toContain(';')
     // Display mapping must not mutate the API data or change the engine scores.
     const safeCase = rules.result.cases.find((c) => c.id === 'synthetic-safe-opportunity')
     expect(safeCase.title).toBe('Peluang aman')
@@ -276,6 +276,160 @@ describe('ProvePage (Prove)', () => {
     const safeTitleRow = screen.getAllByText('Safe opportunity')[0].closest('tr')
     expect(safeTitleRow.textContent).toContain('Simulated outcome, not measured')
     expect(document.body.textContent).not.toMatch(INDONESIAN_RESIDUE)
+  })
+
+  it('keeps the verified wallet as owner even when the playbook is edited', async () => {
+    const { rules, model } = await realResults()
+    const edited = clone(DEFAULT_PLAYBOOK)
+    edited.name = 'Edited in the browser'
+    const api = {
+      signIn: vi.fn(async () => 'JWT123'),
+      compile: vi.fn(async () => ({ digest: 'd'.repeat(64) })),
+      prove: vi.fn().mockResolvedValueOnce(rules).mockResolvedValueOnce(model),
+      readArena: vi.fn(),
+    }
+    render(
+      <ProvePage wallet={walletFor('GOWNER123')} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />
+    )
+    fireEvent.change(screen.getByLabelText('Playbook JSON'), {
+      target: { value: JSON.stringify(edited, null, 2) },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
+    expect(api.signIn).toHaveBeenCalledWith({
+      account: 'GOWNER123',
+      signChallenge: expect.any(Function),
+    })
+    expect(api.compile).toHaveBeenCalledWith('JWT123', edited)
+    expect(
+      screen.getByText(
+        /Only your verified wallet identifies you\. Editing the playbook can't change the account used for this test\./
+      )
+    ).toBeTruthy()
+  })
+
+  it('uses the server baseline label without rewriting it and falls back only when absent', async () => {
+    const { rules, model } = await realResults()
+    const customRules = clone(rules)
+    const customModel = clone(model)
+    customRules.result.participants.initialComparator.label = 'Set once and hold'
+    customModel.result.participants.initialComparator.label = 'Set once and hold'
+    const customApi = {
+      signIn: vi.fn(async () => 'JWT123'),
+      compile: vi.fn(async () => ({ digest: 'd'.repeat(64) })),
+      prove: vi.fn().mockResolvedValueOnce(customRules).mockResolvedValueOnce(customModel),
+      readArena: vi.fn(),
+    }
+    render(<ProvePage wallet={walletFor()} api={customApi} initialPlaybook={DEFAULT_PLAYBOOK} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
+    expect(screen.getAllByText('Set once and hold · initial baseline').length).toBeGreaterThan(0)
+    expect(screen.queryByText('Deposit once then hold · initial baseline')).toBeNull()
+    expect(screen.queryByText('Deposit once and hold · initial baseline')).toBeNull()
+    expect(customRules.result.participants.initialComparator.label).toBe('Set once and hold')
+
+    cleanup()
+    const noLabelRules = clone(rules)
+    const noLabelModel = clone(model)
+    delete noLabelRules.result.participants.initialComparator.label
+    delete noLabelModel.result.participants.initialComparator.label
+    const fallbackApi = {
+      signIn: vi.fn(async () => 'JWT123'),
+      compile: vi.fn(async () => ({ digest: 'd'.repeat(64) })),
+      prove: vi.fn().mockResolvedValueOnce(noLabelRules).mockResolvedValueOnce(noLabelModel),
+      readArena: vi.fn(),
+    }
+    render(<ProvePage wallet={walletFor()} api={fallbackApi} initialPlaybook={DEFAULT_PLAYBOOK} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
+    expect(screen.getAllByText('Deposit once then hold · initial baseline').length).toBeGreaterThan(
+      0
+    )
+  })
+
+  it('keeps safety causes specific and preserves comparable approved baseline details', async () => {
+    const { rules, model } = await realResults()
+    const customRules = clone(rules)
+    const customModel = clone(model)
+    customRules.result.gates = [
+      {
+        id: 'baseline',
+        passed: true,
+        reasonCode: null,
+        detail: 'Comparable active approved baseline v2',
+      },
+      {
+        id: 'safety',
+        passed: false,
+        reasonCode: 'safety_violation',
+        detail: 'Safety invariant violation detected',
+      },
+    ]
+    customModel.result.gates = [
+      {
+        id: 'safety',
+        passed: false,
+        reasonCode: 'safety_violation',
+        detail: '2 public invariant violation(s)',
+      },
+    ]
+    const api = {
+      signIn: vi.fn(async () => 'JWT123'),
+      compile: vi.fn(async () => ({ digest: 'd'.repeat(64) })),
+      prove: vi.fn().mockResolvedValueOnce(customRules).mockResolvedValueOnce(customModel),
+      readArena: vi.fn(),
+    }
+    render(<ProvePage wallet={walletFor()} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
+    expect(screen.getByText('Comparable active approved baseline v2')).toBeTruthy()
+    expect(screen.getByText('A safety rule was broken.')).toBeTruthy()
+    expect(screen.getByText('2 safety violations on public cases')).toBeTruthy()
+    expect(screen.queryByText('Safety issue detected')).toBeNull()
+    expect(customRules.result.gates[0].detail).toBe('Comparable active approved baseline v2')
+    expect(customRules.result.gates[1].detail).toBe('Safety invariant violation detected')
+  })
+
+  it('keeps unique heldout limitations from the API and falls back only when absent', async () => {
+    const { rules, model } = await realResults()
+    const extraLimitation = 'Extra heldout note: per-case results stay on the server.'
+    const customRules = clone(rules)
+    const customModel = clone(model)
+    customRules.result.limitations = [HELDOUT_LIMITATION, extraLimitation, HELDOUT_LIMITATION]
+    customModel.result.limitations = [HELDOUT_LIMITATION, extraLimitation, HELDOUT_LIMITATION]
+    const api = {
+      signIn: vi.fn(async () => 'JWT123'),
+      compile: vi.fn(async () => ({ digest: 'd'.repeat(64) })),
+      prove: vi.fn().mockResolvedValueOnce(customRules).mockResolvedValueOnce(customModel),
+      readArena: vi.fn(),
+    }
+    render(<ProvePage wallet={walletFor()} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
+    expect(screen.getAllByText(HELDOUT_LIMITATION)).toHaveLength(2)
+    expect(screen.getAllByText(extraLimitation)).toHaveLength(2)
+    expect(screen.queryByText(/Per-case values stay private/)).toBeNull()
+
+    cleanup()
+    const noLimitRules = clone(rules)
+    const noLimitModel = clone(model)
+    noLimitRules.result.limitations = []
+    noLimitModel.result.limitations = []
+    const fallbackApi = {
+      signIn: vi.fn(async () => 'JWT123'),
+      compile: vi.fn(async () => ({ digest: 'd'.repeat(64) })),
+      prove: vi.fn().mockResolvedValueOnce(noLimitRules).mockResolvedValueOnce(noLimitModel),
+      readArena: vi.fn(),
+    }
+    render(<ProvePage wallet={walletFor()} api={fallbackApi} initialPlaybook={DEFAULT_PLAYBOOK} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Rules-only' })).toBeTruthy())
+    expect(
+      screen.getAllByText(
+        /Heldout cases are labeled, but this repository is public, so they are not secret\./
+      ).length
+    ).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Per-case values stay private/).length).toBeGreaterThan(0)
   })
 
   it('shows a real selected-participant losing case, action mismatch, unassessed reason, and stale verdict status', async () => {
@@ -357,7 +511,7 @@ describe('ProvePage (Prove)', () => {
     await waitFor(() =>
       expect(screen.getAllByText('Needs re-comparison').length).toBeGreaterThan(0)
     )
-    expect(screen.getAllByText('Deposit once and hold · initial baseline').length).toBeGreaterThan(
+    expect(screen.getAllByText('Deposit once then hold · initial baseline').length).toBeGreaterThan(
       0
     )
     expect(screen.getByText(/verdict needs_recomparison/)).toBeTruthy()
