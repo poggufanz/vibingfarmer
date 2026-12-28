@@ -256,6 +256,18 @@ function playbook(over = {}) {
   return { ...JSON.parse(JSON.stringify(DEFAULT_PLAYBOOK)), ...over }
 }
 
+function weakerRulesOverrides(name) {
+  return {
+    name,
+    limits: {
+      ...DEFAULT_PLAYBOOK.limits,
+      maxPoolUtilizationBps: 10_000,
+      maxEvidenceAgeSeconds: 86_400,
+    },
+    exitRules: [],
+  }
+}
+
 async function compileFor(sub, db, over) {
   const token = await tokenFor(sub)
   const out = await callRoute({
@@ -744,9 +756,9 @@ describe('arena prove + verdict separation + baseline changes', () => {
     try {
       const sub = owner()
       const token = await tokenFor(sub)
-      const p0 = await compileFor(sub, db, { name: 'Approved baseline' })
+      const p0 = await compileFor(sub, db, weakerRulesOverrides('Approved baseline'))
       const p1 = await compileFor(sub, db, { name: 'Candidate rules' })
-      const p2 = await compileFor(sub, db, { name: 'Next approved' })
+      const p2 = await compileFor(sub, db, weakerRulesOverrides('Next approved'))
 
       const m0 = await proveFor(sub, token, db, p0.digest, 'rules-only')
       expect(m0.status).toBe(202)
@@ -861,7 +873,7 @@ describe('arena prove + verdict separation + baseline changes', () => {
     try {
       const sub = owner()
       const token = await tokenFor(sub)
-      const p0 = await compileFor(sub, db, { name: 'Toggle baseline' })
+      const p0 = await compileFor(sub, db, weakerRulesOverrides('Toggle baseline'))
       const p1 = await compileFor(sub, db, { name: 'Toggle candidate' })
       const m0 = await proveFor(sub, token, db, p0.digest, 'rules-only')
       expect(m0.status).toBe(202)

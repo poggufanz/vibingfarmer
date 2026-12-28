@@ -1026,6 +1026,10 @@ export function computeVerdict({
         : null
 
   const publicRegressions = []
+  const improvementNets =
+    kind === 'approved' && approvedNets ? approvedNets : baselineNets ? initialNets : null
+  const improvementLabel =
+    kind === 'approved' && approvedNets ? 'approved baseline' : 'initial comparator'
   let improvementCount = 0
   if (baselineNets) {
     for (const [id, c] of publicAssessed) {
@@ -1042,7 +1046,13 @@ export function computeVerdict({
           publicRegressions.push({ id, reason: 'regressed_baseline' })
         }
       }
-      if (net !== null && initialNet !== null && initialNet !== undefined && net > initialNet) {
+      const improvementNet = improvementNets?.[id]
+      if (
+        net !== null &&
+        improvementNet !== null &&
+        improvementNet !== undefined &&
+        net > improvementNet
+      ) {
         improvementCount += 1
       }
     }
@@ -1056,9 +1066,9 @@ export function computeVerdict({
       )
     }
     if (improvementCount > 0) {
-      pass('improvement', `${improvementCount} public case(s) improved over initial comparator`)
+      pass('improvement', `${improvementCount} public case(s) improved over ${improvementLabel}`)
     } else {
-      fail('improvement', 'no_improvement', 'No public case improved over initial comparator')
+      fail('improvement', 'no_improvement', `No public case improved over ${improvementLabel}`)
     }
   } else {
     fail(

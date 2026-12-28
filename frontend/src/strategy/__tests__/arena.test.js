@@ -659,6 +659,10 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
         .filter(([, c]) => c.assessmentStatus === 'assessed')
         .map(([id, c]) => [id, c.participants['playbook-with-model'].scoreNetValue])
     )
+    const betterBaseline = {
+      ...selectedCases,
+      'eligible-safe': (BigInt(selectedCases['eligible-safe']) - 1n).toString(),
+    }
     const verdict = computeVerdict({
       measurement: out.measurement,
       privateMeasurement: out.privateMeasurement,
@@ -669,7 +673,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
         comparable: true,
         self: false,
         reasonCode: null,
-        caseNets: selectedCases,
+        caseNets: betterBaseline,
         costTokens: out.measurement.cost.withModelTokens,
       },
     })
@@ -696,7 +700,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
         comparable: true,
         self: false,
         reasonCode: null,
-        caseNets: selectedCases,
+        caseNets: betterBaseline,
         costTokens: mockOut.measurement.cost.withModelTokens,
       },
     })
@@ -970,6 +974,46 @@ describe('arena seven-invariant acceptance — standardized scores and strict ga
     reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
     caseNets: null,
     costTokens: null,
+  })
+
+  it('requires improvement over comparable approved baseline and rejects an identical approved copy', async () => {
+    const out = await evaluateArena({ playbook: DEFAULT_PLAYBOOK, mode: 'rules-only', now: 1000 })
+    const scores = Object.fromEntries(
+      Object.entries(out.privateMeasurement.cases)
+        .filter(([, c]) => c.assessmentStatus === 'assessed' && !c.disturbance)
+        .map(([id, c]) => [id, c.participants['rules-only'].scoreNetValue])
+    )
+    const approved = {
+      kind: 'approved',
+      comparatorRef: 'arena-approved-copy',
+      comparatorDigest: 'd'.repeat(64),
+      comparable: true,
+      self: false,
+      reasonCode: null,
+      caseNets: scores,
+      costTokens: 0,
+    }
+    const copyVerdict = computeVerdict({
+      measurement: out.measurement,
+      privateMeasurement: out.privateMeasurement,
+      baseline: approved,
+    })
+    expect(copyVerdict.eligible).toBe(false)
+    expect(copyVerdict.reasonCodes).toContain('no_improvement')
+    expect(copyVerdict.gates.find((g) => g.id === 'improvement').passed).toBe(false)
+    expect(copyVerdict.gates.find((g) => g.id === 'no-regression').passed).toBe(true)
+
+    const betterScores = {
+      ...scores,
+      'synthetic-safe-opportunity': (BigInt(scores['synthetic-safe-opportunity']) - 1n).toString(),
+    }
+    const improvedVerdict = computeVerdict({
+      measurement: out.measurement,
+      privateMeasurement: out.privateMeasurement,
+      baseline: { ...approved, caseNets: betterScores },
+    })
+    expect(improvedVerdict.eligible).toBe(true)
+    expect(improvedVerdict.gates.find((g) => g.id === 'improvement').passed).toBe(true)
   })
 
   it('rejects act on judged hold/exit cases with acted_on_unsafe in any repetition and for heldout status', async () => {
