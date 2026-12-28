@@ -25,9 +25,9 @@ describe('playbookRules (store-backed catalog)', () => {
     expect(r[0]).toHaveProperty('description')
   })
 
-  it('a grown rule shows up in its role; a retired rule does not', () => {
+  it('a grown candidate never shows up in its role; a retired seed does not either', () => {
     addRule({ id: 'grown-x', role: 'market', text: 'New gas heuristic.', origin: 'grown' })
-    expect(ruleIdsForRole('market')).toContain('grown-x')
+    expect(ruleIdsForRole('market')).not.toContain('grown-x')
     retireRule('mkt-gas-affordable')
     expect(ruleIdsForRole('market')).not.toContain('mkt-gas-affordable')
   })

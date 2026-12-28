@@ -59,14 +59,15 @@ describe('mergePass', () => {
     expect(out.length).toBe(2)
   })
 
-  it('a seed+grown collision keeps the seed origin', () => {
+  it('a seed+grown collision keeps the seed untouched and the grown rule as a separate candidate', () => {
+    const seed = rule({
+      id: 'seed-1',
+      origin: 'seed',
+      text: 'Gas cost is small relative to yield',
+      createdAt: 1,
+    })
     const out = mergePass([
-      rule({
-        id: 'seed-1',
-        origin: 'seed',
-        text: 'Gas cost is small relative to yield',
-        createdAt: 1,
-      }),
+      seed,
       rule({
         id: 'grown-1',
         origin: 'grown',
@@ -74,9 +75,12 @@ describe('mergePass', () => {
         createdAt: 9,
       }),
     ])
-    expect(out.length).toBe(1)
-    expect(out[0].origin).toBe('seed')
-    expect(out[0].id).toBe('seed-1')
+    expect(out.length).toBe(2)
+    expect(out.find((r) => r.id === 'seed-1')).toEqual(seed)
+    expect(out.find((r) => r.id === 'grown-1')).toMatchObject({
+      origin: 'grown',
+      status: 'candidate',
+    })
   })
 
   it('leaves dissimilar rules untouched', () => {

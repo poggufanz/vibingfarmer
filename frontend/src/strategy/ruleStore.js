@@ -1,8 +1,11 @@
 // ACE living playbook — single source of truth. Each rule is one record holding
 // its text AND its helpful/harmful evidence. Seeds (origin:'seed') are protected:
 // the deterministic council still cites them, so they can only be RETIRED
-// (weight-floored), never deleted. Grown rules (origin:'grown') are AI-added and
-// fully deletable. Pure localStorage I/O; never throws across a public boundary.
+// (weight-floored), never deleted. AI-proposed rules (origin:'grown') are
+// CANDIDATES only: they never enter the council catalog, never carry positive
+// council weight, and legacy grown records saved as active are normalized to
+// candidate on every read without dropping their history.
+// Pure localStorage I/O; never throws across a public boundary.
 import { SEED_RULES, roleToCategory } from './seeds.js'
 
 const KEY = 'yv_playbook_v2'
@@ -10,10 +13,46 @@ const LEGACY_KEY = 'yv_playbook'
 const W_MIN = 0.5
 const W_MAX = 1.5
 
+export const CANDIDATE_STATUS = 'candidate'
+
+function isSeed(r) {
+  return r?.origin === 'seed'
+}
+
+/** AI-proposed rules may never be active, even when hand-edited or legacy-stored. */
+export function normalizeRule(r) {
+  if (!r || typeof r !== 'object') return r
+  if (!isSeed(r) && r.status !== CANDIDATE_STATUS) return { ...r, status: CANDIDATE_STATUS }
+  return r
+}
+
+function migrateDoc(doc) {
+  let changed = false
+  const rules = doc.rules.map((raw) => {
+    const next = normalizeRule(raw)
+    if (next !== raw) changed = true
+    return next
+  })
+  const out = changed ? { ...doc, rules } : doc
+  return { doc: out, changed }
+}
+
 function read() {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) || '{}')
-    if (v && typeof v === 'object' && Array.isArray(v.rules)) return v
+    const raw = localStorage.getItem(KEY)
+    if (!raw) return { rules: [], legacyFolded: false }
+    const v = JSON.parse(raw)
+    if (v && typeof v === 'object' && Array.isArray(v.rules)) {
+      const migrated = migrateDoc(v)
+      if (migrated.changed) {
+        try {
+          localStorage.setItem(KEY, JSON.stringify(migrated.doc))
+        } catch {
+          /* storage full — in-memory normalization still holds */
+        }
+      }
+      return migrated.doc
+    }
   } catch {
     /* fall through */
   }
@@ -30,6 +69,9 @@ function write(doc) {
 
 function newRecord(partial) {
   const role = partial.role || 'yield'
+  const origin = partial.origin || 'grown'
+  const requestedStatus = partial.status || (origin === 'seed' ? 'active' : CANDIDATE_STATUS)
+  const status = origin === 'seed' ? requestedStatus : CANDIDATE_STATUS
   return {
     id: partial.id,
     role,
@@ -38,8 +80,8 @@ function newRecord(partial) {
     helpful: partial.helpful || 0,
     harmful: partial.harmful || 0,
     evals: (partial.helpful || 0) + (partial.harmful || 0),
-    status: partial.status || 'active',
-    origin: partial.origin || 'grown',
+    status,
+    origin,
     createdAt: partial.createdAt || Date.now(),
   }
 }
@@ -104,7 +146,7 @@ function foldLegacy(doc) {
 export function retireRule(id) {
   const doc = read()
   const r = doc.rules.find((x) => x.id === id)
-  if (r) {
+  if (r && isSeed(r)) {
     r.status = 'retired'
     write(doc)
   }
@@ -112,7 +154,7 @@ export function retireRule(id) {
 
 export function deleteRule(id) {
   const doc = read()
-  const next = doc.rules.filter((r) => r.id !== id)
+  const next = doc.rules.filter((r) => r.id !== id || isSeed(r))
   if (next.length !== doc.rules.length) {
     doc.rules = next
     write(doc)
@@ -121,7 +163,7 @@ export function deleteRule(id) {
 
 export function replaceAll(rules) {
   const doc = read()
-  doc.rules = Array.isArray(rules) ? rules : []
+  doc.rules = Array.isArray(rules) ? rules.map((raw) => normalizeRule(raw)) : []
   write(doc)
 }
 
@@ -150,12 +192,15 @@ export function increment(id, kind) {
 
 /**
  * Confidence multiplier in [0.5, 1.5] from the helpful/harmful ratio (Laplace-smoothed).
- * Unknown id → 1.0 (neutral, council always safe). Retired → 0.5 (de-emphasized).
+ * Unknown id → 1.0 (neutral, council always safe). Retired seed → 0.5 (de-emphasized).
+ * Candidates / non-seed AI rules are always neutral and never influence council.
  */
 export function weight(id) {
   const r = read().rules.find((x) => x.id === id)
   if (!r) return 1.0
+  if (!isSeed(r)) return 1.0
   if (r.status === 'retired') return W_MIN
+  if (r.status !== 'active') return 1.0
   const h = r.helpful || 0
   const x = r.harmful || 0
   if (h + x === 0) return 1.0

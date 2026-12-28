@@ -45,7 +45,7 @@ describe('ruleStore - records & CRUD', () => {
     expect(getRules({ status: 'active' }).every((r) => r.status === 'active')).toBe(true)
   })
 
-  it('addRule appends a grown rule with zeroed counters', () => {
+  it('addRule appends a grown rule as a candidate with zeroed counters', () => {
     addRule({
       id: 'grown-1',
       role: 'market',
@@ -57,7 +57,7 @@ describe('ruleStore - records & CRUD', () => {
     expect(r).toMatchObject({
       id: 'grown-1',
       origin: 'grown',
-      status: 'active',
+      status: 'candidate',
       helpful: 0,
       harmful: 0,
       evals: 0,
@@ -71,12 +71,18 @@ describe('ruleStore - records & CRUD', () => {
     expect(getRules().filter((r) => r.id === 'dup').length).toBe(1)
   })
 
-  it('retireRule sets status retired; deleteRule removes', () => {
+  it('retireRule only retires seeds; deleteRule removes candidates and never seeds', () => {
+    upsertSeeds()
     addRule({ id: 'g', role: 'risk', text: 'x', origin: 'grown' })
     retireRule('g')
-    expect(getRules().find((r) => r.id === 'g').status).toBe('retired')
+    expect(getRules().find((r) => r.id === 'g').status).toBe('candidate')
     deleteRule('g')
     expect(getRules().find((r) => r.id === 'g')).toBeUndefined()
+
+    retireRule('yield-uplift')
+    expect(getRules().find((r) => r.id === 'yield-uplift').status).toBe('retired')
+    deleteRule('yield-uplift')
+    expect(getRules().find((r) => r.id === 'yield-uplift').status).toBe('retired')
   })
 
   it('replaceAll overwrites the collection atomically', () => {
