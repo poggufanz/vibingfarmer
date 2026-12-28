@@ -136,6 +136,7 @@ const PRIVATE_CASE_KEYS = [
   'assessmentReason',
   'split',
   'judgementAction',
+  'requiresExit',
   'participants',
 ]
 const PRIVATE_ASSESSED_PARTICIPANT_KEYS = [
@@ -594,6 +595,8 @@ function validatePrivateStoredCase(caseId, storedCase, repetitions) {
   if (!hasExactStoredKeys(storedCase, PRIVATE_CASE_KEYS)) return null
   if (!['public', 'heldout'].includes(storedCase.split)) return null
   if (!['assessed', 'not_assessed'].includes(storedCase.assessmentStatus)) return null
+  if (typeof storedCase.requiresExit !== 'boolean') return null
+  if (storedCase.requiresExit && storedCase.judgementAction !== 'exit_all') return null
   if (!hasExactStoredKeys(storedCase.participants, PRIVATE_PARTICIPANT_IDS)) return null
   if (storedCase.assessmentStatus === 'assessed') {
     if (storedCase.assessmentReason !== null) return null
@@ -617,6 +620,7 @@ function validatePrivateStoredCase(caseId, storedCase, repetitions) {
       assessmentReason: null,
       split: storedCase.split,
       judgementAction: storedCase.judgementAction,
+      requiresExit: storedCase.requiresExit,
       participants,
     }
   }
@@ -649,6 +653,7 @@ function validatePrivateStoredCase(caseId, storedCase, repetitions) {
     assessmentReason: storedCase.assessmentReason,
     split: storedCase.split,
     judgementAction: storedCase.judgementAction,
+    requiresExit: storedCase.requiresExit,
     participants,
   }
 }

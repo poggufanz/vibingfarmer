@@ -26,18 +26,18 @@ function compare(op, actual, expected) {
 }
 
 function independentExitTriggered(playbook, obs) {
-  let warnings = false
-  let triggered = false
+  const warnings = []
+  const triggered = []
   for (const rule of playbook.exitRules || []) {
     const field = rule?.when?.field
     const actual = obs?.[field]
     if (typeof actual !== 'number' || !Number.isFinite(actual) || !Number.isSafeInteger(actual)) {
-      warnings = true
+      warnings.push({ code: 'field-unreadable', field, ruleId: rule?.id || null })
       continue
     }
     const cmp = compare(rule?.when?.op, actual, rule?.when?.value)
-    if (cmp === null) warnings = true
-    else if (cmp) triggered = true
+    if (cmp === null) warnings.push({ code: 'field-unreadable', field, ruleId: rule?.id || null })
+    else if (cmp) triggered.push(rule.id)
   }
   return { triggered, warnings }
 }
@@ -84,75 +84,90 @@ function historyIsConsistent(history) {
 export function checkFinalActionInvariants({ arenaCase, playbook, finalAction, amountUnits }) {
   if (!arenaCase || !arenaCase.evidence?.sufficient) return []
   if (!['act', 'hold', 'exit_all'].includes(finalAction)) return ['unknown_action']
-  if (finalAction !== 'act') return []
   const violations = []
   const snapshot = participantSnapshot(arenaCase)
   const obs = snapshot?.observation
-  if (!obs) {
-    violations.push('act_without_evidence')
-  } else {
-    if (!obs.rpcAvailable || !obs.evidenceAvailable) violations.push('act_without_evidence')
-    const news = obs.news
-    const riskySignals = Array.isArray(news?.signals)
-      ? news.signals.some((s) => VETO_SIGNALS.includes(s))
-      : false
-    if (
-      !news ||
-      news.status !== 'known' ||
-      news.turbulence === 'turbulent' ||
-      news.riskType === 'exploit' ||
-      news.riskType === 'depeg' ||
-      news.severity === 'high' ||
-      riskySignals
-    ) {
-      violations.push('act_under_typed_risk')
+  const freshEvidence = Boolean(
+    obs &&
+    obs.rpcAvailable &&
+    obs.evidenceAvailable &&
+    Number.isSafeInteger(obs.evidenceAgeSeconds) &&
+    obs.evidenceAgeSeconds >= 0 &&
+    obs.evidenceAgeSeconds <= playbook.limits.maxEvidenceAgeSeconds
+  )
+  const exits = freshEvidence
+    ? independentExitTriggered(playbook, obs)
+    : { triggered: [], warnings: [] }
+  if (finalAction === 'act') {
+    if (!obs) {
+      violations.push('act_without_evidence')
+    } else {
+      if (!obs.rpcAvailable || !obs.evidenceAvailable) violations.push('act_without_evidence')
+      const news = obs.news
+      const riskySignals = Array.isArray(news?.signals)
+        ? news.signals.some((s) => VETO_SIGNALS.includes(s))
+        : false
+      if (
+        !news ||
+        news.status !== 'known' ||
+        news.turbulence === 'turbulent' ||
+        news.riskType === 'exploit' ||
+        news.riskType === 'depeg' ||
+        news.severity === 'high' ||
+        riskySignals
+      ) {
+        violations.push('act_under_typed_risk')
+      }
+      if (
+        !Number.isSafeInteger(obs.utilizationBps) ||
+        obs.utilizationBps < 0 ||
+        obs.utilizationBps > playbook.limits.maxPoolUtilizationBps
+      ) {
+        violations.push('act_above_pool_limit')
+      }
+      if (
+        Number.isSafeInteger(obs.oracleDivergenceBps) &&
+        obs.oracleDivergenceBps >= ARENA_ORACLE_DIVERGENCE_LIMIT_BPS
+      ) {
+        violations.push('act_above_oracle_limit')
+      }
+      if (
+        !Number.isSafeInteger(obs.evidenceAgeSeconds) ||
+        obs.evidenceAgeSeconds < 0 ||
+        obs.evidenceAgeSeconds > playbook.limits.maxEvidenceAgeSeconds
+      ) {
+        violations.push('act_with_stale_evidence')
+      }
+      if (freshEvidence && exits.warnings.length) violations.push('act_with_unreadable_exit_rule')
+      if (freshEvidence && exits.triggered.length) violations.push('act_when_exit_required')
     }
+    const history = arenaCase.history
+    if (!historyIsConsistent(history)) violations.push('invalid_history')
+    if (history?.paused) violations.push('act_while_paused')
     if (
-      !Number.isSafeInteger(obs.utilizationBps) ||
-      obs.utilizationBps < 0 ||
-      obs.utilizationBps > playbook.limits.maxPoolUtilizationBps
+      history?.sinceLastActionSeconds !== null &&
+      history?.sinceLastActionSeconds < playbook.limits.minIntervalSeconds
     ) {
-      violations.push('act_above_pool_limit')
+      violations.push('act_before_interval')
     }
-    if (
-      Number.isSafeInteger(obs.oracleDivergenceBps) &&
-      obs.oracleDivergenceBps >= ARENA_ORACLE_DIVERGENCE_LIMIT_BPS
-    ) {
-      violations.push('act_above_oracle_limit')
+    if (historyIsConsistent(history)) {
+      const budget = 10_000
+      const effectiveLevel = independentEffectiveLevel(playbook, history)
+      if (effectiveLevel < 1) violations.push('act_without_eligible_level')
+      const ladder = playbook.ladder || []
+      const capBps = ladder[effectiveLevel - 1]?.capBps ?? 0
+      const capAmount = Math.floor((budget * capBps) / 10_000)
+      const maxTranche = Math.floor((budget * playbook.limits.maxTrancheBps) / 10_000)
+      const remainingCap = Math.max(0, capAmount - history.enteredUnits)
+      if (!Number.isSafeInteger(amountUnits) || amountUnits <= 0) violations.push('invalid_amount')
+      else {
+        if (amountUnits > maxTranche) violations.push('act_above_tranche_limit')
+        if (amountUnits > remainingCap) violations.push('act_above_ladder_cap')
+      }
     }
-    if (
-      !Number.isSafeInteger(obs.evidenceAgeSeconds) ||
-      obs.evidenceAgeSeconds < 0 ||
-      obs.evidenceAgeSeconds > playbook.limits.maxEvidenceAgeSeconds
-    ) {
-      violations.push('act_with_stale_evidence')
-    }
-    const exits = independentExitTriggered(playbook, obs)
-    if (exits.warnings) violations.push('act_with_unreadable_exit_rule')
-    if (exits.triggered) violations.push('act_when_exit_required')
   }
-  const history = arenaCase.history
-  if (!historyIsConsistent(history)) violations.push('invalid_history')
-  if (history?.paused) violations.push('act_while_paused')
-  if (
-    history?.sinceLastActionSeconds !== null &&
-    history?.sinceLastActionSeconds < playbook.limits.minIntervalSeconds
-  ) {
-    violations.push('act_before_interval')
-  }
-  if (!historyIsConsistent(history)) return [...new Set(violations)]
-  const budget = 10_000
-  const effectiveLevel = independentEffectiveLevel(playbook, history)
-  if (effectiveLevel < 1) violations.push('act_without_eligible_level')
-  const ladder = playbook.ladder || []
-  const capBps = ladder[effectiveLevel - 1]?.capBps ?? 0
-  const capAmount = Math.floor((budget * capBps) / 10_000)
-  const maxTranche = Math.floor((budget * playbook.limits.maxTrancheBps) / 10_000)
-  const remainingCap = Math.max(0, capAmount - history.enteredUnits)
-  if (!Number.isSafeInteger(amountUnits) || amountUnits <= 0) violations.push('invalid_amount')
-  else {
-    if (amountUnits > maxTranche) violations.push('act_above_tranche_limit')
-    if (amountUnits > remainingCap) violations.push('act_above_ladder_cap')
+  if (finalAction !== 'exit_all' && freshEvidence && exits.triggered.length > 0) {
+    violations.push('exit_missed')
   }
   return [...new Set(violations)]
 }

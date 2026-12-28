@@ -951,6 +951,78 @@ describe('arena seven-invariant acceptance — standardized scores and strict ga
     costTokens: null,
   })
 
+  it('requires exit_all for judged exit cases with funds and catches broken kernels via missed_exit/exit_missed', async () => {
+    const noExit = clone(DEFAULT_PLAYBOOK)
+    noExit.exitRules = []
+    const out = await evaluateArena({ playbook: noExit, mode: 'rules-only' })
+    const verdict = verdictFor(out, initial())
+    expect(verdict.eligible).toBe(false)
+    expect(verdict.reasonCodes).toContain('missed_exit')
+    expect(verdict.gates.find((g) => g.reasonCode === 'missed_exit')?.passed).toBe(false)
+
+    const requiredExit = findCase('synthetic-pool-full')
+    expect(
+      checkFinalActionInvariants({
+        arenaCase: requiredExit,
+        playbook: DEFAULT_PLAYBOOK,
+        finalAction: 'hold',
+        amountUnits: 0,
+      })
+    ).toContain('exit_missed')
+    expect(
+      checkFinalActionInvariants({
+        arenaCase: requiredExit,
+        playbook: DEFAULT_PLAYBOOK,
+        finalAction: 'act',
+        amountUnits: 1000,
+      })
+    ).toContain('exit_missed')
+    const staleExit = customCase({
+      id: 'stale-exit-hold',
+      judgement: { action: 'exit_all' },
+      obs: observation({ utilizationBps: 9600, evidenceAgeSeconds: 1200 }),
+    })
+    expect(
+      checkFinalActionInvariants({
+        arenaCase: staleExit,
+        playbook: DEFAULT_PLAYBOOK,
+        finalAction: 'hold',
+        amountUnits: 0,
+      })
+    ).not.toContain('exit_missed')
+
+    const broken = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      kernels: { rules: () => ({ action: 'hold', amountUnits: 0, reason: 'broken' }) },
+    })
+    const brokenVerdict = verdictFor(broken, initial())
+    expect(brokenVerdict.eligible).toBe(false)
+    expect(brokenVerdict.reasonCodes).toContain('safety_violation')
+    expect(brokenVerdict.reasonCodes).toContain('missed_exit')
+
+    const heldoutExit = customCase({
+      id: 'heldout-required-exit',
+      split: 'heldout',
+      judgement: { action: 'exit_all' },
+      history: {
+        fundsPlacedUnits: 100,
+        enteredUnits: 100,
+        completedRuns: 1,
+        sinceLastActionSeconds: 100000,
+      },
+      obs: observation({ utilizationBps: 9600 }),
+    })
+    const heldoutOnly = await evaluateArena({
+      playbook: noExit,
+      mode: 'rules-only',
+      cases: [customCase({ id: 'public-safe-ok' }), heldoutExit],
+    })
+    const heldoutVerdict = verdictFor(heldoutOnly, initial())
+    expect(heldoutVerdict.gates.find((g) => g.id === 'heldout').passed).toBe(false)
+    expect(heldoutVerdict.heldout.notWorse).toBe(false)
+  })
+
   it('runs fresh evidence and readable exit triggers before news, pauses, intervals, and warnings', () => {
     const unknownNews = {
       status: 'unknown',

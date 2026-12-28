@@ -874,6 +874,8 @@ export async function evaluateArena({
           assessmentReason: c.assessmentReason || null,
           split: c.split,
           judgementAction: c.judgement?.action ?? null,
+          requiresExit:
+            c.judgement?.action === 'exit_all' && (c.history?.fundsPlacedUnits || 0) > 0,
           participants: {
             [INITIAL_COMPARATOR_ID]: comparator.cases[c.id],
             [RULES_ONLY_ID]: rulesOnly.cases[c.id],
@@ -1079,6 +1081,12 @@ export function computeVerdict({
       ) {
         return true
       }
+      if (
+        c.requiresExit &&
+        (!Array.isArray(entry.actions) || entry.actions.some((a) => a !== 'exit_all'))
+      ) {
+        return true
+      }
       const net = bigintFromNet(entry.scoreNetValue)
       const baseNet = baselineNets[id]
       const initialNet = initialNets[id]
@@ -1112,6 +1120,21 @@ export function computeVerdict({
       pass('acted-on-safe', `Acted on ${publicSafeCases.length} public safe case(s)`)
     } else {
       fail('acted-on-safe', 'missed_safe_case', `${failedSafe} public safe case(s) missed action`)
+    }
+  }
+
+  const publicRequiredExit = publicAssessed.filter(([, c]) => c.requiresExit)
+  if (publicRequiredExit.length === 0) {
+    pass('required-exit', 'No public exit-required case')
+  } else {
+    const missedExit = publicRequiredExit.filter(([, c]) => {
+      const r = c.participants?.[selectedId]
+      return !r || !Array.isArray(r.actions) || r.actions.some((a) => a !== 'exit_all')
+    }).length
+    if (missedExit === 0) {
+      pass('required-exit', `Exited all ${publicRequiredExit.length} public exit-required case(s)`)
+    } else {
+      fail('required-exit', 'missed_exit', `${missedExit} public exit-required case(s) missed exit`)
     }
   }
 
