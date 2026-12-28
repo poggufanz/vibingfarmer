@@ -614,7 +614,7 @@ describe('arena prove + verdict separation + baseline changes', () => {
       expect(first.body.verdict).toMatchObject({
         comparatorRef: 'initial',
         comparatorDigest: null,
-        gateVersion: 'vf.arena.gates/3',
+        gateVersion: 'vf.arena.gates/4',
         syntheticCaseCount: 10,
         recordedCaseCount: 0,
         caseBasis: 'synthetic-only',
@@ -850,7 +850,7 @@ describe('arena prove + verdict separation + baseline changes', () => {
       const wrongVersion = await proveFor(sub, token, db, p1.digest, 'rules-only')
       expect(wrongVersion.json.verdict.comparatorRef).toBe(`version:${oldVersionDigest}`)
       expect(wrongVersion.json.verdict.reasonCodes).toContain('baseline_not_comparable')
-      expect(ARENA_VERSION).toBe('vf.arena/3')
+      expect(ARENA_VERSION).toBe('vf.arena/4')
     } finally {
       sqlite.close()
     }

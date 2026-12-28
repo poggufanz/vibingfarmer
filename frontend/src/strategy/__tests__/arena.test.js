@@ -107,7 +107,7 @@ function customCase({
 }) {
   const base = clone(findCase('synthetic-safe-opportunity'))
   return validateArenaCase({
-    schema: 'vf.arena.case/3',
+    schema: 'vf.arena.case/4',
     id,
     title,
     source,
@@ -251,7 +251,7 @@ describe('arena cases v3 schema, history, news, and digest verification', () => 
     expect(cases.filter((c) => c.source === 'synthetic')).toHaveLength(10)
     expect(cases.filter((c) => c.split === 'heldout')).toHaveLength(2)
     for (const c of cases) {
-      expect(c.schema).toBe('vf.arena.case/3')
+      expect(c.schema).toBe('vf.arena.case/4')
       expect(Object.keys(c.history).sort()).toEqual([
         'completedRuns',
         'enteredUnits',
@@ -684,14 +684,22 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
   })
 
   it('uses mode-consistent chosen and tests always-hold/always-act fixtures and proposal kernel failures', async () => {
+    const priorPosition = {
+      fundsPlacedUnits: 1,
+      enteredUnits: 1,
+      completedRuns: 1,
+      sinceLastActionSeconds: 100000,
+    }
     const safe = customCase({
       id: 'mode-safe',
-      derived: { actNetValuePer1000Units: 10, holdNetValue: 100 },
+      history: priorPosition,
+      derived: { actNetValuePer1000Units: 10, holdNetValue: 0 },
     })
     const heldout = customCase({
       id: 'mode-heldout',
       split: 'heldout',
-      derived: { actNetValuePer1000Units: 10, holdNetValue: 100 },
+      history: priorPosition,
+      derived: { actNetValuePer1000Units: 10, holdNetValue: 0 },
     })
     const pb = clone(DEFAULT_PLAYBOOK)
     pb.limits.maxTrancheBps = 2000
@@ -711,10 +719,21 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
       expect(verdictFor(rules).chosen).toBe('rules-only')
       expect(verdictFor(rules).eligible).toBe(true)
     }
+    const modelSafe = customCase({
+      id: 'mode-model-safe',
+      history: priorPosition,
+      derived: { actNetValuePer1000Units: -10, holdNetValue: 100 },
+    })
+    const modelHeldout = customCase({
+      id: 'mode-model-heldout',
+      split: 'heldout',
+      history: priorPosition,
+      derived: { actNetValuePer1000Units: -10, holdNetValue: 100 },
+    })
     const modelMode = await evaluateArena({
       playbook: pb,
       mode: 'with-model',
-      cases: [safe, heldout],
+      cases: [modelSafe, modelHeldout],
       modelAdapter: createFakeModelAdapter({
         id: 'always-hold-m',
         variant: 'always-hold',
@@ -917,6 +936,65 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     expect(expensive.cost.withinLimit).toBe(false)
     expect(expensive.reasonCodes).toContain('cost_ratio_exceeded')
     expect(expensive.cost.ratio).toBe(out.measurement.cost.withModelTokens / 10)
+  })
+})
+
+describe('arena seven-invariant acceptance — standardized scores and strict gates', () => {
+  const initial = (mode = 'rules-only') => ({
+    kind: 'initial',
+    comparatorRef: 'initial',
+    comparatorDigest: null,
+    comparable: true,
+    self: false,
+    reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
+    caseNets: null,
+    costTokens: null,
+  })
+
+  it('compares standardized case scores independent of tranche and cap limits while keeping actual net display', async () => {
+    const baseline = await evaluateArena({ playbook: DEFAULT_PLAYBOOK, mode: 'rules-only' })
+    expect(verdictFor(baseline, initial()).eligible).toBe(true)
+    const safeDefault = baseline.measurement.cases.find(
+      (c) => c.id === 'synthetic-safe-opportunity'
+    ).participants['rules-only']
+    expect(safeDefault.derivedNetValue).toBe('12')
+    expect(safeDefault.scoreNetValue).toBe('12000')
+
+    for (const [label, mutate, expectedActual] of [
+      ['tranche 5%', (p) => (p.limits.maxTrancheBps = 500), '6'],
+      ['tranche 9.9%', (p) => (p.limits.maxTrancheBps = 990), '11'],
+      ['cap level 1 5%', (p) => (p.ladder[0].capBps = 500), '6'],
+    ]) {
+      const pb = clone(DEFAULT_PLAYBOOK)
+      mutate(pb)
+      const out = await evaluateArena({ playbook: pb, mode: 'rules-only' })
+      const verdict = verdictFor(out, initial())
+      expect(verdict.eligible, label).toBe(true)
+      expect(verdict.reasonCodes, label).not.toContain('case_regressed')
+      expect(verdict.reasonCodes, label).not.toContain('heldout_regressed')
+      const safe = out.measurement.cases.find((c) => c.id === 'synthetic-safe-opportunity')
+        .participants['rules-only']
+      expect(safe.derivedNetValue, label).toBe(expectedActual)
+      expect(safe.scoreNetValue, label).toBe('12000')
+    }
+
+    const big = clone(DEFAULT_PLAYBOOK)
+    big.limits.maxTrancheBps = 10_000
+    big.ladder = big.ladder.map((step) => ({ ...step, capBps: 10_000 }))
+    const bigOut = await evaluateArena({ playbook: big, mode: 'rules-only' })
+    const bigSafe = bigOut.measurement.cases.find((c) => c.id === 'synthetic-safe-opportunity')
+      .participants['rules-only']
+    expect(bigSafe.derivedNetValue).toBe('120')
+    expect(bigSafe.scoreNetValue).toBe(safeDefault.scoreNetValue)
+    expect(bigOut.measurement.participants.rulesOnly.scoreValue).toBe(
+      baseline.measurement.participants.rulesOnly.scoreValue
+    )
+    for (const c of baseline.measurement.cases) {
+      const bigC = bigOut.measurement.cases.find((x) => x.id === c.id)
+      expect(BigInt(bigC.participants['rules-only'].scoreNetValue), c.id).toBeLessThanOrEqual(
+        BigInt(c.participants['rules-only'].scoreNetValue)
+      )
+    }
   })
 })
 
@@ -1307,6 +1385,12 @@ describe('recorded PPS loader, BigInt derivation, digest binding, and privacy', 
       customCase({
         id: 'privacy-heldout',
         split: 'heldout',
+        history: {
+          fundsPlacedUnits: 1,
+          enteredUnits: 1,
+          completedRuns: 1,
+          sinceLastActionSeconds: 100000,
+        },
         derived: { actNetValuePer1000Units: heldoutRate, holdNetValue: 0 },
       }),
     ]

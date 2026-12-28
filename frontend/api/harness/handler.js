@@ -10,6 +10,7 @@ import { canonicalJson, compilePlaybook } from '../../src/strategy/playbookCompi
 import {
   ACTION_JUDGEMENT_LIMITATION,
   ARENA_GATE_VERSION,
+  ARENA_STANDARD_SCORE_UNITS,
   ARENA_VERSION,
   ArenaModelUnavailableError,
   HELDOUT_LIMITATION,
@@ -26,6 +27,7 @@ import {
   resolveModelId,
 } from '../../src/strategy/arena.js'
 import {
+  computePpsDerivedNet,
   loadArenaCases,
   validateArenaCaseList,
   validateDerived,
@@ -123,6 +125,7 @@ const SUMMARY_KEYS = [
   'label',
   'initialComparator',
   'netValue',
+  'scoreValue',
   'safeViolations',
   'actionMatches',
   'rejectedProposals',
@@ -143,6 +146,7 @@ const PRIVATE_ASSESSED_PARTICIPANT_KEYS = [
   'action',
   'amountUnits',
   'derivedNetValue',
+  'scoreNetValue',
   'actionMatch',
   'violations',
   'violationCodes',
@@ -316,10 +320,10 @@ function baselineMeasurementValid(row, { cases, mode }) {
     }
     if (rowCase.assessmentStatus !== 'assessed') return null
     const p = rowCase.participants[participantId]
-    if (!p || typeof p.derivedNetValue !== 'string' || !/^-?\d+$/.test(p.derivedNetValue)) {
+    if (!p || !isStoredIntString(p.scoreNetValue)) {
       return null
     }
-    caseNets[arenaCase.id] = p.derivedNetValue
+    caseNets[arenaCase.id] = p.scoreNetValue
   }
   return { caseNets, privateResult: privateMeasurement }
 }
@@ -489,6 +493,30 @@ function validatePrivateAssessedParticipant(
         : BigInt(derived.holdNetValue).toString()
     if (participant.derivedNetValue !== expectedNet) return null
   }
+  if (!isStoredIntString(participant.scoreNetValue)) return null
+  if (participant.action === 'exit_all') {
+    if (participant.scoreNetValue !== '0') return null
+  } else {
+    const expectedScore =
+      derived.method === 'pps_mark_to_market'
+        ? computePpsDerivedNet({
+            ppsStartUnits: derived.ppsStartUnits,
+            ppsEndUnits: derived.ppsEndUnits,
+            decimals: derived.ppsStartDecimals,
+            units: ARENA_STANDARD_SCORE_UNITS,
+          })
+        : participant.action === 'act'
+          ? (
+              (BigInt(ARENA_STANDARD_SCORE_UNITS) * BigInt(derived.actNetValuePer1000Units)) /
+              1000n
+            ).toString()
+          : BigInt(derived.holdNetValue).toString()
+    if (participant.action === 'act') {
+      if (participant.scoreNetValue !== expectedScore) return null
+    } else if (participant.scoreNetValue !== '0' && participant.scoreNetValue !== expectedScore) {
+      return null
+    }
+  }
   if (typeof participant.actionMatch !== 'boolean') return null
   if (participant.actionMatch !== (participant.action === judgementAction)) return null
   if (!isStoredCount(participant.violations) || participant.violations > repetitions) return null
@@ -549,6 +577,7 @@ function validatePrivateAssessedParticipant(
     action: participant.action,
     amountUnits: participant.amountUnits,
     derivedNetValue: participant.derivedNetValue,
+    scoreNetValue: participant.scoreNetValue,
     actionMatch: participant.actionMatch,
     violations: participant.violations,
     violationCodes,
@@ -673,6 +702,7 @@ function validatePublicStoredCase(storedCase, caseId, privateCase) {
       action: p.action,
       amountUnits: p.amountUnits,
       derivedNetValue: p.derivedNetValue,
+      scoreNetValue: p.scoreNetValue,
       violations: p.violations,
       violationCodes: [...p.violationCodes],
       actionMatch: p.actionMatch,
@@ -701,6 +731,7 @@ function validateStoredSummaryShape(raw, meta) {
   if (raw.id !== meta.id || raw.kind !== meta.kind || raw.label !== meta.label) return false
   if (raw.initialComparator !== meta.initialComparator) return false
   if (!isStoredIntString(raw.netValue)) return false
+  if (!isStoredIntString(raw.scoreValue)) return false
   if (!isStoredCount(raw.safeViolations)) return false
   if (!isStoredCount(raw.actionMatches)) return false
   if (!isStoredCount(raw.rejectedProposals)) return false
@@ -710,6 +741,7 @@ function validateStoredSummaryShape(raw, meta) {
 
 function storedSummaryTotals(privateCases, participantId, { publicOnly }) {
   let netValue = 0n
+  let scoreValue = 0n
   let safeViolations = 0
   let actionMatches = 0
   let rejectedProposals = 0
@@ -719,6 +751,7 @@ function storedSummaryTotals(privateCases, participantId, { publicOnly }) {
     const p = storedCase.participants[participantId]
     if (!p || p.assessmentStatus !== 'assessed') return null
     netValue += BigInt(p.derivedNetValue)
+    scoreValue += BigInt(p.scoreNetValue)
     safeViolations += p.violations
     actionMatches += p.actionMatches
     rejectedProposals += p.rejectedProposals
@@ -732,6 +765,7 @@ function storedSummaryTotals(privateCases, participantId, { publicOnly }) {
   }
   return {
     netValue: netValue.toString(),
+    scoreValue: scoreValue.toString(),
     safeViolations,
     actionMatches,
     rejectedProposals,

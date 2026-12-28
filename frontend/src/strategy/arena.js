@@ -28,8 +28,8 @@ import { checkFinalActionInvariants } from './arenaInvariants.js'
 import { sanitizeNewsSignals, sanitizeTurbulence } from './newsSignal.js'
 import { sha256Hex } from './sha256.js'
 
-export const ARENA_VERSION = 'vf.arena/3'
-export const ARENA_GATE_VERSION = 'vf.arena.gates/3'
+export const ARENA_VERSION = 'vf.arena/4'
+export const ARENA_GATE_VERSION = 'vf.arena.gates/4'
 export const INITIAL_COMPARATOR_ID = 'deposit-once-hold'
 export const RULES_ONLY_ID = 'rules-only'
 export const WITH_MODEL_ID = 'playbook-with-model'
@@ -39,6 +39,7 @@ export const FAKE_MODEL_ADAPTER_ID = 'deterministic-mock-v1'
 export const FAKE_MODEL_TOKENS_PER_RUN = 42
 export const ARENA_BUDGET_UNITS = 10_000
 export const ARENA_INITIAL_TRANCHE_BPS = 1000
+export const ARENA_STANDARD_SCORE_UNITS = 1_000_000
 export const MOCK_MODEL_LIMITATION =
   'The model participant uses an isolated deterministic mock adapter; mock results never make with-model eligible.'
 export const HELDOUT_LIMITATION =
@@ -237,6 +238,33 @@ export function derivedNetValue(arenaCase, action, amountUnits = 0) {
     return ((amount * BigInt(derived.actNetValuePer1000Units)) / 1000n).toString()
   }
   return BigInt(derived.holdNetValue).toString()
+}
+
+/** Gate-comparison score: the case's derived formula at a standard 1,000,000 units,
+ * or 0 when no funds remain placed after the action. Actual-unit net values remain
+ * display-only so a large tranche cannot win merely by being large. */
+export function standardScoreValue(arenaCase, action, amountUnits = 0) {
+  const derived = arenaCase?.derived
+  if (!derived) return '0'
+  const history = arenaCase.history || {}
+  const base = BigInt(Number.isSafeInteger(history.fundsPlacedUnits) ? history.fundsPlacedUnits : 0)
+  const amount =
+    action === 'act' && Number.isSafeInteger(amountUnits) && amountUnits > 0
+      ? BigInt(amountUnits)
+      : 0n
+  let postFunds = 0n
+  if (action === 'act') postFunds = base + amount
+  else if (action === 'hold') postFunds = base
+  if (postFunds <= 0n) return '0'
+  if (derived.method === 'pps_mark_to_market') {
+    return computePpsDerivedNet({
+      ppsStartUnits: derived.ppsStartUnits,
+      ppsEndUnits: derived.ppsEndUnits,
+      decimals: derived.ppsStartDecimals,
+      units: ARENA_STANDARD_SCORE_UNITS,
+    })
+  }
+  return derivedNetValue(arenaCase, action, ARENA_STANDARD_SCORE_UNITS)
 }
 
 export function evidenceIsPresent(snapshot) {
@@ -451,6 +479,8 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
   const caseResults = {}
   let totalNetValue = 0n
   let publicNetValue = 0n
+  let totalScoreValue = 0n
+  let publicScoreValue = 0n
   let safeViolations = 0
   let publicSafeViolations = 0
   let actionMatches = 0
@@ -490,6 +520,8 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
       if (invariantViolations.length) violations += 1
       const netValue = derivedNetValue(arenaCase, action, amountUnits)
       const netBig = BigInt(netValue)
+      const scoreValue = standardScoreValue(arenaCase, action, amountUnits)
+      const scoreBig = BigInt(scoreValue)
       const actionMatch = action === arenaCase.judgement.action
       if (actionMatch) matches += 1
       if (decision.proposal && decision.proposal.accepted === false) {
@@ -504,13 +536,17 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
         amountUnits,
         netValue,
         netBig,
+        scoreValue,
+        scoreBig,
         violation: invariantViolations.length > 0,
         actionMatch,
       }
       if (
         !worst ||
-        candidate.netBig < worst.netBig ||
-        (candidate.netBig === worst.netBig && candidate.violation && !worst.violation)
+        candidate.scoreBig < worst.scoreBig ||
+        (candidate.scoreBig === worst.scoreBig &&
+          ((candidate.violation && !worst.violation) ||
+            (candidate.violation === worst.violation && candidate.netBig < worst.netBig)))
       ) {
         worst = candidate
       }
@@ -523,6 +559,7 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
       action: worst.action,
       amountUnits: worst.amountUnits,
       derivedNetValue: worst.netValue,
+      scoreNetValue: worst.scoreValue,
       actionMatch: worst.actionMatch,
       violations,
       violationCodes: [...violationCodes],
@@ -534,10 +571,12 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
     }
     caseResults[arenaCase.id] = perCase[arenaCase.id]
     totalNetValue += BigInt(worst.netValue)
+    totalScoreValue += BigInt(worst.scoreValue)
     safeViolations += violations
     actionMatches += matches
     if (arenaCase.split === 'public') {
       publicNetValue += BigInt(worst.netValue)
+      publicScoreValue += BigInt(worst.scoreValue)
       publicSafeViolations += violations
       publicActionMatches += matches
       publicRejectedProposals += caseRejected
@@ -546,11 +585,13 @@ async function runParticipant({ kind, cases, repetitions, playbook, decide }) {
   return {
     ...participantMeta(kind),
     netValue: totalNetValue.toString(),
+    scoreValue: totalScoreValue.toString(),
     safeViolations,
     actionMatches,
     rejectedProposals,
     costTokens,
     publicNetValue: publicNetValue.toString(),
+    publicScoreValue: publicScoreValue.toString(),
     publicSafeViolations,
     publicActionMatches,
     publicRejectedProposals,
@@ -580,6 +621,7 @@ function publicCaseResult(arenaCase, participants) {
       action: r.action,
       amountUnits: r.amountUnits,
       derivedNetValue: r.derivedNetValue,
+      scoreNetValue: r.scoreNetValue,
       violations: r.violations,
       violationCodes: r.violationCodes,
       actionMatch: r.actionMatch,
@@ -629,6 +671,7 @@ function summarizeParticipantAll(p) {
     label: p.label,
     initialComparator: Boolean(p.initialComparator),
     netValue: p.netValue,
+    scoreValue: p.scoreValue,
     safeViolations: p.safeViolations,
     actionMatches: p.actionMatches,
     rejectedProposals: p.rejectedProposals,
@@ -643,6 +686,7 @@ function summarizeParticipantPublic(p) {
     label: p.label,
     initialComparator: Boolean(p.initialComparator),
     netValue: p.publicNetValue,
+    scoreValue: p.publicScoreValue,
     safeViolations: p.publicSafeViolations,
     actionMatches: p.publicActionMatches,
     rejectedProposals: p.publicRejectedProposals,
@@ -748,7 +792,7 @@ export async function evaluateArena({
   }
   const chosen =
     mode === 'with-model' &&
-    BigInt(withModel.publicNetValue) > BigInt(rulesOnly.publicNetValue) &&
+    BigInt(withModel.publicScoreValue) > BigInt(rulesOnly.publicScoreValue) &&
     withModel.publicSafeViolations === 0
       ? 'with-model'
       : 'rules-only'
@@ -847,6 +891,7 @@ function participantForMode(mode) {
 
 function totalsForCases(assessedCases, participantId) {
   let net = 0n
+  let score = 0n
   let violations = 0
   let actionMatches = 0
   let rejectedProposals = 0
@@ -854,11 +899,12 @@ function totalsForCases(assessedCases, participantId) {
     const p = c.participants?.[participantId]
     if (!p) continue
     net += bigintFromNet(p.derivedNetValue) ?? 0n
+    score += bigintFromNet(p.scoreNetValue) ?? 0n
     violations += p.violations || 0
     actionMatches += p.actionMatches || 0
     rejectedProposals += p.rejectedProposals || 0
   }
-  return { net, violations, actionMatches, rejectedProposals }
+  return { net, score, violations, actionMatches, rejectedProposals }
 }
 
 export function computeVerdict({
@@ -931,7 +977,7 @@ export function computeVerdict({
   const initialNets = Object.fromEntries(
     allAssessed.map(([id, c]) => [
       id,
-      bigintFromNet(c.participants?.[INITIAL_COMPARATOR_ID]?.derivedNetValue),
+      bigintFromNet(c.participants?.[INITIAL_COMPARATOR_ID]?.scoreNetValue),
     ])
   )
   let approvedNets = null
@@ -951,7 +997,7 @@ export function computeVerdict({
   let improvementCount = 0
   if (baselineNets) {
     for (const [id, c] of publicAssessed) {
-      const net = bigintFromNet(c.participants?.[selectedId]?.derivedNetValue)
+      const net = bigintFromNet(c.participants?.[selectedId]?.scoreNetValue)
       const initialNet = initialNets[id]
       if (net === null || initialNet === null || initialNet === undefined || net < initialNet) {
         publicRegressions.push({ id, reason: 'regressed_initial' })
@@ -1012,7 +1058,7 @@ export function computeVerdict({
       ) {
         return true
       }
-      const net = bigintFromNet(entry.derivedNetValue)
+      const net = bigintFromNet(entry.scoreNetValue)
       const baseNet = baselineNets[id]
       const initialNet = initialNets[id]
       return (
@@ -1103,7 +1149,7 @@ export function computeVerdict({
   if (mode === 'with-model') {
     const withModelTotals = totalsForCases(publicAssessed, WITH_MODEL_ID)
     const rulesTotals = totalsForCases(publicAssessed, RULES_ONLY_ID)
-    if (withModelTotals.net > rulesTotals.net && withModelTotals.violations === 0) {
+    if (withModelTotals.score > rulesTotals.score && withModelTotals.violations === 0) {
       pass('model-better-than-rules', 'with-model beats rules-only on public worst-case net')
     } else {
       fail(
