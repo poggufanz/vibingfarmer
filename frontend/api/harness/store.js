@@ -147,6 +147,18 @@ export function createHarnessStore(db) {
         .first()
     },
 
+    async getMeasurementMetadataById({ owner, arenaId }) {
+      // Owner-scoped metadata projection: never selects or parses JSON blobs.
+      return db
+        .prepare(
+          `SELECT arena_id, status, mode, model_id, playbook_digest, arena_version, created_at
+             FROM arena_results
+            WHERE owner = ? AND arena_id = ? LIMIT 1`
+        )
+        .bind(owner, arenaId)
+        .first()
+    },
+
     async getMeasurementById({ owner, arenaId }) {
       return db
         .prepare(

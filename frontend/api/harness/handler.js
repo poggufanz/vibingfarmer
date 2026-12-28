@@ -1455,6 +1455,32 @@ export async function handleArenaRead({ owner, arenaId, store }) {
   if (!validOwner(owner)) return { status: 403, body: { error: 'Unsupported account type' } }
   if (typeof arenaId !== 'string' || !arenaId) return { status: 404, body: NOT_FOUND }
   if (!store) return { status: 503, body: { error: 'Harness store unavailable' } }
+  let metadata
+  try {
+    metadata = await store.getMeasurementMetadataById({ owner, arenaId })
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  if (!metadata) return { status: 404, body: NOT_FOUND }
+  if (metadata.arena_version !== ARENA_VERSION) {
+    return {
+      status: 200,
+      body: {
+        arena_id: metadata.arena_id,
+        status: metadata.status,
+        mode: metadata.mode,
+        model_id: metadata.model_id,
+        playbook_digest: metadata.playbook_digest,
+        arena_version: metadata.arena_version,
+        created_at: metadata.created_at,
+        eligible: false,
+        verdict_status: 'needs_recomparison',
+        reason_code: 'arena_version_outdated',
+        verdict: null,
+        result: null,
+      },
+    }
+  }
   let row
   try {
     row = await store.getMeasurementById({ owner, arenaId })

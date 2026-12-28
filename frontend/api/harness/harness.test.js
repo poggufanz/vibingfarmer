@@ -1603,6 +1603,204 @@ describe('arena prove + verdict separation + baseline changes', () => {
       sqlite.close()
     }
   })
+  it('serves a minimal metadata-only GET summary for obsolete arena versions without reading JSON blobs', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const other = owner()
+      const token = await tokenFor(sub)
+      const otherToken = await tokenFor(other)
+      const { digest } = await compileFor(sub, db)
+      const casesDigest = await computeCasesDigest(loadArenaCases())
+      const oldArena = 'arena-obsolete-version'
+      const oldResult = '{"secret":"LEGACY_BLOB_SECRET"'
+      const oldPrivate = 'not-json-private-LEGACY_PRIVATE_SECRET'
+      sqlite
+        .prepare(
+          `INSERT INTO arena_results
+             (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+              result_json,private_result_json,cost_tokens,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .run(
+          sub,
+          oldArena,
+          digest,
+          casesDigest,
+          'vf.arena/3',
+          'rules-only',
+          'none',
+          'complete',
+          oldResult,
+          oldPrivate,
+          0,
+          '2026-01-01T00:00:00.000Z'
+        )
+      const statements = []
+      const trackingDb = {
+        prepare(sql) {
+          statements.push(sql)
+          return db.prepare(sql)
+        },
+        batch(stmts) {
+          return db.batch(stmts)
+        },
+      }
+      const before = {
+        results: sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c,
+        verdicts: sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c,
+      }
+      const get = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${oldArena}`,
+        token,
+        db: trackingDb,
+      })
+      expect(get.status).toBe(200)
+      expect(get.json).toEqual({
+        arena_id: oldArena,
+        status: 'complete',
+        mode: 'rules-only',
+        model_id: 'none',
+        playbook_digest: digest,
+        arena_version: 'vf.arena/3',
+        created_at: '2026-01-01T00:00:00.000Z',
+        eligible: false,
+        verdict_status: 'needs_recomparison',
+        reason_code: 'arena_version_outdated',
+        verdict: null,
+        result: null,
+      })
+      expect(get.raw).not.toContain('LEGACY_BLOB_SECRET')
+      expect(get.raw).not.toContain('LEGACY_PRIVATE_SECRET')
+      expect(statements.length).toBeGreaterThan(0)
+      for (const sql of statements) {
+        expect(sql).not.toMatch(/result_json|private_result_json/i)
+      }
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c).toBe(before.results)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(before.verdicts)
+
+      const otherGet = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${oldArena}`,
+        token: otherToken,
+        db,
+      })
+      expect(otherGet.status).toBe(404)
+      expect(otherGet.json).toEqual({ error: 'Not found' })
+      const missingGet = await callRoute({
+        method: 'GET',
+        url: '/api/harness/arena/arena-does-not-exist',
+        token: otherToken,
+        db,
+      })
+      expect(missingGet.status).toBe(404)
+      expect(missingGet.json).toEqual(otherGet.json)
+
+      // Re-proving the same tuple creates a new current-version arena row; the old row stays untouched.
+      const reprove = await proveFor(sub, token, db, digest, 'rules-only')
+      expect(reprove.status).toBe(202)
+      expect(reprove.json.arena_id).not.toBe(oldArena)
+      expect(reprove.json.result.cases.length).toBeGreaterThan(0)
+      const oldRow = sqlite
+        .prepare(
+          'SELECT arena_version, result_json, private_result_json FROM arena_results WHERE arena_id=?'
+        )
+        .get(oldArena)
+      expect(oldRow).toEqual({
+        arena_version: 'vf.arena/3',
+        result_json: oldResult,
+        private_result_json: oldPrivate,
+      })
+      const newRow = sqlite
+        .prepare('SELECT arena_version FROM arena_results WHERE arena_id=?')
+        .get(reprove.json.arena_id)
+      expect(newRow.arena_version).toBe(ARENA_VERSION)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c).toBe(
+        before.results + 1
+      )
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_verdicts').get().c).toBe(
+        before.verdicts + 1
+      )
+      const oldGetAfter = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${oldArena}`,
+        token,
+        db,
+      })
+      expect(oldGetAfter.status).toBe(200)
+      expect(oldGetAfter.json.reason_code).toBe('arena_version_outdated')
+      const newGet = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${reprove.json.arena_id}`,
+        token,
+        db,
+      })
+      expect(newGet.status).toBe(200)
+      expect(newGet.json.result).toBeTruthy()
+      expect(newGet.json.verdict_status).toBe('current')
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('treats an approved baseline with only an obsolete-version measurement as baseline_not_comparable until re-measured', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const token = await tokenFor(sub)
+      const p0 = await compileFor(sub, db, { name: 'Obsolete baseline P0' })
+      const p1 = await compileFor(sub, db, { name: 'Candidate P1' })
+      const casesDigest = await computeCasesDigest(loadArenaCases())
+      const oldBaselineArena = 'arena-obsolete-baseline'
+      sqlite
+        .prepare(
+          `INSERT INTO arena_results
+             (owner,arena_id,playbook_digest,cases_digest,arena_version,mode,model_id,status,
+              result_json,private_result_json,cost_tokens,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
+        )
+        .run(
+          sub,
+          oldBaselineArena,
+          p0.digest,
+          casesDigest,
+          'vf.arena/3',
+          'rules-only',
+          'none',
+          'complete',
+          '{"unparseable_old":"SECRET',
+          'old private secret not json',
+          0,
+          '2026-01-01T00:00:00.000Z'
+        )
+      seedStatus(sqlite, sub, p0.digest, 'rules-only', 'approved')
+      const first = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(first.status).toBe(202)
+      expect(first.json.verdict.comparatorRef).toBe(`version:${p0.digest}`)
+      expect(first.json.verdict.baselineComparable).toBe(false)
+      expect(first.json.verdict.reasonCodes).toContain('baseline_not_comparable')
+      expect(first.json.arena_id).not.toBe(oldBaselineArena)
+
+      const p0Proof = await proveFor(sub, token, db, p0.digest, 'rules-only')
+      expect(p0Proof.status).toBe(202)
+      expect(p0Proof.json.arena_id).not.toBe(oldBaselineArena)
+      const newBaseline = p0Proof.json.arena_id
+      expect(
+        sqlite
+          .prepare('SELECT COUNT(*) c FROM arena_results WHERE arena_id=?')
+          .get(oldBaselineArena).c
+      ).toBe(1)
+      const rescued = await proveFor(sub, token, db, p1.digest, 'rules-only')
+      expect(rescued.status).toBe(202)
+      expect(rescued.json.arena_id).toBe(first.json.arena_id)
+      expect(rescued.json.verdict.comparatorRef).toBe(newBaseline)
+      expect(rescued.json.verdict.baselineComparable).toBe(true)
+      expect(rescued.json.verdict.reasonCodes).not.toContain('baseline_not_comparable')
+    } finally {
+      sqlite.close()
+    }
+  })
 })
 
 describe('D1 additive migration 0014, constraints, rollback, race, and corrupt result handling', () => {
