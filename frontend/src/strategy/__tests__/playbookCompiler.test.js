@@ -246,6 +246,49 @@ describe('playbook compiler — guidance conflicts', () => {
     expect(vagueOut.warnings).toContain('guidance-number-without-clear-unit')
   })
 
+  it('warns on genuinely ambiguous subject contexts without blocking, and still rejects clear >100% conflicts', async () => {
+    for (const [guidance, warning] of [
+      ['Batas 50% antara utilisasi dan setor.', 'guidance-number-context-ambiguous'],
+      ['Batas 50% antara setor dan utilisasi.', 'guidance-number-context-ambiguous'],
+      ['Antara utilisasi dan setor 50%.', 'guidance-number-context-ambiguous'],
+      ['Batas 30 menit antara jeda dan bukti.', 'guidance-time-context-ambiguous'],
+      ['Antara jeda dan bukti 30 menit.', 'guidance-time-context-ambiguous'],
+    ]) {
+      const p = valid()
+      p.guidance = guidance
+      const out = await compilePlaybook(p)
+      expect(out.ok, guidance).toBe(true)
+      expect(out.errors, guidance).toEqual([])
+      expect(out.warnings, guidance).toContain(warning)
+    }
+
+    const safe = valid()
+    safe.guidance = 'Jangan setor saat utilisasi di atas 50%.'
+    const safeOut = await compilePlaybook(safe)
+    expect(safeOut.ok).toBe(true)
+    expect(safeOut.errors).toEqual([])
+    expect(safeOut.warnings).not.toContain('guidance-number-context-ambiguous')
+
+    const mixed = valid()
+    mixed.guidance = 'Setor 20% dan utilisasi 90%.'
+    const mixedOut = await compilePlaybook(mixed)
+    expect(mixedOut.ok).toBe(false)
+    expect(mixedOut.errors.some((e) => /maxTranche/.test(e))).toBe(true)
+    expect(mixedOut.errors.some((e) => /maxPoolUtilization/.test(e))).toBe(true)
+
+    for (const [guidance, pattern] of [
+      ['Setor maksimal 150% per tranche.', /maxTranche/],
+      ['Utilisasi di atas 150%.', /maxPoolUtilization/],
+    ]) {
+      const p = valid()
+      p.guidance = guidance
+      const out = await compilePlaybook(p)
+      expect(out.ok, guidance).toBe(false)
+      expect(out.errors.join(' '), guidance).toMatch(pattern)
+      expect(out.warnings, guidance).toContain('guidance-percent-out-of-range')
+    }
+  })
+
   it('handles time units and interval vs evidence contexts', async () => {
     const bad = [
       ['Jeda minimal 1 menit antar setoran.', /minInterval/],

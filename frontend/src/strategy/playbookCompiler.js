@@ -134,6 +134,25 @@ const TIME_CONTEXT_PATTERNS = [
   },
 ]
 
+const COORDINATION_RE = /\b(?:dan|atau|and|or|antara|between)\b/i
+
+function coordinatedSubjectsBefore(text, preceding) {
+  const latestBySubject = new Map()
+  for (const hit of preceding) {
+    const current = latestBySubject.get(hit.subject)
+    if (!current || hit.end > current.end) latestBySubject.set(hit.subject, hit)
+  }
+  const ordered = [...latestBySubject.values()].sort((a, b) => a.end - b.end)
+  for (let i = 1; i < ordered.length; i += 1) {
+    const between = text.slice(ordered[i - 1].end, ordered[i].start)
+    // A prior number in the gap means these are separate constraints (e.g.
+    // "Setor 20% ... utilisasi di atas 90%"), not one coordinated subject list.
+    if (/\d/.test(between)) continue
+    if (COORDINATION_RE.test(between)) return true
+  }
+  return false
+}
+
 function nearestSubject(text, index, patterns) {
   const lower = text.toLowerCase()
   const hits = []
@@ -150,17 +169,15 @@ function nearestSubject(text, index, patterns) {
   if (!hits.length) return null
   const preceding = hits.filter((h) => h.end <= index)
   if (preceding.length) {
+    if (coordinatedSubjectsBefore(text, preceding)) return 'ambiguous'
     const latestEnd = Math.max(...preceding.map((h) => h.end))
     const closest = [...new Set(preceding.filter((h) => h.end === latestEnd).map((h) => h.subject))]
     return closest.length === 1 ? closest[0] : 'ambiguous'
   }
   const following = hits.filter((h) => h.start >= index)
   if (!following.length) return 'ambiguous'
-  const earliestStart = Math.min(...following.map((h) => h.start))
-  const closest = [
-    ...new Set(following.filter((h) => h.start === earliestStart).map((h) => h.subject)),
-  ]
-  return closest.length === 1 ? closest[0] : 'ambiguous'
+  const subjects = [...new Set(following.map((h) => h.subject))]
+  return subjects.length === 1 ? subjects[0] : 'ambiguous'
 }
 
 function parseLocalizedNumber(raw) {
@@ -214,10 +231,7 @@ function parseGuidanceConflicts(guidance, limits) {
       }
       let bps
       if (num.kind === 'percent') {
-        if (num.value > 100) {
-          warnings.push('guidance-percent-out-of-range')
-          continue
-        }
+        if (num.value > 100) warnings.push('guidance-percent-out-of-range')
         bps = Math.round(num.value * 100)
       } else {
         bps = num.value
