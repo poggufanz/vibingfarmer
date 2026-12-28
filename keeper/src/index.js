@@ -65,7 +65,7 @@ export default {
     // Stage 0 pool observation recorder — same independent waitUntil discipline:
     // its read-only RPC calls and POST failure can never affect money decisions.
     ctx.waitUntil(
-      recordPoolSnapshot(env, { scheduledAt: controller?.scheduledTime ?? Date.now() }).catch((err) =>
+      recordPoolSnapshot(env, { scheduledAt: controller?.scheduledTime }).catch((err) =>
         console.log(JSON.stringify({ tick: 'pool-snapshot-uncaught', error: String(err?.message || err) })),
       ),
     );

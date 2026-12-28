@@ -423,9 +423,46 @@ async function buildBlndQuote(server, env, simSource, claimableAmounts) {
  * @param {string} poolAddress one real pool (never max/sum across pools)
  * @returns {Promise<object>} raw observation fields
  */
-export async function readPoolObservation(env, poolAddress = env.POOL_1 || env.POOL_ADDRESS) {
-  const server = rpcServer(env);
-  const simSource = keeperKeypair(env).publicKey();
+function configuredDecimals(raw, fallback = 7) {
+  const n = Number(raw);
+  return Number.isSafeInteger(n) && n >= 0 && n <= 18 ? n : fallback;
+}
+
+function rawUnitsToBigInt(value, label) {
+  if (value == null) throw new Error(`missing ${label} result`);
+  let units;
+  if (typeof value === 'bigint') units = value;
+  else if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) throw new Error(`invalid ${label} result`);
+    units = BigInt(value);
+  } else if (typeof value === 'string' && /^\d+$/.test(value)) units = BigInt(value);
+  else throw new Error(`invalid ${label} result`);
+  if (units < 0n) throw new Error(`negative ${label} result`);
+  return units;
+}
+
+/**
+ * Read-only observation for the Stage 0 pool recorder. Every field degrades
+ * independently to null + reason so a partial tick still records what was
+ * honestly observed; missing RPC results are never coerced to zero, no state
+ * is written, and no transaction is built or submitted.
+ * @param {object} env keeper env (needs SOROBAN_RPC_URL, USDC, VAULT_ADDRESS, pool env, STELLAR_KEEPER_SECRET)
+ * @param {string} poolAddress one real pool (never max/sum across pools)
+ * @param {{server?:object, simSource?:string, simCall?:Function, getLatestLedger?:Function}} [deps] test seam
+ * @returns {Promise<object>} raw observation fields
+ */
+export async function readPoolObservation(
+  env,
+  poolAddress = env.POOL_1 || env.POOL_ADDRESS,
+  deps = {},
+) {
+  const server = deps.server ?? rpcServer(env);
+  const simSource = deps.simSource ?? keeperKeypair(env).publicKey();
+  const call =
+    deps.simCall ??
+    ((contractId, method, args = []) =>
+      simCall(server, env, simSource, contractId, method, args));
+  const latestLedger = deps.getLatestLedger ?? (() => server.getLatestLedger());
   const observation = {
     networkId: env.NETWORK_ID || 'stellar-testnet',
     poolAddress,
@@ -433,17 +470,18 @@ export async function readPoolObservation(env, poolAddress = env.POOL_1 || env.P
     utilizationBps: null,
     utilizationReason: 'utilization-read-failed',
     freeBalanceUnits: null,
-    freeBalanceDecimals: Math.max(0, Number.isSafeInteger(Number(env.USDC_DECIMALS)) ? Number(env.USDC_DECIMALS) : 7),
+    freeBalanceDecimals: configuredDecimals(env.USDC_DECIMALS),
     freeBalanceReason: 'free-balance-read-failed',
     ppsUnits: null,
-    ppsDecimals: Math.max(0, Number.isSafeInteger(Number(env.VAULT_DECIMALS)) ? Number(env.VAULT_DECIMALS) : 7),
+    ppsDecimals: configuredDecimals(env.VAULT_DECIMALS),
     ppsReason: 'pps-read-failed',
     ledgerSeq: null,
     ledgerReason: 'ledger-read-failed',
   };
 
   try {
-    const reserve = await simCall(server, env, simSource, poolAddress, 'get_reserve', [addrScVal(env.USDC)]);
+    const reserve = await call(poolAddress, 'get_reserve', [addrScVal(env.USDC)]);
+    if (reserve == null || !reserve.data) throw new Error('missing reserve result');
     const bps = utilizationBps(reserve);
     if (bps === null) {
       observation.utilizationReason = 'utilization-no-supply';
@@ -458,9 +496,8 @@ export async function readPoolObservation(env, poolAddress = env.POOL_1 || env.P
   }
 
   try {
-    const val = await simCall(server, env, simSource, env.USDC, 'balance', [addrScVal(poolAddress)]);
-    const units = BigInt(val ?? 0);
-    if (units < 0n) throw new Error('negative balance');
+    const val = await call(env.USDC, 'balance', [addrScVal(poolAddress)]);
+    const units = rawUnitsToBigInt(val, 'balance');
     observation.freeBalanceUnits = units.toString();
     observation.freeBalanceReason = null;
   } catch {
@@ -468,9 +505,8 @@ export async function readPoolObservation(env, poolAddress = env.POOL_1 || env.P
   }
 
   try {
-    const val = await simCall(server, env, simSource, env.VAULT_ADDRESS, 'price_per_share', []);
-    const units = BigInt(val ?? 0);
-    if (units < 0n) throw new Error('negative pps');
+    const val = await call(env.VAULT_ADDRESS, 'price_per_share', []);
+    const units = rawUnitsToBigInt(val, 'pps');
     observation.ppsUnits = units.toString();
     observation.ppsReason = null;
   } catch {
@@ -478,7 +514,7 @@ export async function readPoolObservation(env, poolAddress = env.POOL_1 || env.P
   }
 
   try {
-    const latest = await server.getLatestLedger();
+    const latest = await latestLedger();
     const sequence = Number(latest?.sequence);
     if (!Number.isSafeInteger(sequence) || sequence < 1) throw new Error('bad ledger');
     observation.ledgerSeq = sequence;

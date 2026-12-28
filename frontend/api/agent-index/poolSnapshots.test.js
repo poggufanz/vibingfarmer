@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -108,6 +108,16 @@ describe('validatePoolSnapshot', () => {
       CONTEXT
     )
     expect(nulls.ok).toBe(true)
+    const leap = validatePoolSnapshot(
+      {
+        ...BODY,
+        scheduledAt: '2024-02-29T00:00:00.000Z',
+        observedAt: '2024-02-29T00:00:05.000Z',
+      },
+      CONTEXT
+    )
+    expect(leap.ok).toBe(true)
+    expect(validatePoolSnapshot(BODY, { ...CONTEXT, configuredNetworkId: null }).ok).toBe(false)
   })
 
   it('rejects unknown fields, unknown pool/vault, wrong network, bad times and invalid/null-without-reason', () => {
@@ -117,18 +127,28 @@ describe('validatePoolSnapshot', () => {
       [{ ...BODY, vaultAddress: 'OTHER' }, /Unknown vault/],
       [{ ...BODY, networkId: 'stellar-mainnet' }, /Network/],
       [{ ...BODY, scheduledAt: 'yesterday' }, /time/],
+      [{ ...BODY, scheduledAt: '2026-02-30T00:00:00.000Z' }, /time/],
+      [{ ...BODY, scheduledAt: '2026-02-29T00:00:00.000Z' }, /time/],
+      [{ ...BODY, scheduledAt: '2026-13-01T00:00:00.000Z' }, /time/],
+      [{ ...BODY, observedAt: '2026-01-01T24:00:00.000Z' }, /time/],
       [{ ...BODY, observedAt: '2025-12-31T23:59:59.000Z' }, /precedes/],
       [{ ...BODY, utilizationBps: 10001 }, /utilization/],
       [{ ...BODY, utilizationBps: 1.5 }, /utilization/],
       [{ ...BODY, utilizationBps: null }, /reason/],
+      [{ ...BODY, utilizationReason: 'extra-reason' }, /must be null/],
       [{ ...BODY, freeBalanceUnits: '-1' }, /freeBalance/],
       [{ ...BODY, freeBalanceUnits: null }, /reason/],
       [{ ...BODY, freeBalanceDecimals: -1 }, /decimals/i],
       [{ ...BODY, freeBalanceDecimals: 1.5 }, /decimals/i],
+      [{ ...BODY, freeBalanceDecimals: 19 }, /decimals/i],
+      [{ ...BODY, freeBalanceReason: 'extra-reason' }, /must be null/],
       [{ ...BODY, ppsUnits: '1e7' }, /pps/],
       [{ ...BODY, ppsUnits: null }, /reason/],
+      [{ ...BODY, ppsDecimals: 19 }, /decimals/i],
+      [{ ...BODY, ppsReason: 'extra-reason' }, /must be null/],
       [{ ...BODY, ledgerSeq: 0 }, /ledger/],
       [{ ...BODY, ledgerSeq: Number.MAX_SAFE_INTEGER + 1 }, /ledger/],
+      [{ ...BODY, ledgerReason: 'extra-reason' }, /must be null/],
       [{ ...BODY, source: 'BAD SOURCE' }, /source/],
       [null, /body/],
     ]
@@ -158,6 +178,16 @@ describe('handlePoolSnapshot with real SQLite migration', () => {
           providedSecret: 's',
           store: null,
           ...CONTEXT,
+        })
+      ).toMatchObject({ status: 503 })
+      expect(
+        await handlePoolSnapshot({
+          body: BODY,
+          secret: 's',
+          providedSecret: 's',
+          store,
+          ...CONTEXT,
+          configuredNetworkId: null,
         })
       ).toMatchObject({ status: 503 })
     } finally {
@@ -254,6 +284,7 @@ describe('handlePoolSnapshot with real SQLite migration', () => {
         STELLAR_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
         STELLAR_NETWORK_ID: 'stellar-testnet',
       }
+      const rateLimitImpl = vi.fn(async () => true)
       const res = responseRecorder()
       await agentIndexRoute(
         {
@@ -264,9 +295,14 @@ describe('handlePoolSnapshot with real SQLite migration', () => {
           env,
         },
         res,
-        { rateLimitImpl: async () => true }
+        { rateLimitImpl }
       )
       expect(res.statusCode).toBe(200)
+      expect(rateLimitImpl).toHaveBeenCalledTimes(1)
+      expect(rateLimitImpl.mock.calls[0][2]).toMatchObject({
+        bucket: 'agent-index:POST pool-snapshot',
+        max: 30,
+      })
       expect(JSON.parse(res.body)).toMatchObject({ ok: true, inserted: true, duplicate: false })
       expect(sqlite.prepare('SELECT COUNT(*) count FROM pool_snapshots').get().count).toBe(1)
 
@@ -286,6 +322,44 @@ describe('handlePoolSnapshot with real SQLite migration', () => {
     } finally {
       sqlite.close()
       rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('rate limits pool-snapshot before auth/DB work and returns 429 when denied', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const { default: agentIndexRoute } = await import('../agent-index.js')
+      const env = {
+        VF_DB: db,
+        AGENT_INDEX_INGEST_SECRET: 'route-secret',
+        SOROBAN_VAULT_ADDRESS: 'CVAULT',
+        SOROBAN_POOL_ADDRESSES: 'CPOOL',
+        STELLAR_NETWORK_PASSPHRASE: 'Test SDF Network ; September 2015',
+        STELLAR_NETWORK_ID: 'stellar-testnet',
+      }
+      const denied = responseRecorder()
+      const deny = vi.fn(async (_req, res) => {
+        res.statusCode = 429
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ error: 'Too many requests' }))
+        return false
+      })
+      await agentIndexRoute(
+        {
+          method: 'POST',
+          url: 'https://app.example/api/agent-index?action=pool-snapshot',
+          headers: { authorization: 'Bearer wrong' },
+          body: BODY,
+          env,
+        },
+        denied,
+        { rateLimitImpl: deny }
+      )
+      expect(deny).toHaveBeenCalledTimes(1)
+      expect(denied.statusCode).toBe(429)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM pool_snapshots').get().c).toBe(0)
+    } finally {
+      sqlite.close()
     }
   })
 })

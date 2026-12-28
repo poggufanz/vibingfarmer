@@ -39,4 +39,21 @@ describe('scheduled wiring', () => {
     expect(mocks.decide).not.toHaveBeenCalled()
     expect(log.mock.calls.some(([line]) => String(line).includes('read-state-failed'))).toBe(true)
   })
+
+  it('logs a rejected pool recorder without rejecting waitUntil or blocking the money path', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    mocks.readState.mockResolvedValue({ idle: 0n, strategies: [] })
+    mocks.decide.mockReturnValue([])
+    mocks.syncAgentIndex.mockResolvedValue(undefined)
+    mocks.recordPoolSnapshot.mockRejectedValue(new Error('snapshot exploded'))
+    const pending = []
+    await worker.scheduled(
+      { scheduledTime: 1767225700000 },
+      { NETWORK_ID: 'stellar-testnet' },
+      { waitUntil: (p) => pending.push(p) }
+    )
+    await expect(Promise.all(pending)).resolves.toBeDefined()
+    expect(mocks.decide).toHaveBeenCalledTimes(1)
+    expect(log.mock.calls.some(([line]) => String(line).includes('pool-snapshot-uncaught'))).toBe(true)
+  })
 })

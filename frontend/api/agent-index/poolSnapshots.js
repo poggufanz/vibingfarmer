@@ -3,9 +3,10 @@
 // AGENT_INDEX_INGEST_SECRET bearer used by action=ingest).
 import { reporterAuthenticationGate } from './handler.js'
 
-const UTC_ISO = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/
+const UTC_ISO = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z$/
 const DIGITS = /^[0-9]{1,80}$/
 const CODE = /^[a-z0-9][a-z0-9-]{0,63}$/
+const MAX_DECIMALS = 18
 export const POOL_SNAPSHOT_FIELDS = Object.freeze([
   'networkId',
   'poolAddress',
@@ -26,7 +27,25 @@ export const POOL_SNAPSHOT_FIELDS = Object.freeze([
 ])
 const FIELD_SET = new Set(POOL_SNAPSHOT_FIELDS)
 
-const isUtcIso = (v) => typeof v === 'string' && UTC_ISO.test(v) && !Number.isNaN(Date.parse(v))
+const isUtcIso = (v) => {
+  if (typeof v !== 'string') return false
+  const match = UTC_ISO.exec(v)
+  if (!match) return false
+  const [, y, mo, d, h, mi, sec, ms] = match.map(Number)
+  const date = new Date(0)
+  date.setUTCFullYear(y, mo - 1, d)
+  date.setUTCHours(h, mi, sec, ms)
+  return (
+    Number.isFinite(date.getTime()) &&
+    date.getUTCFullYear() === y &&
+    date.getUTCMonth() === mo - 1 &&
+    date.getUTCDate() === d &&
+    date.getUTCHours() === h &&
+    date.getUTCMinutes() === mi &&
+    date.getUTCSeconds() === sec &&
+    date.getUTCMilliseconds() === ms
+  )
+}
 const isSafeInt = (v) => typeof v === 'number' && Number.isSafeInteger(v)
 const isCode = (v) => typeof v === 'string' && CODE.test(v)
 const isDigits = (v) => typeof v === 'string' && DIGITS.test(v)
@@ -49,10 +68,14 @@ function validateOptional(value, validate, field) {
 }
 
 function requireReasonWhenNull(value, reason, label) {
-  if (value === null && !isCode(reason)) throw new Error(`${label} reason is required when null`)
-  if (value !== null && reason != null && !isCode(reason))
-    throw new Error(`${label} reason is invalid`)
-  return value === null ? reason : null
+  if (value === null) {
+    if (!isCode(reason)) throw new Error(`${label} reason is required when null`)
+    return reason
+  }
+  if (reason !== null && reason !== undefined) {
+    throw new Error(`${label} reason must be null when value is present`)
+  }
+  return null
 }
 
 export function validatePoolSnapshot(
@@ -66,7 +89,8 @@ export function validatePoolSnapshot(
     if (!FIELD_SET.has(key)) return { ok: false, error: 'Unknown pool snapshot field' }
   }
   if (!isCode(body.networkId)) return { ok: false, error: 'Invalid networkId' }
-  if (configuredNetworkId && body.networkId !== configuredNetworkId) {
+  if (!configuredNetworkId) return { ok: false, error: 'Network is not configured' }
+  if (body.networkId !== configuredNetworkId) {
     return { ok: false, error: 'Network does not match configuration' }
   }
   if (!isText(body.poolAddress) || !knownPools.includes(body.poolAddress)) {
@@ -95,7 +119,11 @@ export function validatePoolSnapshot(
       'utilization'
     )
     const freeBalanceUnits = validateOptional(body.freeBalanceUnits, isDigits, 'freeBalanceUnits')
-    if (!isSafeInt(body.freeBalanceDecimals) || body.freeBalanceDecimals < 0) {
+    if (
+      body.freeBalanceDecimals < 0 ||
+      body.freeBalanceDecimals > MAX_DECIMALS ||
+      !isSafeInt(body.freeBalanceDecimals)
+    ) {
       throw new Error('freeBalanceDecimals is invalid')
     }
     const freeBalanceReason = requireReasonWhenNull(
@@ -104,7 +132,7 @@ export function validatePoolSnapshot(
       'freeBalance'
     )
     const ppsUnits = validateOptional(body.ppsUnits, isDigits, 'ppsUnits')
-    if (!isSafeInt(body.ppsDecimals) || body.ppsDecimals < 0) {
+    if (body.ppsDecimals < 0 || body.ppsDecimals > MAX_DECIMALS || !isSafeInt(body.ppsDecimals)) {
       throw new Error('ppsDecimals is invalid')
     }
     const ppsReason = requireReasonWhenNull(ppsUnits, body.ppsReason ?? null, 'pps')
@@ -183,7 +211,7 @@ export async function handlePoolSnapshot({
   if (!store) {
     return { status: 503, body: { error: 'Pool snapshot store unavailable', configured: false } }
   }
-  if (!knownPools.length || !knownVaults.length) {
+  if (!knownPools.length || !knownVaults.length || !configuredNetworkId) {
     return { status: 503, body: { error: 'Pool snapshot validation is not configured' } }
   }
   const validated = validatePoolSnapshot(body, {

@@ -510,6 +510,11 @@ export default async function handler(req, res, { rateLimitImpl = durableRateLim
   // shared cache can neither serve nor poison a write acknowledgement.
   if (req.method !== 'GET') res.setHeader('Cache-Control', 'no-store')
 
+  // Cross-chain actions are durably limited before reporter authentication, RPC construction, or
+  // any D1 business-store work. Unknown actions remain outside this policy and return 404 below.
+  const crossPolicy = resolveAgentIndexCrossLimit({ method: req.method, action })
+  if (crossPolicy && !(await rateLimitImpl(req, res, crossPolicy))) return
+
   if (req.method === 'POST' && action === 'pool-snapshot') {
     const store = req.env?.VF_DB ? createPoolSnapshotStore(req.env.VF_DB) : null
     const out = await handlePoolSnapshot({
@@ -523,11 +528,6 @@ export default async function handler(req, res, { rateLimitImpl = durableRateLim
     })
     return json(res, out.status, out.body)
   }
-
-  // Cross-chain actions are durably limited before reporter authentication, RPC construction, or
-  // any D1 business-store work. Unknown actions remain outside this policy and return 404 below.
-  const crossPolicy = resolveAgentIndexCrossLimit({ method: req.method, action })
-  if (crossPolicy && !(await rateLimitImpl(req, res, crossPolicy))) return
 
   if (req.method === 'GET' && action === 'pnl') {
     res.setHeader('Access-Control-Allow-Origin', '*')

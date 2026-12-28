@@ -16,15 +16,49 @@ function poolList(env) {
   return [...new Set([env?.POOL_1, env?.POOL_2].filter((p) => typeof p === 'string' && p))];
 }
 
-function utcIso(value) {
-  try {
-    return new Date(value).toISOString();
-  } catch {
-    return new Date().toISOString();
-  }
+const UTC_ISO_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z$/;
+
+function validUtcIsoString(value) {
+  const match = UTC_ISO_RE.exec(value);
+  if (!match) return false;
+  const [, y, mo, d, h, mi, sec, ms] = match.map(Number);
+  const date = new Date(0);
+  date.setUTCFullYear(y, mo - 1, d);
+  date.setUTCHours(h, mi, sec, ms);
+  return (
+    Number.isFinite(date.getTime()) &&
+    date.getUTCFullYear() === y &&
+    date.getUTCMonth() === mo - 1 &&
+    date.getUTCDate() === d &&
+    date.getUTCHours() === h &&
+    date.getUTCMinutes() === mi &&
+    date.getUTCSeconds() === sec &&
+    date.getUTCMilliseconds() === ms
+  );
 }
 
-/** Pure body builder from env + raw observation. */
+export function utcIso(value, field = 'timestamp') {
+  if (value === undefined || value === null || value === '') {
+    throw new Error(`missing ${field}`);
+  }
+  if (typeof value === 'string') {
+    if (!validUtcIsoString(value)) throw new Error(`invalid ${field}`);
+    return value;
+  }
+  if (value instanceof Date) {
+    if (!Number.isFinite(value.getTime())) throw new Error(`invalid ${field}`);
+    return value.toISOString();
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error(`invalid ${field}`);
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) throw new Error(`invalid ${field}`);
+    return date.toISOString();
+  }
+  throw new Error(`invalid ${field}`);
+}
+
+/** Pure body builder from env + raw observation. Invalid times throw rather than being replaced with now. */
 export function buildPoolSnapshotBody(env, observation, { scheduledAt, observedAt }) {
   const freeDecimals = Number.isSafeInteger(observation.freeBalanceDecimals)
     ? observation.freeBalanceDecimals
@@ -32,12 +66,17 @@ export function buildPoolSnapshotBody(env, observation, { scheduledAt, observedA
   const ppsDecimals = Number.isSafeInteger(observation.ppsDecimals)
     ? observation.ppsDecimals
     : Math.max(0, Number.isSafeInteger(Number(env.VAULT_DECIMALS)) ? Number(env.VAULT_DECIMALS) : 7);
+  const scheduledIso = utcIso(scheduledAt, 'scheduledAt');
+  const observedIso = utcIso(observedAt, 'observedAt');
+  if (Date.parse(observedIso) < Date.parse(scheduledIso)) {
+    throw new Error('observedAt precedes scheduledAt');
+  }
   return {
     networkId: observation.networkId || env.NETWORK_ID || 'stellar-testnet',
     poolAddress: observation.poolAddress || env.POOL_1,
     vaultAddress: observation.vaultAddress || env.VAULT_ADDRESS,
-    scheduledAt: utcIso(scheduledAt),
-    observedAt: utcIso(observedAt),
+    scheduledAt: scheduledIso,
+    observedAt: observedIso,
     source: observation.source || 'keeper-cron',
     utilizationBps: observation.utilizationBps ?? null,
     utilizationReason: observation.utilizationBps == null ? observation.utilizationReason || 'utilization-unavailable' : null,
@@ -74,11 +113,29 @@ export async function recordPoolSnapshot(
     log({ tick: 'pool-snapshot-skip', reason: 'no-pool' });
     return;
   }
-  const tickTime = scheduledAt ?? now();
+  let tickTime;
+  try {
+    tickTime = utcIso(scheduledAt, 'scheduledAt');
+  } catch (err) {
+    log({
+      tick: 'pool-snapshot-invalid-time',
+      field: 'scheduledAt',
+      error: String(err?.message || err),
+    });
+    return;
+  }
   for (const pool of configuredPools) {
     let observation;
+    let readTimer;
     try {
-      observation = await readObservation(env, pool);
+      const readPromise = Promise.resolve().then(() => readObservation(env, pool));
+      const readTimeout = new Promise((_, reject) => {
+        readTimer = setTimeout(
+          () => reject(new Error('pool snapshot read timed out')),
+          timeoutMs,
+        );
+      });
+      observation = await Promise.race([readPromise, readTimeout]);
     } catch (err) {
       log({
         tick: 'pool-snapshot-read-failed',
@@ -86,11 +143,23 @@ export async function recordPoolSnapshot(
         error: String(err?.message || err),
       });
       continue;
+    } finally {
+      if (readTimer) clearTimeout(readTimer);
     }
-    const body = buildPoolSnapshotBody(env, observation || {}, {
-      scheduledAt: tickTime,
-      observedAt: now(),
-    });
+    let body;
+    try {
+      body = buildPoolSnapshotBody(env, observation || {}, {
+        scheduledAt: tickTime,
+        observedAt: now(),
+      });
+    } catch (err) {
+      log({
+        tick: 'pool-snapshot-invalid-time',
+        pool,
+        error: String(err?.message || err),
+      });
+      continue;
+    }
     const controller = new AbortController();
     let timer;
     try {

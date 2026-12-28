@@ -159,3 +159,72 @@ describe('recordPoolSnapshot', () => {
     expect(logs.some((l) => l.tick === 'pool-snapshot-recorded' && l.pool === 'P2')).toBe(true)
   })
 })
+
+describe('pool snapshot times and read timeout', () => {
+  it('rejects missing, malformed, calendar-invalid, and backwards timestamps instead of substituting now', () => {
+    const base = observation()
+    expect(() =>
+      buildPoolSnapshotBody(ENV, base, { scheduledAt: undefined, observedAt: NOW() })
+    ).toThrow(/scheduledAt/)
+    expect(() =>
+      buildPoolSnapshotBody(ENV, base, { scheduledAt: SCHEDULED, observedAt: 'not-a-date' })
+    ).toThrow(/observedAt/)
+    expect(() =>
+      buildPoolSnapshotBody(ENV, base, {
+        scheduledAt: '2026-02-30T00:00:00.000Z',
+        observedAt: NOW(),
+      })
+    ).toThrow(/scheduledAt/)
+    expect(() =>
+      buildPoolSnapshotBody(ENV, base, {
+        scheduledAt: SCHEDULED,
+        observedAt: '2025-12-31T23:59:59.000Z',
+      })
+    ).toThrow(/precedes/)
+    expect(() =>
+      buildPoolSnapshotBody(ENV, base, {
+        scheduledAt: '2024-02-29T00:00:00.000Z',
+        observedAt: '2024-02-29T00:00:05.000Z',
+      })
+    ).not.toThrow()
+  })
+
+  it('logs invalid scheduledAt and invalid observedAt and sends no request', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const fetchImpl = vi.fn()
+    const read = vi.fn(async () => observation())
+    await recordPoolSnapshot(ENV, { fetchImpl, readObservation: read, scheduledAt: undefined, now: NOW })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(parseLogs(log)[0]).toMatchObject({ tick: 'pool-snapshot-invalid-time', field: 'scheduledAt' })
+    log.mockClear()
+    await recordPoolSnapshot(ENV, {
+      fetchImpl,
+      readObservation: read,
+      scheduledAt: SCHEDULED,
+      now: () => 'not-a-date',
+    })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(parseLogs(log)[0]).toMatchObject({ tick: 'pool-snapshot-invalid-time', pool: 'CPOOL' })
+  })
+
+  it('times out a slow observation read, logs it, and never posts', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const fetchImpl = vi.fn()
+    const readObservation = vi.fn(() => new Promise(() => {}))
+    await expect(
+      recordPoolSnapshot(ENV, {
+        fetchImpl,
+        readObservation,
+        scheduledAt: SCHEDULED,
+        now: NOW,
+        timeoutMs: 10,
+      })
+    ).resolves.toBeUndefined()
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(parseLogs(log)[0]).toMatchObject({
+      tick: 'pool-snapshot-read-failed',
+      error: expect.stringMatching(/timed out/),
+    })
+  })
+})
