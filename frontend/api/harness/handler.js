@@ -310,11 +310,31 @@ function parsedMeasurementRow(row) {
   return { measurement, privateMeasurement }
 }
 
+function assessmentCasesFromPrivate(privateMeasurement) {
+  return Object.entries(privateMeasurement.cases).map(([id, c]) => ({
+    id,
+    assessmentStatus: c.assessmentStatus === 'assessed' ? 'assessed' : 'not_assessed',
+  }))
+}
+
 function verdictFromRow(row) {
   if (!row) return null
   const parsed = parseJson(row.verdict_json)
   if (!parsed) return null
   return parsed
+}
+
+
+function validatedStoredVerdict(row, { measurement, privateMeasurement, descriptor }) {
+  return (
+    verdictFromRow(row) ||
+    computeVerdict({
+      measurement,
+      privateMeasurement,
+      baseline: descriptor,
+      gateVersion: ARENA_GATE_VERSION,
+    })
+  )
 }
 
 function combineResult(measurement, verdict, verdictStatus) {
@@ -497,30 +517,33 @@ export async function handleArenaProve({
     costTokens = evaluation.costTokens
   }
 
-  let descriptor
-  try {
-    descriptor = await resolveBaselineDescriptor({
-      store,
-      owner,
-      mode,
-      modelId,
-      candidateDigest: digest,
-      casesDigest,
-      cases: casesList,
-    })
-  } catch {
-    return { status: 503, body: { error: 'Harness store unavailable' } }
-  }
-  const verdict = computeVerdict({
-    measurement,
-    privateMeasurement,
-    baseline: descriptor,
-    gateVersion: ARENA_GATE_VERSION,
-  })
   const createdAt = new Date(now).toISOString()
+  let saved = null
+  let localVerdict = null
+  let currentRow = existingRow
 
-  let caseRows = null
   if (!existingRow) {
+    let localDescriptor
+    try {
+      localDescriptor = await resolveBaselineDescriptor({
+        store,
+        owner,
+        mode,
+        modelId,
+        candidateDigest: digest,
+        casesDigest,
+        cases: assessmentCasesFromPrivate(privateMeasurement),
+      })
+    } catch {
+      return { status: 503, body: { error: 'Harness store unavailable' } }
+    }
+    localVerdict = computeVerdict({
+      measurement,
+      privateMeasurement,
+      baseline: localDescriptor,
+      gateVersion: ARENA_GATE_VERSION,
+    })
+    let caseRows = null
     try {
       caseRows = await Promise.all(
         casesList.map(async (arenaCase) => ({
@@ -534,7 +557,6 @@ export async function handleArenaProve({
     } catch {
       return { status: 500, body: { error: 'Arena cases unavailable' } }
     }
-    let saved
     try {
       saved = await store.saveMeasurementAndVerdict({
         owner,
@@ -548,14 +570,13 @@ export async function handleArenaProve({
         privateResultJson: JSON.stringify(privateMeasurement),
         costTokens,
         casesRows: caseRows,
-        verdict,
+        verdict: localVerdict,
         createdAt,
       })
     } catch {
       return { status: 503, body: { error: 'Harness store unavailable' } }
     }
     // A racing identical request may have inserted the same deterministic tuple first.
-    let currentRow = null
     try {
       currentRow = await store.getMeasurementByKey({
         owner,
@@ -577,8 +598,66 @@ export async function handleArenaProve({
     measurement = hydrated.measurement
     privateMeasurement = hydrated.privateMeasurement
     arenaId = currentRow.arena_id
-    let storedVerdictRow = null
+  }
+
+  // Resolve the baseline and any verdict only from the hydrated immutable winner.
+  // A losing local measurement never persists or supplies a verdict.
+  let descriptor
+  try {
+    descriptor = await resolveBaselineDescriptor({
+      store,
+      owner,
+      mode: currentRow.mode,
+      modelId: currentRow.model_id,
+      candidateDigest: currentRow.playbook_digest,
+      casesDigest: currentRow.cases_digest,
+      cases: assessmentCasesFromPrivate(privateMeasurement),
+    })
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  let storedVerdictRow = null
+  try {
+    storedVerdictRow = await store.getVerdictByKey({
+      arenaId,
+      comparatorRef: descriptor.comparatorRef,
+      gateVersion: ARENA_GATE_VERSION,
+    })
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  let currentVerdict = null
+  let verdictInserted = false
+  if (storedVerdictRow) {
+    currentVerdict = validatedStoredVerdict(storedVerdictRow, {
+      measurement,
+      privateMeasurement,
+      descriptor,
+    })
+    if (!currentVerdict) return { status: 500, body: { error: 'Stored arena result is invalid' } }
+    verdictInserted = Boolean(
+      saved?.verdictInserted &&
+      localVerdict &&
+      localVerdict.comparatorRef === descriptor.comparatorRef &&
+      localVerdict.comparatorDigest === descriptor.comparatorDigest &&
+      localVerdict.gateVersion === ARENA_GATE_VERSION
+    )
+  } else {
+    const computed = computeVerdict({
+      measurement,
+      privateMeasurement,
+      baseline: descriptor,
+      gateVersion: ARENA_GATE_VERSION,
+    })
+    let savedVerdict
     try {
+      savedVerdict = await store.saveVerdict({
+        owner,
+        arenaId,
+        verdict: computed,
+        createdAt,
+      })
+      verdictInserted = savedVerdict.verdictInserted
       storedVerdictRow = await store.getVerdictByKey({
         arenaId,
         comparatorRef: descriptor.comparatorRef,
@@ -587,57 +666,18 @@ export async function handleArenaProve({
     } catch {
       return { status: 503, body: { error: 'Harness store unavailable' } }
     }
-    const currentVerdict =
-      verdictFromRow(storedVerdictRow) ||
-      computeVerdict({
-        measurement,
-        privateMeasurement,
-        baseline: descriptor,
-        gateVersion: ARENA_GATE_VERSION,
-      })
-    return {
-      status: 202,
-      body: responseBody(currentRow, measurement, currentVerdict, 'current', {
-        idempotent: !saved.measurementInserted,
-        verdict_inserted: saved.verdictInserted,
-      }),
-    }
-  }
-
-  // Existing immutable measurement: never recompute it. Verdicts are keyed by
-  // (arena_id, comparator_ref, gate_version); append one only when no verdict
-  // exists for the current comparator/gate. Returning to a previously seen
-  // comparator reuses its append-only verdict row.
-  let storedVerdictRow = null
-  let verdictInserted = false
-  try {
-    storedVerdictRow = await store.getVerdictByKey({
-      arenaId,
-      comparatorRef: descriptor.comparatorRef,
-      gateVersion: ARENA_GATE_VERSION,
+    if (!storedVerdictRow) return { status: 503, body: { error: 'Harness store unavailable' } }
+    currentVerdict = validatedStoredVerdict(storedVerdictRow, {
+      measurement,
+      privateMeasurement,
+      descriptor,
     })
-    if (!storedVerdictRow) {
-      const saved = await store.saveVerdict({
-        owner,
-        arenaId,
-        verdict,
-        createdAt,
-      })
-      verdictInserted = saved.verdictInserted
-      storedVerdictRow = await store.getVerdictByKey({
-        arenaId,
-        comparatorRef: descriptor.comparatorRef,
-        gateVersion: ARENA_GATE_VERSION,
-      })
-    }
-  } catch {
-    return { status: 503, body: { error: 'Harness store unavailable' } }
+    if (!currentVerdict) return { status: 500, body: { error: 'Stored arena result is invalid' } }
   }
-  const currentVerdict = verdictFromRow(storedVerdictRow) || verdict
   return {
     status: 202,
-    body: responseBody(existingRow, measurement, currentVerdict, 'current', {
-      idempotent: true,
+    body: responseBody(currentRow, measurement, currentVerdict, 'current', {
+      idempotent: existingRow ? true : !saved.measurementInserted,
       verdict_inserted: verdictInserted,
     }),
   }

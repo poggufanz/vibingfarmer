@@ -1792,6 +1792,230 @@ describe('D1 additive migration 0014, constraints, rollback, race, and corrupt r
     }
   })
 
+  it('eliminates losing race verdicts when baseline P0 is measured mid-flight and reuses winner results', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'vf-harness-race-baseline-'))
+    const sqliteA = new DatabaseSync(join(directory, 'harness.sqlite'))
+    const sqliteB = new DatabaseSync(join(directory, 'harness.sqlite'))
+    let releaseResolve
+    try {
+      sqliteA.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
+      applyFiles(sqliteA, MIGRATIONS)
+      sqliteB.exec('PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;')
+      const baseStoreA = createHarnessStore(sqliteD1(sqliteA))
+      const storeB = createHarnessStore(sqliteD1(sqliteB))
+      const dbRead = sqliteD1(sqliteA)
+      const sub = 'GRACEBASELINEOWNER'
+      const token = await tokenFor(sub)
+      const p0 = await compileFor(sub, dbRead, { name: 'Race baseline P0' })
+      const p1 = await compileFor(sub, dbRead, { name: 'Race candidate P1' })
+      seedStatus(sqliteA, sub, p0.digest, 'with-model', 'approved')
+
+      const makeAdapter = (label, action, costTokens) => ({
+        id: 'race-model-v1',
+        mock: false,
+        label,
+        tokensPerCall: costTokens,
+        async propose({ caseView }) {
+          return {
+            action: caseView.evidence.news.status === 'known' ? action : 'hold',
+            costTokens,
+          }
+        },
+      })
+      const adapterP0 = makeAdapter('race p0', 'hold', 10)
+      const adapterA = makeAdapter('race A', 'hold', 11)
+      const adapterB = makeAdapter('race B', 'act', 27)
+      const nowP0 = 1_700_100_000_000
+      const nowB = 1_700_100_001_000
+      const nowA = 1_700_100_009_000
+      const nowC = 1_700_100_010_000
+      const nowD = 1_700_100_011_000
+
+      let aPausedResolve
+      const aPaused = new Promise((resolve) => {
+        aPausedResolve = resolve
+      })
+      const releaseA = new Promise((resolve) => {
+        releaseResolve = resolve
+      })
+      let pausedForP1 = false
+      const storeA = {
+        ...baseStoreA,
+        async saveMeasurementAndVerdict(args) {
+          if (args.playbookDigest === p1.digest && !pausedForP1) {
+            pausedForP1 = true
+            aPausedResolve()
+            await releaseA
+          }
+          return baseStoreA.saveMeasurementAndVerdict(args)
+        },
+      }
+
+      const proofA = handleArenaProve({
+        owner: sub,
+        digest: p1.digest,
+        body: { mode: 'with-model' },
+        store: storeA,
+        modelAdapter: adapterA,
+        now: nowA,
+      })
+      await aPaused
+
+      const p0Proof = await handleArenaProve({
+        owner: sub,
+        digest: p0.digest,
+        body: { mode: 'with-model' },
+        store: baseStoreA,
+        modelAdapter: adapterP0,
+        now: nowP0,
+      })
+      expect(p0Proof.status).toBe(202)
+      const p0Arena = p0Proof.body.arena_id
+      const bProof = await handleArenaProve({
+        owner: sub,
+        digest: p1.digest,
+        body: { mode: 'with-model' },
+        store: storeB,
+        modelAdapter: adapterB,
+        now: nowB,
+      })
+      expect(bProof.status).toBe(202)
+      expect(bProof.body.verdict.comparatorRef).toBe(p0Arena)
+      expect(bProof.body.verdict.baselineComparable).toBe(true)
+      releaseResolve()
+      const aProof = await proofA
+      expect(aProof.status).toBe(202)
+      expect(aProof.body.arena_id).toBe(bProof.body.arena_id)
+      const arenaId = bProof.body.arena_id
+
+      const storedRow = sqliteA
+        .prepare('SELECT * FROM arena_results WHERE arena_id = ?')
+        .get(arenaId)
+      const storedPublic = JSON.parse(storedRow.result_json)
+      expect(storedPublic.generatedAt).toBe(new Date(nowB).toISOString())
+      expect(aProof.body.result).toEqual(bProof.body.result)
+      expect(aProof.body.verdict).toEqual(bProof.body.verdict)
+      expect(aProof.body.verdict.evaluatedAt).toBe(storedPublic.generatedAt)
+      expect(aProof.body.result.generatedAt).not.toBe(new Date(nowA).toISOString())
+      expect(
+        sqliteA
+          .prepare('SELECT COUNT(*) c FROM arena_results WHERE playbook_digest=?')
+          .get(p1.digest).c
+      ).toBe(1)
+      const verdictRows = sqliteA
+        .prepare(
+          'SELECT comparator_ref, verdict_json FROM arena_verdicts WHERE arena_id=? ORDER BY id'
+        )
+        .all(arenaId)
+      expect(verdictRows.map((r) => r.comparator_ref)).toEqual([p0Arena])
+      expect(JSON.stringify(verdictRows)).not.toContain(new Date(nowA).toISOString())
+      expect(verdictRows[0].verdict_json).not.toContain('"costTokens":11')
+
+      const get = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${arenaId}`,
+        token,
+        db: dbRead,
+      })
+      expect(get.status).toBe(200)
+      expect(get.json.verdict_status).toBe('current')
+      expect(get.json.result).toEqual(aProof.body.result)
+      expect(get.json.verdict).toEqual(aProof.body.verdict)
+      const verdictCountAfterRace = sqliteA
+        .prepare('SELECT COUNT(*) c FROM arena_verdicts WHERE arena_id=?')
+        .get(arenaId).c
+
+      // Re-proving the same tuple reuses the winning immutable measurement and verdict.
+      const idempotent = await handleArenaProve({
+        owner: sub,
+        digest: p1.digest,
+        body: { mode: 'with-model' },
+        store: baseStoreA,
+        modelAdapter: adapterB,
+        now: nowC,
+      })
+      expect(idempotent.status).toBe(202)
+      expect(idempotent.body.arena_id).toBe(arenaId)
+      expect(idempotent.body.idempotent).toBe(true)
+      expect(idempotent.body.verdict_inserted).toBe(false)
+      expect(idempotent.body.result).toEqual(bProof.body.result)
+      expect(idempotent.body.verdict).toEqual(bProof.body.verdict)
+
+      // Revoke the active baseline: GET needs re-comparison without writes, then a new
+      // comparator verdict is persisted from the immutable winner measurement.
+      seedStatus(sqliteA, sub, p0.digest, 'with-model', 'revoked')
+      const staleGet = await callRoute({
+        method: 'GET',
+        url: `/api/harness/arena/${arenaId}`,
+        token,
+        db: dbRead,
+      })
+      expect(staleGet.status).toBe(200)
+      expect(staleGet.json).toMatchObject({
+        verdict_status: 'needs_recomparison',
+        eligible: false,
+        verdict: null,
+      })
+      expect(
+        sqliteA.prepare('SELECT COUNT(*) c FROM arena_verdicts WHERE arena_id=?').get(arenaId).c
+      ).toBe(verdictCountAfterRace)
+      const newComparator = await handleArenaProve({
+        owner: sub,
+        digest: p1.digest,
+        body: { mode: 'with-model' },
+        store: baseStoreA,
+        modelAdapter: adapterB,
+        now: nowD,
+      })
+      expect(newComparator.status).toBe(202)
+      expect(newComparator.body.arena_id).toBe(arenaId)
+      expect(newComparator.body.idempotent).toBe(true)
+      expect(newComparator.body.verdict_inserted).toBe(true)
+      expect(newComparator.body.verdict.comparatorRef).toBe('initial')
+      expect(newComparator.body.result.generatedAt).toBe(storedPublic.generatedAt)
+      expect(newComparator.body.result.participants).toEqual(bProof.body.result.participants)
+      expect(newComparator.body.result.cases).toEqual(bProof.body.result.cases)
+      expect(newComparator.body.verdict.evaluatedAt).toBe(storedPublic.generatedAt)
+      expect(
+        sqliteA
+          .prepare('SELECT comparator_ref FROM arena_verdicts WHERE arena_id=? ORDER BY id')
+          .all(arenaId)
+          .map((r) => r.comparator_ref)
+      ).toEqual([p0Arena, 'initial'])
+
+      // Re-approving P0 reuses the old applicable verdict without another write.
+      seedStatus(sqliteA, sub, p0.digest, 'with-model', 'approved')
+      const verdictCountBeforeReuse = sqliteA
+        .prepare('SELECT COUNT(*) c FROM arena_verdicts WHERE arena_id=?')
+        .get(arenaId).c
+      const reused = await handleArenaProve({
+        owner: sub,
+        digest: p1.digest,
+        body: { mode: 'with-model' },
+        store: baseStoreA,
+        modelAdapter: adapterB,
+        now: nowD + 1,
+      })
+      expect(reused.status).toBe(202)
+      expect(reused.body.arena_id).toBe(arenaId)
+      expect(reused.body.idempotent).toBe(true)
+      expect(reused.body.verdict_inserted).toBe(false)
+      expect(reused.body.result).toEqual(bProof.body.result)
+      expect(reused.body.verdict).toEqual(bProof.body.verdict)
+      expect(
+        sqliteA.prepare('SELECT COUNT(*) c FROM arena_verdicts WHERE arena_id=?').get(arenaId).c
+      ).toBe(verdictCountBeforeReuse)
+      expect(
+        sqliteA.prepare('SELECT COUNT(*) c FROM playbook_status_events WHERE owner=?').get(sub).c
+      ).toBe(5)
+    } finally {
+      releaseResolve?.()
+      sqliteB.close()
+      sqliteA.close()
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('fails closed on corrupted JSON and semantically mismatched stored measurements without writing', async () => {
     const { sqlite, db } = freshDb()
     try {
@@ -1891,4 +2115,6 @@ describe('D1 additive migration 0014, constraints, rollback, race, and corrupt r
       sqlite.close()
     }
   })
+
+
 })

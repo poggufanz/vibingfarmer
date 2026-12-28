@@ -9,28 +9,43 @@ export function createHarnessStore(db) {
   const measurementColumns = `owner, arena_id, playbook_digest, cases_digest, arena_version, mode,
     model_id, status, result_json, private_result_json, cost_tokens, created_at`
 
-  function verdictStatement(verdict, owner, arenaId, createdAt) {
+  function verdictStatement(verdict, owner, arenaId, createdAt, { onlyAfterInsert = false } = {}) {
+    const args = [
+      arenaId,
+      owner,
+      verdict.comparatorRef,
+      verdict.comparatorDigest ?? null,
+      verdict.gateVersion,
+      verdict.eligible ? 1 : 0,
+      verdict.reasonCode,
+      JSON.stringify(verdict.reasonCodes || []),
+      JSON.stringify(verdict),
+      verdict.syntheticCaseCount || 0,
+      verdict.recordedCaseCount || 0,
+      verdict.notAssessedCaseCount || 0,
+      createdAt,
+    ]
+    if (onlyAfterInsert) {
+      // Same D1 batch/transaction: SQLite changes() is 1 only when the immediately
+      // preceding arena_results INSERT OR IGNORE won the immutable measurement race.
+      // A losing request therefore cannot persist a verdict from its local data.
+      return bound(
+        `INSERT OR IGNORE INTO arena_verdicts
+           (arena_id, owner, comparator_ref, comparator_digest, gate_version,
+            eligible, reason_code, reason_codes_json, verdict_json,
+            synthetic_case_count, recorded_case_count, not_assessed_case_count, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE changes() = 1`,
+        args
+      )
+    }
     return bound(
       `INSERT OR IGNORE INTO arena_verdicts
          (arena_id, owner, comparator_ref, comparator_digest, gate_version,
           eligible, reason_code, reason_codes_json, verdict_json,
           synthetic_case_count, recorded_case_count, not_assessed_case_count, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        arenaId,
-        owner,
-        verdict.comparatorRef,
-        verdict.comparatorDigest ?? null,
-        verdict.gateVersion,
-        verdict.eligible ? 1 : 0,
-        verdict.reasonCode,
-        JSON.stringify(verdict.reasonCodes || []),
-        JSON.stringify(verdict),
-        verdict.syntheticCaseCount || 0,
-        verdict.recordedCaseCount || 0,
-        verdict.notAssessedCaseCount || 0,
-        createdAt,
-      ]
+      args
     )
   }
 
@@ -231,7 +246,9 @@ export function createHarnessStore(db) {
         )
       )
       const verdictIndex = statements.length
-      statements.push(verdictStatement(verdict, owner, arenaId, createdAt))
+      statements.push(
+        verdictStatement(verdict, owner, arenaId, createdAt, { onlyAfterInsert: true })
+      )
       const results = await db.batch(statements)
       return {
         measurementInserted: Number(results?.[measurementIndex]?.meta?.changes || 0) === 1,
