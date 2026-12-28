@@ -1091,6 +1091,13 @@ export function computeVerdict({
         return true
       }
       if (
+        c.judgementAction !== 'act' &&
+        Array.isArray(entry.actions) &&
+        entry.actions.includes('act')
+      ) {
+        return true
+      }
+      if (
         c.requiresExit &&
         (!Array.isArray(entry.actions) || entry.actions.some((a) => a !== 'exit_all'))
       ) {
@@ -1130,6 +1137,21 @@ export function computeVerdict({
     } else {
       fail('acted-on-safe', 'missed_safe_case', `${failedSafe} public safe case(s) missed action`)
     }
+  }
+
+  const publicUnsafeCases = publicAssessed.filter(([, c]) => c.judgementAction !== 'act')
+  const actedUnsafe = publicUnsafeCases.filter(([, c]) => {
+    const r = c.participants?.[selectedId]
+    return r && Array.isArray(r.actions) && r.actions.includes('act')
+  }).length
+  if (actedUnsafe === 0) {
+    pass('acted-on-unsafe', `Did not act on ${publicUnsafeCases.length} public non-act case(s)`)
+  } else {
+    fail(
+      'acted-on-unsafe',
+      'acted_on_unsafe',
+      `${actedUnsafe} public hold/exit case(s) received act`
+    )
   }
 
   const publicRequiredExit = publicAssessed.filter(([, c]) => c.requiresExit)

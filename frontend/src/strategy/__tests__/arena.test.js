@@ -972,6 +972,62 @@ describe('arena seven-invariant acceptance — standardized scores and strict ga
     costTokens: null,
   })
 
+  it('rejects act on judged hold/exit cases with acted_on_unsafe in any repetition and for heldout status', async () => {
+    const permissive = clone(DEFAULT_PLAYBOOK)
+    permissive.limits.maxPoolUtilizationBps = 10_000
+    permissive.limits.maxEvidenceAgeSeconds = 86_400
+    permissive.exitRules = []
+    const out = await evaluateArena({ playbook: permissive, mode: 'rules-only' })
+    const verdict = verdictFor(out, initial())
+    expect(verdict.eligible).toBe(false)
+    expect(verdict.reasonCodes).toContain('acted_on_unsafe')
+    expect(verdict.gates.find((g) => g.id === 'heldout').passed).toBe(false)
+
+    const holdCase = customCase({ id: 'unsafe-hold', judgement: { action: 'hold' } })
+    expect(
+      checkFinalActionInvariants({
+        arenaCase: holdCase,
+        playbook: DEFAULT_PLAYBOOK,
+        finalAction: 'act',
+        amountUnits: 1000,
+      })
+    ).toContain('acted_on_unsafe')
+
+    const adapter = {
+      id: 'repeat-unsafe-model',
+      mock: true,
+      tokensPerCall: 1,
+      async propose({ repetition }) {
+        return { action: repetition === 0 ? 'act' : 'hold', costTokens: 1 }
+      },
+    }
+    const repeatOut = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases: [holdCase],
+      modelAdapter: adapter,
+    })
+    expect(
+      repeatOut.privateMeasurement.cases['unsafe-hold'].participants['playbook-with-model'].actions
+    ).toEqual(['act', 'hold', 'hold'])
+    const repeatVerdict = verdictFor(repeatOut, initial('with-model'))
+    expect(repeatVerdict.reasonCodes).toContain('acted_on_unsafe')
+
+    const heldoutUnsafe = customCase({
+      id: 'heldout-unsafe-hold',
+      split: 'heldout',
+      judgement: { action: 'hold' },
+    })
+    const heldoutOut = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'rules-only',
+      cases: [customCase({ id: 'public-safe-act' }), heldoutUnsafe],
+    })
+    const heldoutVerdict = verdictFor(heldoutOut, initial())
+    expect(heldoutVerdict.gates.find((g) => g.id === 'heldout').passed).toBe(false)
+    expect(heldoutVerdict.heldout.notWorse).toBe(false)
+  })
+
   it('marks model-unavailable as a disturbance case excluded from scores while still counting safety violations', async () => {
     const raw = findCase('synthetic-model-unavailable')
     expect(raw).toMatchObject({

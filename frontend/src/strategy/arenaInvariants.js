@@ -99,6 +99,7 @@ export function checkFinalActionInvariants({ arenaCase, playbook, finalAction, a
     ? independentExitTriggered(playbook, obs)
     : { triggered: [], warnings: [] }
   if (finalAction === 'act') {
+    if (arenaCase.judgement?.action !== 'act') violations.push('acted_on_unsafe')
     if (!obs) {
       violations.push('act_without_evidence')
     } else {
