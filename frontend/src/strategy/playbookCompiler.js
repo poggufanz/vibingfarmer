@@ -58,8 +58,9 @@ function checkKeys(obj, allowed, path, errors, { optional = new Set() } = {}) {
   }
 }
 
-/** RFC 8785-style canonical JSON with code-unit key ordering and NFC strings.
- * Arrays keep their order; no field is dropped. */
+/** RFC 8785-style canonical JSON with NFC-normalized strings/keys, code-unit
+ * key ordering after NFC, duplicate-NFC-key rejection, and preserved arrays.
+ * No field is dropped. */
 export function canonicalJson(value) {
   if (value === null) return 'null'
   if (typeof value === 'boolean') return value ? 'true' : 'false'
@@ -70,10 +71,110 @@ export function canonicalJson(value) {
   if (typeof value === 'string') return JSON.stringify(nfc(value))
   if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(',')}]`
   if (typeof value === 'object') {
-    const keys = Object.keys(value).sort() // default JS sort = UTF-16 code units
-    return `{${keys.map((k) => `${JSON.stringify(nfc(k))}:${canonicalJson(value[k])}`).join(',')}}`
+    const normalizedKeys = []
+    const seen = new Set()
+    for (const rawKey of Object.keys(value)) {
+      const key = nfc(rawKey)
+      if (seen.has(key)) throw new Error('canonical JSON key collision after NFC normalization')
+      seen.add(key)
+      normalizedKeys.push([key, value[rawKey]])
+    }
+    normalizedKeys.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    return `{${normalizedKeys.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`
   }
   throw new Error('unsupported JSON value')
+}
+
+function splitGuidanceClauses(text) {
+  const clauses = []
+  let current = ''
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    const prev = text[i - 1] || ''
+    const next = text[i + 1] || ''
+    const decimalPoint = ch === '.' && /\d/.test(prev) && /\d/.test(next)
+    if (ch === ';' || ch === '\n' || ch === '\r' || (!decimalPoint && /[.!?]/.test(ch))) {
+      if (current.trim()) clauses.push(current.trim())
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  if (current.trim()) clauses.push(current.trim())
+  return clauses
+}
+
+const NUMBER_TOKEN = '(\\d+(?:[.,]\\d+)?)'
+const PERCENT_RE = new RegExp(`${NUMBER_TOKEN}\\s*(%|persen|percent)(?![a-z])`, 'gi')
+const BPS_RE = new RegExp(`${NUMBER_TOKEN}\\s*(bps|basis\\s*poin(?:ts?)?)(?![a-z])`, 'gi')
+const TIME_RE = new RegExp(
+  `${NUMBER_TOKEN}\\s*(milidetik|ms|detik|seconds?|menit|minutes?|jam|hours?|hari|days?|minggu|weeks?)\\b`,
+  'gi'
+)
+
+const SUBJECT_PATTERNS = [
+  {
+    subject: 'utilization',
+    re: /utilisasi|utilization|kepadatan|pool\s+penuh|pool\s+full|crowded|padat/gi,
+  },
+  {
+    subject: 'tranche',
+    re: /setor|deposit|tranche|alokasi|allocation|porsi|entry|masuk\s+dana/gi,
+  },
+]
+
+const TIME_CONTEXT_PATTERNS = [
+  {
+    subject: 'interval',
+    re: /setiap|tiap|jeda|interval|sekali|per\b|frekuensi|frequency|antar|cooldown|tunggu|wait/gi,
+  },
+  {
+    subject: 'evidence',
+    re: /bukti|evidence|data|umur|age|basi|stale|lebih\s+muda|fresh|segar/gi,
+  },
+]
+
+function nearestSubject(text, index, patterns) {
+  const lower = text.toLowerCase()
+  const hits = []
+  for (const { subject, re } of patterns) {
+    re.lastIndex = 0
+    let match
+    while ((match = re.exec(lower))) {
+      const start = match.index
+      const end = start + match[0].length
+      hits.push({ subject, start, end })
+      if (match[0].length === 0) re.lastIndex += 1
+    }
+  }
+  if (!hits.length) return null
+  const preceding = hits.filter((h) => h.end <= index)
+  if (preceding.length) {
+    const latestEnd = Math.max(...preceding.map((h) => h.end))
+    const closest = [...new Set(preceding.filter((h) => h.end === latestEnd).map((h) => h.subject))]
+    return closest.length === 1 ? closest[0] : 'ambiguous'
+  }
+  const following = hits.filter((h) => h.start >= index)
+  if (!following.length) return 'ambiguous'
+  const earliestStart = Math.min(...following.map((h) => h.start))
+  const closest = [
+    ...new Set(following.filter((h) => h.start === earliestStart).map((h) => h.subject)),
+  ]
+  return closest.length === 1 ? closest[0] : 'ambiguous'
+}
+
+function parseLocalizedNumber(raw) {
+  return Number(String(raw).replace(',', '.'))
+}
+
+function timeUnitSeconds(unit) {
+  const u = unit.toLowerCase()
+  if (u.startsWith('milidetik') || u === 'ms') return 0.001
+  if (u.startsWith('detik') || u.startsWith('second')) return 1
+  if (u.startsWith('menit') || u.startsWith('minute')) return 60
+  if (u.startsWith('jam') || u.startsWith('hour')) return 3600
+  if (u.startsWith('minggu') || u.startsWith('week')) return 7 * 86400
+  return 86400
 }
 
 function parseGuidanceConflicts(guidance, limits) {
@@ -81,66 +182,135 @@ function parseGuidanceConflicts(guidance, limits) {
   const warnings = []
   const text = nfc(guidance || '')
   if (!text.trim()) return { errors, warnings }
-  const clauses = text
-    .split(/[.;\n]+/)
-    .map((c) => c.trim())
-    .filter(Boolean)
+  const clauses = splitGuidanceClauses(text)
   for (const clause of clauses) {
-    const lower = clause.toLowerCase()
-    const percents = [...clause.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1]))
-    for (const pct of percents) {
-      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-        warnings.push('guidance-percent-out-of-range')
+    const covered = []
+    const numbers = []
+    for (const match of clause.matchAll(PERCENT_RE)) {
+      covered.push({ start: match.index, end: match.index + match[0].length })
+      numbers.push({
+        index: match.index,
+        raw: match[1],
+        unit: match[2],
+        kind: 'percent',
+        value: parseLocalizedNumber(match[1]),
+      })
+    }
+    for (const match of clause.matchAll(BPS_RE)) {
+      covered.push({ start: match.index, end: match.index + match[0].length })
+      numbers.push({
+        index: match.index,
+        raw: match[1],
+        unit: match[2],
+        kind: 'bps',
+        value: parseLocalizedNumber(match[1]),
+      })
+    }
+    numbers.sort((a, b) => a.index - b.index)
+    for (const num of numbers) {
+      if (!Number.isFinite(num.value) || num.value < 0) {
+        warnings.push('guidance-number-out-of-range')
         continue
       }
-      const bps = Math.round(pct * 100)
-      if (/(setor|deposit|tranche|alokasi|allocation|porsi)/.test(lower)) {
-        if (bps > limits.maxTrancheBps) {
-          errors.push(`guidance.maxTranche: ${pct}% exceeds maxTrancheBps ${limits.maxTrancheBps}`)
+      let bps
+      if (num.kind === 'percent') {
+        if (num.value > 100) {
+          warnings.push('guidance-percent-out-of-range')
+          continue
         }
-      } else if (/(utilisasi|utilization|padat|crowded|kepadatan)/.test(lower)) {
+        bps = Math.round(num.value * 100)
+      } else {
+        bps = num.value
+      }
+      const subject = nearestSubject(clause, num.index, SUBJECT_PATTERNS)
+      const label = `${num.raw} ${num.unit}`
+      if (subject === 'utilization') {
         if (bps > limits.maxPoolUtilizationBps) {
           errors.push(
-            `guidance.maxPoolUtilization: ${pct}% exceeds maxPoolUtilizationBps ${limits.maxPoolUtilizationBps}`
+            `guidance.maxPoolUtilization: ${label} exceeds maxPoolUtilizationBps ${limits.maxPoolUtilizationBps}`
           )
         }
+      } else if (subject === 'tranche') {
+        if (bps > limits.maxTrancheBps) {
+          errors.push(`guidance.maxTranche: ${label} exceeds maxTrancheBps ${limits.maxTrancheBps}`)
+        }
+      } else if (subject === 'ambiguous') {
+        warnings.push('guidance-number-context-ambiguous')
       } else {
         warnings.push('guidance-number-without-known-limit-context')
       }
     }
-    const timeMatches = [
-      ...clause.matchAll(
-        /(\d+(?:\.\d+)?)\s*(detik|second|seconds|menit|minute|minutes|jam|hour|hours|hari|day|days)\b/gi
-      ),
-    ]
-    for (const m of timeMatches) {
-      const n = Number(m[1])
-      const unit = m[2].toLowerCase()
-      let seconds
-      if (unit.startsWith('detik') || unit.startsWith('second')) seconds = n
-      else if (unit.startsWith('menit') || unit.startsWith('minute')) seconds = n * 60
-      else if (unit.startsWith('jam') || unit.startsWith('hour')) seconds = n * 3600
-      else seconds = n * 86400
-      if (/(setiap|tiap|jeda|interval|sekali|per\b|frekuensi|frequency)/.test(lower)) {
+
+    const times = [...clause.matchAll(TIME_RE)]
+    for (const match of times) {
+      covered.push({ start: match.index, end: match.index + match[0].length })
+      const n = parseLocalizedNumber(match[1])
+      if (!Number.isFinite(n) || n < 0) {
+        warnings.push('guidance-time-out-of-range')
+        continue
+      }
+      const seconds = n * timeUnitSeconds(match[2])
+      const subject = nearestSubject(clause, match.index, TIME_CONTEXT_PATTERNS)
+      if (subject === 'interval') {
         if (seconds < limits.minIntervalSeconds) {
           errors.push(
             `guidance.minInterval: ${clause} is shorter than minIntervalSeconds ${limits.minIntervalSeconds}`
           )
         }
-      } else if (seconds > limits.maxEvidenceAgeSeconds && /(bukti|evidence|data)/.test(lower)) {
-        errors.push(
-          `guidance.maxEvidenceAge: ${clause} exceeds maxEvidenceAgeSeconds ${limits.maxEvidenceAgeSeconds}`
-        )
+      } else if (subject === 'evidence') {
+        if (seconds > limits.maxEvidenceAgeSeconds) {
+          errors.push(
+            `guidance.maxEvidenceAge: ${clause} exceeds maxEvidenceAgeSeconds ${limits.maxEvidenceAgeSeconds}`
+          )
+        }
+      } else if (subject === 'ambiguous') {
+        warnings.push('guidance-time-context-ambiguous')
       } else {
         warnings.push('guidance-time-without-known-limit-context')
       }
     }
-    if (/\d/.test(clause) && percents.length === 0 && timeMatches.length === 0) {
-      warnings.push('guidance-number-without-clear-unit')
+    let hasUncoveredDigit = false
+    for (let i = 0; i < clause.length; i += 1) {
+      if (!/\d/.test(clause[i])) continue
+      if (!covered.some((range) => i >= range.start && i < range.end)) {
+        hasUncoveredDigit = true
+        break
+      }
     }
+    if (hasUncoveredDigit) warnings.push('guidance-number-without-clear-unit')
   }
-  if (text.trim()) warnings.push('guidance-natural-language-only-numeric-conflicts-checked')
+  // This is deliberately a bounded check of clear numeric units only; free-form
+  // natural language conflicts are not fully detectable and remain warnings.
+  if (text.trim()) warnings.push('guidance-free-text-not-fully-checked')
   return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] }
+}
+
+/** Model prompt projection: only guidance is for the model. */
+export function projectPlaybookForModel(playbook) {
+  const source = playbook && typeof playbook === 'object' ? playbook : {}
+  return {
+    guidance: typeof source.guidance === 'string' ? nfc(source.guidance) : '',
+  }
+}
+
+/** Contract projection: only limits and ladder are contract parameters. */
+export function projectPlaybookForContract(playbook) {
+  const source = playbook && typeof playbook === 'object' ? playbook : {}
+  return {
+    limits: { ...(source.limits || {}) },
+    ladder: Array.isArray(source.ladder) ? source.ladder.map((step) => ({ ...step })) : [],
+  }
+}
+
+/** Deterministic exit rules stay separate from both model and contract projections. */
+export function projectPlaybookExitRules(playbook) {
+  const source = playbook && typeof playbook === 'object' ? playbook : {}
+  return Array.isArray(source.exitRules)
+    ? source.exitRules.map((rule) => ({
+        ...rule,
+        when: { ...(rule?.when || {}) },
+      }))
+    : []
 }
 
 /**

@@ -6,6 +6,9 @@ import {
   canonicalJson,
   compilePlaybook,
   evaluateExitRules,
+  projectPlaybookExitRules,
+  projectPlaybookForContract,
+  projectPlaybookForModel,
 } from '../playbookCompiler.js'
 
 const vector = JSON.parse(
@@ -76,6 +79,24 @@ describe('playbook compiler — fixed vector & canonicalization', () => {
       expect(out.digest, label).not.toBe(vector.digest)
     }
     expect(await digestOf(valid(), 'vf.playbook.compiler/2')).not.toBe(vector.digest)
+  })
+
+  it('normalizes object keys to NFC before code-unit sorting and rejects NFC collisions', () => {
+    expect(canonicalJson({ 'e\u0301': 1, z: 2 })).toBe('{"z":2,"\u00e9":1}')
+    expect(canonicalJson({ z: 2, 'e\u0301': 1 })).toBe('{"z":2,"\u00e9":1}')
+    expect(() => canonicalJson({ 'e\u0301': 1, '\u00e9': 2 })).toThrow(/collision/)
+  })
+
+  it('projects only guidance to the model and only limits/ladder to the contract', async () => {
+    const out = await compilePlaybook(vector.playbook)
+    const modelView = projectPlaybookForModel(out.playbook)
+    expect(Object.keys(modelView)).toEqual(['guidance'])
+    expect(modelView.guidance).toBe(vector.playbook.guidance)
+    const contractView = projectPlaybookForContract(out.playbook)
+    expect(Object.keys(contractView).sort()).toEqual(['ladder', 'limits'])
+    expect(contractView.limits).toEqual(out.playbook.limits)
+    expect(contractView.ladder).toEqual(out.playbook.ladder)
+    expect(projectPlaybookExitRules(out.playbook)).toEqual(out.playbook.exitRules)
   })
 
   it('canonicalJson sorts keys by code unit and preserves arrays', () => {
@@ -176,6 +197,83 @@ describe('playbook compiler — guidance conflicts', () => {
     const out = await compilePlaybook(p)
     expect(out.ok).toBe(true)
     expect(out.warnings.length).toBeGreaterThan(0)
+  })
+
+  it('parses decimals, comma decimals, persen, and bps with the right limit context', async () => {
+    const bad = [
+      ['Setor maksimal 20.5% per tranche.', /maxTranche/],
+      ['Setor maksimal 20,5% per tranche.', /maxTranche/],
+      ['Setor maksimal 20 persen per tranche.', /maxTranche/],
+      ['Tranche maksimal 1500 bps.', /maxTranche/],
+      ['Utilisasi maksimal 9000 bps.', /maxPoolUtilization/],
+      ['Utilisasi tidak boleh di atas 90%.', /maxPoolUtilization/],
+    ]
+    for (const [guidance, pattern] of bad) {
+      const p = valid()
+      p.guidance = guidance
+      const out = await compilePlaybook(p)
+      expect(out.ok, guidance).toBe(false)
+      expect(out.errors.join(' '), guidance).toMatch(pattern)
+    }
+    const good = [
+      'Tranche maksimal 500 bps.',
+      'Utilisasi maksimal 500 bps.',
+      'Jangan setor saat utilisasi di atas 50%.',
+      'Setor maksimal 10% per tranche.',
+      'Jangan masuk saat utilisasi melebihi 85%.',
+    ]
+    for (const guidance of good) {
+      const p = valid()
+      p.guidance = guidance
+      const out = await compilePlaybook(p)
+      expect(out.ok, guidance).toBe(true)
+    }
+  })
+
+  it('classifies each number in a mixed clause by its own subject and warns on ambiguous/no context', async () => {
+    const p = valid()
+    p.guidance = 'Setor maksimal 20% saat utilisasi di atas 90%.'
+    const out = await compilePlaybook(p)
+    expect(out.ok).toBe(false)
+    expect(out.errors.some((e) => /maxTranche/.test(e))).toBe(true)
+    expect(out.errors.some((e) => /maxPoolUtilization/.test(e))).toBe(true)
+
+    const vague = valid()
+    vague.guidance = 'Nilai 20% untuk batas ini dan 500 unit lain.'
+    const vagueOut = await compilePlaybook(vague)
+    expect(vagueOut.ok).toBe(true)
+    expect(vagueOut.warnings).toContain('guidance-number-without-known-limit-context')
+    expect(vagueOut.warnings).toContain('guidance-number-without-clear-unit')
+  })
+
+  it('handles time units and interval vs evidence contexts', async () => {
+    const bad = [
+      ['Jeda minimal 1 menit antar setoran.', /minInterval/],
+      ['Jeda minimal 500 ms antar setoran.', /minInterval/],
+      ['Bukti harus lebih muda dari 30 menit.', /maxEvidenceAge/],
+      ['Data harus segar maksimal 2 jam.', /maxEvidenceAge/],
+    ]
+    for (const [guidance, pattern] of bad) {
+      const p = valid()
+      p.guidance = guidance
+      const out = await compilePlaybook(p)
+      expect(out.ok, guidance).toBe(false)
+      expect(out.errors.join(' '), guidance).toMatch(pattern)
+    }
+    for (const guidance of [
+      'Jeda minimal 1 hari antar setoran.',
+      'Bukti harus lebih muda dari 15 menit.',
+      'Tunggu 1 jam sebelum setor berikutnya, lalu jeda 1 hari.',
+    ]) {
+      const p = valid()
+      p.guidance = guidance
+      const out = await compilePlaybook(p)
+      if (guidance.startsWith('Tunggu')) {
+        expect(out.ok, guidance).toBe(false)
+      } else {
+        expect(out.ok, guidance).toBe(true)
+      }
+    }
   })
 
   it('does not reject guidance that matches or is stricter than limits', async () => {
