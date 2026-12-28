@@ -344,6 +344,84 @@ describe('Tahap 0 — no web text reaches any prompt', () => {
     expect(debateInput.marketSignals).toEqual([])
   })
 
+  it('DAG timeout unknown news drives buildStrategyState, gate block, and council veto', async () => {
+    const venue = {
+      address: 'CADDR',
+      name: 'Vault',
+      protocol: 'p',
+      risk: 'low',
+      yield: { state: 'none', apy: null },
+    }
+    fakes.loadSettings.mockReturnValue({
+      vaultDataSource: 'static',
+      marketContext: true,
+      modelPreference: 'auto',
+      veniceApiKey: 'test-key',
+      deepseekApiKey: '',
+      tavilyApiKey: '',
+    })
+    fakes.buildMergedCatalog.mockReturnValue([venue])
+    fakes.runStrategyFetchDag.mockRejectedValue(new Error('strategy DAG exceeded 15000ms'))
+    const aiResponse = {
+      selected_vaults: [
+        {
+          address: 'CADDR',
+          name: 'Vault',
+          allocation: 1,
+          risk_tier: 'low',
+          expected_apy: null,
+          reasoning: 'A sufficiently long allocation rationale for tests.',
+        },
+      ],
+      strategy_summary: 'Test strategy',
+      rationale: 'Test rationale',
+    }
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: JSON.stringify(aiResponse) } }] }),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    const out = await generateStrategy({ amount: 100, riskLevel: 'low', numVaults: 1 })
+    expect(out.marketContextUsed).toBe(true)
+    expect(out.mdpState).toMatchObject({ turbulence: 'unknown', signals: ['news-unavailable'] })
+    const body = String(fetchMock.mock.calls[0][1]?.body || '')
+    expect(body).toContain('Status: unknown')
+    expect(body).not.toContain('Turbulence: calm')
+
+    const timeoutNews = unknownNewsRecord({ reason: 'dag-timeout' })
+    const state = buildStrategyState({
+      amountUsdc: 100,
+      riskLevel: 'low',
+      numVaults: 1,
+      vaultData: [venue],
+      marketContext: timeoutNews,
+    })
+    expect(state.market).toMatchObject({ turbulence: 'unknown', signals: ['news-unavailable'] })
+    const gate = evaluateGates(state, { kind: 'deposit' })
+    expect(gate.passed).toBe(false)
+    expect(gate.blockedBy).toBe('turbulence')
+    expect(gate.reason).toMatch(/Market news is unavailable/)
+    const verdict = await councilVerdict(
+      {
+        action: { kind: 'rebalance', violations: [] },
+        currentReward: {
+          riskAdjustedScore: 1,
+          projectedAnnualUsdc: 1,
+          projection: { state: 'known', value: 1 },
+        },
+        projectedReward: {
+          riskAdjustedScore: 2,
+          projectedAnnualUsdc: 2,
+          projection: { state: 'known', value: 2 },
+        },
+        state,
+      },
+      { weight: () => 1 }
+    )
+    expect(verdict.verdict).toBe('discard')
+    expect(verdict.resolvedBy).toBe('veto')
+  })
+
   it('DAG timeout with news enabled records unknown (not calm) and injects unknown typed prompt', async () => {
     fakes.loadSettings.mockReturnValue({
       vaultDataSource: 'static',
