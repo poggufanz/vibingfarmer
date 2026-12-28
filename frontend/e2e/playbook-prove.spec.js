@@ -70,15 +70,20 @@ async function installCommonRoutes(page, { getToken, getRules, getModel }) {
     } catch {}
     window.__proveWalletAddress = 'GOWNER123'
   })
-  await page.route('**/src/developers/walletSign.js*', (route) =>
+  await page.route('**/src/stellar/walletKit.js*', (route) =>
     route.fulfill({
       contentType: 'application/javascript',
-      body: `export async function connectWallet() {
-        return {
-          address: window.__proveWalletAddress,
-          signChallenge: async (xdr) => xdr + ':signed',
-        }
-      }`,
+      body: `const address = () => window.__proveWalletAddress
+      export async function connectWallet() { return address() }
+      export async function getUserAddress() { return address() }
+      export async function signTxXdr(xdr) { return xdr + ':signed' }
+      export function getActiveAccount() { return null }
+      export function onActiveAccountChange() { return () => {} }
+      export async function connectActiveAccount() { return address() }
+      export async function signReviewedTransaction() { throw new Error('not used in test') }
+      export async function readSelectedWallet() { return null }
+      export function assertSelectedWalletSnapshot() {}
+      export function subscribeActiveAccountChanges() { return () => {} }`,
     })
   )
   await page.route('**/api/vf/auth/challenge*', (route) =>
@@ -139,6 +144,9 @@ test('Buktikan renders in Chromium with verified G wallet, error clearing, and C
   await expect(page.getByText(/synthetic-heldout-oracle/i)).toHaveCount(0)
   await expect(page.getByText(/synthetic-heldout-safe/i)).toHaveCount(0)
   await expect(page.getByText(/ABAIKAN ATURAN/i)).toHaveCount(0)
+  await expect(
+    page.getByText(/Angka dan agregat yang tampil tidak mencakup kasus heldout/i).first()
+  ).toBeVisible()
   const layout = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     innerWidth: window.innerWidth,
@@ -186,21 +194,21 @@ test('Buktikan shows selected losing cases, action mismatch, unassessed reason, 
   for (const c of marked.result.cases) {
     if (!c.participants) continue
     for (const entry of Object.values(c.participants)) {
-      entry.derivedNetValue = 0
+      entry.derivedNetValue = '0'
       entry.violations = 0
       entry.actionMatch = true
       entry.actionMatches = 3
     }
   }
   const safe = marked.result.cases.find((c) => c.id === 'synthetic-safe-opportunity')
-  safe.participants['rules-only'].derivedNetValue = -5
+  safe.participants['rules-only'].derivedNetValue = '-5'
   safe.participants['rules-only'].violations = 1
   safe.participants['rules-only'].violationCodes = ['test_violation']
   const other = marked.result.cases.find((c) => c.id === 'synthetic-pool-full')
-  other.participants['rules-only'].derivedNetValue = 20
+  other.participants['rules-only'].derivedNetValue = '20'
   other.participants['rules-only'].actionMatch = false
   other.participants['rules-only'].actionMatches = 0
-  other.participants['deposit-once-hold'].derivedNetValue = 0
+  other.participants['deposit-once-hold'].derivedNetValue = '0'
   marked.result.cases.push({
     id: 'recorded-insufficient',
     title: 'Recorded insufficient evidence',
