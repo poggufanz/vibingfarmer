@@ -243,3 +243,62 @@ test.describe('route identity', () => {
     })
   }
 })
+
+test.describe('sidebar highlight and wallet pocket', () => {
+  test.beforeEach(async ({ page }) => {
+    await skipFirstVisitGates(page)
+  })
+
+  test('active sidebar pill matches the active item width on initial load', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.goto('/home')
+    await waitForRoute(page)
+
+    const metrics = await page.evaluate(() => {
+      const nav = document.querySelector('[data-pocket-sidebar]')
+      const active = nav?.querySelector('.sb-item[aria-current="page"]')
+      if (!nav || !active) return null
+      const pillW = parseFloat(getComputedStyle(nav).getPropertyValue('--pill-w'))
+      return {
+        pillW,
+        activeW: active.offsetWidth,
+        state: nav.dataset.pill,
+      }
+    })
+
+    expect(metrics).not.toBeNull()
+    expect(metrics.state).not.toBe('off')
+    expect(metrics.activeW).toBeGreaterThan(240)
+    expect(Math.abs(metrics.pillW - metrics.activeW)).toBeLessThan(1)
+  })
+
+  test('wallet pocket isolates drop-shadow to the SVG and keeps Mochi directly hoverable', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 650 })
+    await page.addInitScript(() => {
+      localStorage.setItem('vf_theme', 'day-field')
+    })
+    await page.goto('/strategy')
+    await waitForRoute(page)
+
+    const styles = await page.evaluate(() => {
+      const front = document.querySelector('.wp-front')
+      const svg = front?.querySelector(':scope > svg')
+      const sb = document.querySelector('[data-pocket-sidebar]')
+      return {
+        frontFilter: front ? getComputedStyle(front).filter : null,
+        svgFilter: svg ? getComputedStyle(svg).filter : null,
+        sbOverflow: sb ? sb.scrollHeight - sb.clientHeight : null,
+      }
+    })
+
+    expect(styles.frontFilter).toBe('none')
+    expect(styles.svgFilter).toContain('drop-shadow')
+    expect(styles.sbOverflow).toBeLessThanOrEqual(0)
+
+    const mochi = page.locator('.wp-card[data-persona="mochi"] button')
+    await mochi.hover()
+    await expect(mochi).toBeVisible()
+  })
+})

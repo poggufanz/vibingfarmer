@@ -28,15 +28,26 @@ export function useSlidingPill(ref, activeKey, selector) {
     const wasPlaced = container.dataset.pill === 'on' || container.dataset.pill === 'still'
     // Any data-pill value makes the container the offset parent, so set one before measuring.
     if (!container.dataset.pill) container.dataset.pill = 'off'
-    place(container, active(), wasPlaced ? 'on' : 'still')
+    const current = active()
+    place(container, current, wasPlaced ? 'on' : 'still')
 
-    if (typeof ResizeObserver === 'undefined') return undefined
-    let first = true
-    const observer = new ResizeObserver(() => {
-      if (first) first = false
-      else place(container, active(), 'still')
-    })
-    observer.observe(container)
-    return () => observer.disconnect()
+    let cancelled = false
+    const sync = () => {
+      if (!cancelled) place(container, active(), 'still')
+    }
+
+    let observer
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(sync)
+      observer.observe(container)
+      if (current) observer.observe(current)
+    }
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready.then(sync)
+    }
+    return () => {
+      cancelled = true
+      observer?.disconnect()
+    }
   }, [ref, activeKey, selector])
 }

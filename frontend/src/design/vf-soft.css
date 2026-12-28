@@ -364,7 +364,7 @@
   flex: none;
   gap: 4px;
   width: 100%;
-  margin: 24px 0 16px;
+  margin: 16px 0 12px;
 }
 
 :root [data-pocket-sidebar] .sb-item.sb-more {
@@ -374,12 +374,15 @@
 /* ---------- Wallet pocket ---------- */
 .wp {
   position: relative;
+  isolation: isolate;
   flex: none;
   width: 100%;
   height: 176px;
 }
 
 .wp-cards {
+  position: relative;
+  z-index: 1;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -396,7 +399,7 @@
   justify-content: space-between;
   gap: 12px;
   width: 100%;
-  height: 72px;
+  height: 60px;
   padding: 9px 16px 0;
   border: 0;
   border-radius: 16px 16px 0 0;
@@ -453,20 +456,25 @@
   right: 0;
   bottom: 0;
   left: 0;
+  z-index: 2;
   height: 66px;
-  filter: drop-shadow(0 -1px 2px rgb(20 30 16 / 10%)) drop-shadow(0 6px 12px rgb(35 48 30 / 10%));
 }
 
 .wp-front > svg {
   position: absolute;
   inset: 0;
+  z-index: 0;
+  display: block;
   width: 100%;
   height: 100%;
   fill: var(--vf-surface);
+  filter: drop-shadow(0 -1px 2px rgb(20 30 16 / 10%)) drop-shadow(0 6px 12px rgb(35 48 30 / 10%));
+  pointer-events: none;
 }
 
 .wp-front button {
   position: relative;
+  z-index: 1;
   display: flex;
   align-items: center;
   gap: 14px;
