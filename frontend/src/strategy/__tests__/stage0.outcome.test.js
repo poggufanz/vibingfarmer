@@ -2,10 +2,10 @@
 // A confirmed transaction is an execution fact, not a positive decision value.
 // Nothing may be marked helpful/harmful until a real outcome measurement exists.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getRules, upsertSeeds, increment } from '../ruleStore.js'
+import { getRules, upsertSeeds, increment, retireRule } from '../ruleStore.js'
 import { weight } from '../ruleStore.js'
 import { reflect } from '../reflector.js'
-import { createMonitorLoop } from '../monitorLoop.js'
+import { createMonitorLoop, executionFromResult } from '../monitorLoop.js'
 import { councilOutcome, executionFacts } from '../outcome.js'
 
 function stubStorage() {
@@ -78,8 +78,40 @@ describe('Tahap 0 — execution is not decision value', () => {
       notExecuted: [],
     })
     expect(facts).not.toHaveProperty('value')
-    expect(councilOutcome({ w1: { status: 'confirmed' } }, [{ id: 'w1' }]).status).toBe('confirmed')
-    expect(councilOutcome({ w1: { status: 'confirmed' } }, [{ id: 'w1' }])).not.toBe('success')
+    expect(councilOutcome({ w1: { status: 'confirmed' } }, [{ id: 'w1' }])).toEqual({
+      status: 'confirmed',
+      confirmed: ['w1'],
+      failed: [],
+      notExecuted: [],
+    })
+  })
+
+  it('executionFromResult classifies every execute result shape without false success', () => {
+    const cases = [
+      [null, { status: 'not_executed', txHash: null }],
+      [undefined, { status: 'not_executed', txHash: null }],
+      [false, { status: 'not_executed', txHash: null }],
+      ['', { status: 'not_executed', txHash: null }],
+      ['0xtx', { status: 'submitted', txHash: '0xtx' }],
+      [{ status: 'failed' }, { status: 'failed', txHash: null }],
+      [{ success: false }, { status: 'failed', txHash: null }],
+      [{ error: 'boom' }, { status: 'failed', txHash: null, error: 'boom' }],
+      [{ txHash: '0xabc' }, { status: 'submitted', txHash: '0xabc' }],
+      [{ status: 'confirmed' }, { status: 'not_executed', txHash: null }],
+      [
+        { status: 'confirmed', txHash: '0xabc' },
+        { status: 'confirmed', txHash: '0xabc' },
+      ],
+      [
+        { status: 'not_executed', txHash: '0xabc' },
+        { status: 'not_executed', txHash: null },
+      ],
+      [{ status: 'submitted' }, { status: 'submitted', txHash: null }],
+      [{ executed: true }, { status: 'submitted', txHash: null }],
+    ]
+    for (const [input, expected] of cases) {
+      expect(executionFromResult(input), JSON.stringify(input)).toEqual(expected)
+    }
   })
 
   it('monitorLoop does not report execute returning null/undefined as success and leaves rule values unchanged', async () => {
@@ -87,14 +119,30 @@ describe('Tahap 0 — execution is not decision value', () => {
       const { saved, deps } = makeDeps({ execute: vi.fn(async () => nil) })
       const loop = createMonitorLoop(deps)
       await loop.submitIdea({ kind: 'rebalance', proposed: [], currentAllocations: [] })
-      expect(saved[0].execution).toMatchObject({ status: 'not_executed' })
-      expect(saved[0].verdict).not.toBe('success')
-      expect(saved[0].phase).not.toBe('success')
+      expect(saved[0]).toMatchObject({
+        phase: 'execute',
+        verdict: 'keep',
+        txHash: null,
+        execution: { status: 'not_executed', txHash: null },
+      })
       expect(deps.reflect).toHaveBeenCalledWith(
         expect.objectContaining({
           verdict: 'keep',
-          execution: expect.objectContaining({ status: 'not_executed' }),
+          execution: { status: 'not_executed', txHash: null },
         })
+      )
+    }
+  })
+
+  it('monitorLoop records resolved {error} and failed objects as failed execution facts', async () => {
+    for (const result of [{ error: 'rpc said no' }, { success: false }]) {
+      const { saved, deps } = makeDeps({ execute: vi.fn(async () => result) })
+      const loop = createMonitorLoop(deps)
+      await loop.submitIdea({ kind: 'rebalance', proposed: [], currentAllocations: [] })
+      expect(saved[0].execution).toMatchObject({ status: 'failed' })
+      expect(saved[0].txHash).toBeNull()
+      expect(deps.reflect).toHaveBeenCalledWith(
+        expect.objectContaining({ execution: expect.objectContaining({ status: 'failed' }) })
       )
     }
   })
@@ -115,6 +163,54 @@ describe('Tahap 0 — execution is not decision value', () => {
         execution: expect.objectContaining({ status: 'failed' }),
       })
     )
+  })
+
+  it('monitorLoop still journals a failed execution fact when reflect throws in the execute catch path', async () => {
+    const { saved, deps } = makeDeps({
+      execute: vi.fn(async () => {
+        throw new Error('reverted')
+      }),
+      reflect: vi.fn(() => {
+        throw new Error('reflector broke')
+      }),
+      curate: vi.fn(),
+      council: vi.fn(async () => ({
+        verdict: 'keep',
+        reason: null,
+        confidence: 0.8,
+        citedRules: ['yield-uplift'],
+        specialists: [],
+        resolvedBy: 'ai-conflict',
+      })),
+    })
+    const loop = createMonitorLoop(deps)
+    await loop.submitIdea({ kind: 'rebalance', proposed: [], currentAllocations: [] })
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({
+      phase: 'crash',
+      verdict: 'crash',
+      error: 'reverted',
+      execution: { status: 'failed', error: 'reverted' },
+    })
+    expect(deps.curate).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: 'failure', executionStatus: 'failed' })
+    )
+  })
+
+  it('monitorLoop still journals submitted execution when reflect throws on success path', async () => {
+    const { saved, deps } = makeDeps({
+      reflect: vi.fn(() => {
+        throw new Error('reflector broke')
+      }),
+    })
+    const loop = createMonitorLoop(deps)
+    await loop.submitIdea({ kind: 'rebalance', proposed: [], currentAllocations: [] })
+    expect(saved).toHaveLength(1)
+    expect(saved[0]).toMatchObject({
+      phase: 'execute',
+      verdict: 'keep',
+      execution: { status: 'submitted', txHash: '0xtxhash' },
+    })
   })
 
   it('monitorLoop records a submitted tx as execution fact separate from verdict', async () => {

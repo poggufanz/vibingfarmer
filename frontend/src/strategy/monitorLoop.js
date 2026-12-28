@@ -10,29 +10,39 @@
  * empty strings, explicit failures and non-executed results are never reported
  * as success. A tx hash is only 'submitted', not proof of decision value.
  */
-function executionFromResult(result) {
+export function executionFromResult(result) {
   if (result == null) return { status: 'not_executed', txHash: null }
   if (typeof result === 'string') {
     return result.trim()
       ? { status: 'submitted', txHash: result }
       : { status: 'not_executed', txHash: null }
   }
-  if (typeof result === 'object') {
-    const txHash = typeof result.txHash === 'string' && result.txHash ? result.txHash : null
-    if (
-      result.status === 'failed' ||
-      result.success === false ||
-      result.ok === false ||
-      result.executed === false
-    ) {
-      const error = result.error?.message || result.error || null
-      return { status: 'failed', txHash, ...(error ? { error } : {}) }
-    }
-    if (result.status === 'not_executed') return { status: 'not_executed', txHash: null }
-    if (result.status === 'confirmed' && txHash) return { status: 'confirmed', txHash }
-    if (result.status === 'submitted' || txHash || result.executed === true) {
-      return { status: 'submitted', txHash }
-    }
+  if (typeof result !== 'object' || Array.isArray(result)) {
+    return { status: 'not_executed', txHash: null }
+  }
+  const txHash = typeof result.txHash === 'string' && result.txHash ? result.txHash : null
+  if (result.status === 'not_executed') return { status: 'not_executed', txHash: null }
+  const rawError = result.error
+  const errorText =
+    typeof rawError === 'string'
+      ? rawError.trim()
+      : typeof rawError?.message === 'string'
+        ? rawError.message.trim()
+        : ''
+  const hasError = rawError != null && rawError !== false && rawError !== ''
+  if (
+    result.status === 'failed' ||
+    result.success === false ||
+    result.ok === false ||
+    result.executed === false ||
+    hasError
+  ) {
+    const error = errorText || (typeof rawError === 'string' ? rawError : null)
+    return { status: 'failed', txHash, ...(error ? { error } : {}) }
+  }
+  if (result.status === 'confirmed' && txHash) return { status: 'confirmed', txHash }
+  if (result.status === 'submitted' || txHash || result.executed === true) {
+    return { status: 'submitted', txHash }
   }
   return { status: 'not_executed', txHash: null }
 }
@@ -186,7 +196,11 @@ export function createMonitorLoop({
           txHash: null,
           error: execErr?.message || String(execErr),
         }
-        reflect({ verdict: 'keep', citedRules: v.citedRules, execution })
+        try {
+          reflect({ verdict: 'keep', citedRules: v.citedRules, execution })
+        } catch {
+          /* reflector is best-effort; execution fact stands */
+        }
         journal.saveCycle({
           cycle,
           phase: 'crash',
