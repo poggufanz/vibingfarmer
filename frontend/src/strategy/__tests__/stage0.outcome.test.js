@@ -2,7 +2,7 @@
 // A confirmed transaction is an execution fact, not a positive decision value.
 // Nothing may be marked helpful/harmful until a real outcome measurement exists.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { getRules, upsertSeeds, increment, retireRule } from '../ruleStore.js'
+import { getRules, upsertSeeds, increment } from '../ruleStore.js'
 import { weight } from '../ruleStore.js'
 import { reflect } from '../reflector.js'
 import { createMonitorLoop, executionFromResult } from '../monitorLoop.js'
