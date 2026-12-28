@@ -215,6 +215,7 @@ const StrategyRoute = lazy(() =>
 const RisksPage = lazy(() =>
   import('./components/strategy/RisksPage.jsx').then((m) => ({ default: m.RisksPage }))
 )
+const ProvePage = lazy(() => import('./components/prove/ProvePage.jsx'))
 const CrewRoute = lazy(() =>
   import('./components/crew/CrewRoute.jsx').then((m) => ({ default: m.CrewRoute }))
 )
@@ -5430,6 +5431,16 @@ const App = () => {
               <div className="pc-route">
                 <LazyScreen resetKey={location.pathname}>
                   <RisksPage />
+                </LazyScreen>
+              </div>
+            }
+          />
+          <Route
+            path="/prove"
+            element={
+              <div className="pc-route">
+                <LazyScreen resetKey={location.pathname}>
+                  <ProvePage />
                 </LazyScreen>
               </div>
             }

@@ -1,0 +1,50 @@
+// Client for /api/harness (Playbook compile + arena prove/read).
+// Every request uses the SEP-10 JWT from signIn(); the owner is never sent in a body.
+import { signIn as portalSignIn } from '../../developers/portalClient.js'
+
+const BASE = '/api/harness'
+
+async function jfetch(url, opts = {}) {
+  const r = await fetch(url, opts)
+  const body = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`)
+  return body
+}
+
+const authed = (jwt) => ({
+  'Content-Type': 'application/json',
+  Authorization: `Bearer ${jwt}`,
+})
+
+export async function signInForProve({ account, signChallenge }) {
+  return portalSignIn({ account, signChallenge })
+}
+
+export async function compileDraft(jwt, playbook) {
+  return jfetch(`${BASE}/playbooks/compile`, {
+    method: 'POST',
+    headers: authed(jwt),
+    body: JSON.stringify({ playbook }),
+  })
+}
+
+export async function provePlaybook(jwt, digest, mode) {
+  return jfetch(`${BASE}/playbooks/${encodeURIComponent(digest)}/prove`, {
+    method: 'POST',
+    headers: authed(jwt),
+    body: JSON.stringify({ mode }),
+  })
+}
+
+export async function readArena(jwt, arenaId) {
+  return jfetch(`${BASE}/arena/${encodeURIComponent(arenaId)}`, {
+    headers: { Authorization: `Bearer ${jwt}` },
+  })
+}
+
+export const defaultProveApi = {
+  signIn: signInForProve,
+  compile: compileDraft,
+  prove: provePlaybook,
+  readArena,
+}
