@@ -550,8 +550,9 @@ function compare(op, actual, expected) {
 }
 
 /**
- * Evaluate structured exit rules against an observation. Unreadable fields never
- * trigger an exit and are never treated as safe: result is hold + warnings.
+ * Evaluate structured exit rules against an observation. Each unreadable field
+ * warns only for its own rule; readable triggered rules still exit and warnings
+ * are returned alongside triggers.
  */
 export function evaluateExitRules(exitRules, observation) {
   const rules = Array.isArray(exitRules) ? exitRules : []
@@ -567,7 +568,6 @@ export function evaluateExitRules(exitRules, observation) {
     }
     if (compare(rule.when.op, value, rule.when.value)) triggered.push(rule.id)
   }
-  if (warnings.length) return { action: 'hold', exit: false, triggered: [], warnings }
-  if (triggered.length) return { action: 'exit_all', exit: true, triggered, warnings: [] }
-  return { action: 'hold', exit: false, triggered: [], warnings: [] }
+  if (triggered.length) return { action: 'exit_all', exit: true, triggered, warnings }
+  return { action: 'hold', exit: false, triggered: [], warnings }
 }

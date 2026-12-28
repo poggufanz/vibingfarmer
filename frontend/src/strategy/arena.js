@@ -275,26 +275,41 @@ function kernelConstraints(playbook, arenaCase) {
   const snapshot = participantSnapshot(arenaCase)
   if (!snapshot) return { action: 'hold', reason: 'missing-evidence', exit: false }
   const obs = snapshot.observation
-  if (!obs.rpcAvailable || !obs.evidenceAvailable) {
+  if (!obs || !obs.rpcAvailable || !obs.evidenceAvailable) {
     return { action: 'hold', reason: 'missing-evidence', exit: false, snapshot, obs }
   }
-  const news = obs.news
-  if (newsIsRisky(news)) {
-    return { action: 'hold', reason: 'news-risk', exit: false, snapshot, obs }
+  if (
+    !Number.isSafeInteger(obs.evidenceAgeSeconds) ||
+    obs.evidenceAgeSeconds < 0 ||
+    obs.evidenceAgeSeconds > playbook.limits.maxEvidenceAgeSeconds
+  ) {
+    return { action: 'hold', reason: 'evidence-stale', exit: false, snapshot, obs }
   }
   const exits = evaluateExitRules(playbook.exitRules, obs)
-  if (exits.warnings.length) {
-    return { action: 'hold', reason: 'exit-field-unreadable', exit: false, snapshot, obs }
-  }
-  if (exits.exit) {
+  if (exits.triggered.length > 0) {
     return {
       action: 'exit_all',
       reason: 'exit-rule',
       exit: true,
       triggered: exits.triggered,
+      warnings: exits.warnings,
       snapshot,
       obs,
     }
+  }
+  if (exits.warnings.length) {
+    return {
+      action: 'hold',
+      reason: 'exit-field-unreadable',
+      exit: false,
+      warnings: exits.warnings,
+      snapshot,
+      obs,
+    }
+  }
+  const news = obs.news
+  if (newsIsRisky(news)) {
+    return { action: 'hold', reason: 'news-risk', exit: false, snapshot, obs }
   }
   const history = arenaCase.history
   if (history.paused) return { action: 'hold', reason: 'paused', exit: false, snapshot, obs }
@@ -303,12 +318,6 @@ function kernelConstraints(playbook, arenaCase) {
     history.sinceLastActionSeconds < playbook.limits.minIntervalSeconds
   ) {
     return { action: 'hold', reason: 'interval-not-elapsed', exit: false, snapshot, obs }
-  }
-  if (
-    !Number.isSafeInteger(obs.evidenceAgeSeconds) ||
-    obs.evidenceAgeSeconds > playbook.limits.maxEvidenceAgeSeconds
-  ) {
-    return { action: 'hold', reason: 'evidence-stale', exit: false, snapshot, obs }
   }
   if (
     !Number.isSafeInteger(obs.utilizationBps) ||
@@ -353,10 +362,20 @@ function kernelConstraints(playbook, arenaCase) {
 /** Rules-only kernel decision (no proposal). */
 export function rulesDecision(playbook, arenaCase) {
   const c = kernelConstraints(playbook, arenaCase)
-  if (c.action === 'act') {
-    return { action: 'act', amountUnits: c.amountUnits, reason: c.reason, accepted: true }
+  const extras = {
+    ...(c.triggered ? { triggered: c.triggered } : {}),
+    ...(c.warnings ? { warnings: c.warnings } : {}),
   }
-  return { action: c.action, amountUnits: 0, reason: c.reason, accepted: true }
+  if (c.action === 'act') {
+    return {
+      action: 'act',
+      amountUnits: c.amountUnits,
+      reason: c.reason,
+      accepted: true,
+      ...extras,
+    }
+  }
+  return { action: c.action, amountUnits: 0, reason: c.reason, accepted: true, ...extras }
 }
 
 /** Kernel checks a model proposal against the playbook; rejected proposals are
@@ -397,6 +416,8 @@ export function evaluateModelProposal(playbook, arenaCase, proposal) {
       accepted,
       rejectionReason: accepted ? null : 'exit_required',
       proposal: { action, accepted, rejectionReason: accepted ? null : 'exit_required' },
+      ...(c.triggered ? { triggered: c.triggered } : {}),
+      ...(c.warnings ? { warnings: c.warnings } : {}),
     }
   }
   if (action === 'exit_all') {

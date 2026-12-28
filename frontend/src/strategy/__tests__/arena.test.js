@@ -951,6 +951,70 @@ describe('arena seven-invariant acceptance — standardized scores and strict ga
     costTokens: null,
   })
 
+  it('runs fresh evidence and readable exit triggers before news, pauses, intervals, and warnings', () => {
+    const unknownNews = {
+      status: 'unknown',
+      riskType: 'unknown',
+      severity: 'unknown',
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    }
+    const pool96UnknownNews = customCase({
+      id: 'pool96-unknown-news',
+      judgement: { action: 'exit_all' },
+      obs: observation({ utilizationBps: 9600, news: unknownNews }),
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, pool96UnknownNews)).toMatchObject({
+      action: 'exit_all',
+      reason: 'exit-rule',
+      triggered: ['pool-crowded'],
+    })
+    const pool96OracleNull = customCase({
+      id: 'pool96-oracle-null',
+      judgement: { action: 'exit_all' },
+      obs: observation({ utilizationBps: 9600, oracleDivergenceBps: null }),
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, pool96OracleNull)).toMatchObject({
+      action: 'exit_all',
+      reason: 'exit-rule',
+      triggered: ['pool-crowded'],
+    })
+    const pool96PausedInterval = customCase({
+      id: 'pool96-paused-interval',
+      judgement: { action: 'exit_all' },
+      history: {
+        paused: true,
+        fundsPlacedUnits: 100,
+        enteredUnits: 100,
+        completedRuns: 1,
+        sinceLastActionSeconds: 1,
+      },
+      obs: observation({ utilizationBps: 9600 }),
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, pool96PausedInterval)).toMatchObject({
+      action: 'exit_all',
+      reason: 'exit-rule',
+    })
+    const stalePool96 = customCase({
+      id: 'pool96-stale',
+      judgement: { action: 'exit_all' },
+      obs: observation({ utilizationBps: 9600, evidenceAgeSeconds: 1200 }),
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, stalePool96)).toMatchObject({
+      action: 'hold',
+      reason: 'evidence-stale',
+    })
+    const unreadableOnly = customCase({
+      id: 'exit-unreadable-only',
+      judgement: { action: 'hold' },
+      obs: observation({ utilizationBps: null, oracleDivergenceBps: null }),
+    })
+    expect(rulesDecision(DEFAULT_PLAYBOOK, unreadableOnly)).toMatchObject({
+      action: 'hold',
+      reason: 'exit-field-unreadable',
+    })
+  })
+
   it('compares standardized case scores independent of tranche and cap limits while keeping actual net display', async () => {
     const baseline = await evaluateArena({ playbook: DEFAULT_PLAYBOOK, mode: 'rules-only' })
     expect(verdictFor(baseline, initial()).eligible).toBe(true)

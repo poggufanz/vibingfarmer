@@ -365,18 +365,26 @@ describe('playbook compiler — deterministic exit rules', () => {
     })
   })
 
-  it('unreadable fields hold with warnings and never trigger/assume safe', () => {
+  it('returns readable triggers together with warnings and holds only when nothing readable triggered', () => {
     const out = evaluateExitRules(rules, { utilizationBps: 9999 })
-    expect(out.action).toBe('hold')
-    expect(out.exit).toBe(false)
-    expect(out.triggered).toEqual([])
-    expect(out.warnings).toEqual([
-      { code: 'field-unreadable', field: 'oracleDivergenceBps', ruleId: 'oracle-diverged' },
-    ])
-    // Even when another rule would trigger, an unreadable field makes the whole result hold.
+    expect(out).toMatchObject({
+      action: 'exit_all',
+      exit: true,
+      triggered: ['pool-crowded'],
+      warnings: [
+        { code: 'field-unreadable', field: 'oracleDivergenceBps', ruleId: 'oracle-diverged' },
+      ],
+    })
+    // One unreadable field invalidates only its own rule; another readable trigger still exits.
     const bad = evaluateExitRules(rules, { utilizationBps: '9999', oracleDivergenceBps: 9999 })
-    expect(bad.action).toBe('hold')
-    expect(bad.exit).toBe(false)
-    expect(bad.warnings).toHaveLength(1)
+    expect(bad).toMatchObject({
+      action: 'exit_all',
+      exit: true,
+      triggered: ['oracle-diverged'],
+      warnings: [{ code: 'field-unreadable', field: 'utilizationBps', ruleId: 'pool-crowded' }],
+    })
+    const hold = evaluateExitRules(rules, { utilizationBps: '9999', oracleDivergenceBps: null })
+    expect(hold).toMatchObject({ action: 'hold', exit: false, triggered: [] })
+    expect(hold.warnings).toHaveLength(2)
   })
 })
