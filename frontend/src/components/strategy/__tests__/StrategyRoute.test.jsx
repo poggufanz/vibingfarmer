@@ -280,7 +280,7 @@ describe('StrategyRoute — route header sits apart from the stage tabs (real la
 })
 
 // Task 2 (Pocket Crew design alignment): the route-level header living above StrategyProgress --
-// a single `<h1>` ("Hire a crew, once.") the route owns, plus a "Step N of 3" counter for the
+// a single `<h1>` ("Put to work") the route owns, plus a "Step N of 3" counter for the
 // current stage. Demotes each stage's own heading to `<h2>` so this is the only h1 on the route
 // (item 1's a11y invariant, exercised for all three stages by strategyA11y.test.jsx elsewhere).
 const baseProps = {
@@ -295,19 +295,20 @@ const baseProps = {
 }
 
 describe('StrategyRoute header', () => {
-  it('renders the route h1 and the step counter for the current stage', () => {
+  it('names the page and marks the current step', () => {
     render(<StrategyRoute {...baseProps} />)
-    expect(screen.getByRole('heading', { level: 1, name: /hire a crew, once/i })).toBeTruthy()
-    expect(screen.getByText('Step 1 of 3')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: 'Put to work' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /1 · Plan/ }).getAttribute('aria-current')).toBe(
+      'step'
+    )
   })
 
-  it('keeps the route introduction bounded and explicit before any movement', () => {
+  it('says nothing moves before confirmation and what one signature covers', () => {
     render(<StrategyRoute {...baseProps} />)
-    const intro = screen.getByText(
-      'Three short steps. You sign at the very end, one time, and the limits you set are enforced by the chain not by us.'
-    )
-    expect(intro).toBeTruthy()
-    expect(intro.textContent).not.toMatch(/forever|everything/i)
+    expect(screen.getByText('Nothing moves until you review and confirm.')).toBeTruthy()
+    const scope = screen.getByText(/One signature sets a shared budget and expiry/)
+    expect(scope.textContent).toMatch(/on-chain limit/)
+    expect(scope.textContent).not.toMatch(/forever|everything/i)
   })
 
   it('numbers the stage tabs', () => {

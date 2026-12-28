@@ -230,6 +230,7 @@ const Harness = forwardRef(function Harness({ mocks, initialFlowState }, ref) {
             vaultTotalShares={mocks.vaultTotalShares ?? FUNDED_VAULT}
             stellarVenue={readyStellarVenue}
             base={mocks.base ?? disconnectedBase}
+            baseActionsAvailable
             runId={mocks.runId || 'run-1'}
             onGenerate={onGenerate}
             onRetryLive={onGenerate}
@@ -295,7 +296,7 @@ describe('Strategy journeys (Task 13, Wave 5) — 22 approved-spec cases', () =>
   it('J1: first visit reaches Plan input with nothing decided yet, matching initialStrategyFlowState', () => {
     const ref = { current: null }
     render(<Harness ref={ref} mocks={{ onGenerate: vi.fn() }} />)
-    expect(screen.getByText('How much do you want to put to work?')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Deposit settings' })).toBeTruthy()
     expect(ref.current.getState()).toEqual(initialStrategyFlowState)
   })
 

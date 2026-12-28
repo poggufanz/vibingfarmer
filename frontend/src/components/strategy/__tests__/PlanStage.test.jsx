@@ -122,6 +122,13 @@ function deferred() {
   return { promise, resolve, reject }
 }
 
+// Reads one term from the deposit preview, the only surface that states the plan's rate and fee.
+function readout(label) {
+  const preview = document.querySelector('.vf-deposit-preview')
+  return within(preview).getByText(label).nextElementSibling.textContent
+}
+const netApy = () => readout('Net APY')
+
 const disconnectedBase = { connected: false, healthy: null, mandateView: null, action: null }
 
 async function fillAndSubmit({ amount = '100', risk = 'Steady' }) {
@@ -155,52 +162,100 @@ describe('PlanStage — first visit input', () => {
     expect(screen.getByText(/Nothing moves until you review and confirm/)).toBeTruthy()
   })
 
-  it('renders the funding path without fabricating a balance', () => {
+  it('offers wallet and faucet actions without fabricating an unread balance', () => {
     const onOpenWallet = vi.fn()
     const onUseFaucet = vi.fn()
+    const onRefreshBalance = vi.fn()
     render(
       <PlanStage
+        connected
         vaultTotalShares={FUNDED_VAULT}
         base={disconnectedBase}
         onGenerate={vi.fn()}
-        walletBalanceView={{ state: 'unavailable' }}
+        walletBalanceUnits={{ state: 'unavailable', units: null }}
         onOpenWallet={onOpenWallet}
         onUseFaucet={onUseFaucet}
+        onRefreshBalance={onRefreshBalance}
       />
     )
 
-    expect(screen.getByText('Available in VF Wallet')).toBeTruthy()
-    expect(screen.getByText('Unavailable')).toBeTruthy()
+    const balance = document.querySelector('.vf-balance-line')
+    expect(balance.textContent).toMatch(/Available\s*Unavailable/)
+    expect(balance.textContent).not.toMatch(/\b0\b/)
+    expect(screen.getByRole('button', { name: 'Max' }).disabled).toBe(true)
+    fireEvent.click(within(balance).getByRole('button', { name: 'Retry' }))
     fireEvent.click(screen.getByRole('button', { name: 'Open VF Wallet' }))
     fireEvent.click(screen.getByRole('button', { name: 'Use faucet' }))
+    expect(onRefreshBalance).toHaveBeenCalledOnce()
     expect(onOpenWallet).toHaveBeenCalledOnce()
     expect(onUseFaucet).toHaveBeenCalledOnce()
   })
 
-  it('shows the shortfall actions only for an insufficient balance result', () => {
+  it('names the exact shortfall and blocks the plan until the wallet can cover it', () => {
+    const onGenerate = vi.fn()
     render(
       <PlanStage
+        connected
         vaultTotalShares={FUNDED_VAULT}
         base={disconnectedBase}
-        onGenerate={vi.fn()}
-        walletBalanceView={{
-          state: 'known',
-          display: '10 USDC',
-          code: 'INSUFFICIENT_WALLET_BALANCE',
-          shortfallDisplay: '5 USDC',
-        }}
+        onGenerate={onGenerate}
+        walletBalanceUnits={{ state: 'known', units: 10_0000000n }}
         onOpenWallet={vi.fn()}
         onUseFaucet={vi.fn()}
       />
     )
+    fireEvent.click(screen.getByRole('radio', { name: 'Steady' }))
+    const amount = screen.getByLabelText('Amount in USDC')
+    const build = screen.getByRole('button', { name: 'Build my plan' })
 
-    expect(screen.getByText('Add 5 USDC to continue.')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Max' }).disabled).toBe(true)
+    fireEvent.change(amount, { target: { value: '15' } })
+    const alert = screen.getByRole('alert')
+    expect(alert.textContent).toBe('Add 5 USDC to continue.')
+    expect(amount.getAttribute('aria-describedby')).toBe(alert.id)
+    expect(build.disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Max' }))
+    expect(amount.value).toBe('10')
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(build.disabled).toBe(false)
+  })
+
+  it('shows no Base control or eligibility while Base actions are unavailable', async () => {
+    const onGenerate = vi.fn().mockResolvedValue({
+      source: 'deepseek',
+      sourceState: 'live-ai',
+      stellarUnits: '1000000000',
+      baseAllocations: [],
+    })
+    render(
+      <PlanStage
+        vaultTotalShares={FUNDED_VAULT}
+        base={{
+          connected: true,
+          healthy: true,
+          mandateView: { status: 'ready', ready: true, primaryCopy: 'Ready copy.' },
+          action: null,
+        }}
+        onGenerate={onGenerate}
+      />
+    )
+    expect(document.body.textContent).not.toMatch(/Base testnet|Base Sepolia/)
+    await fillAndSubmit({})
+    await screen.findByRole('button', { name: 'Accept plan' })
+    expect(onGenerate).toHaveBeenCalledWith(
+      expect.objectContaining({ baseEligible: false }),
+      expect.any(Function)
+    )
   })
 
   it('groups the Base connect and build actions in their own spaced row', () => {
     const { container } = render(
-      <PlanStage vaultTotalShares={FUNDED_VAULT} base={disconnectedBase} onGenerate={vi.fn()} />
+      <PlanStage
+        baseActionsAvailable
+        vaultTotalShares={FUNDED_VAULT}
+        base={disconnectedBase}
+        onGenerate={vi.fn()}
+      />
     )
     const actions = container.querySelector('.pc-plan-actions')
     expect(actions.children).toHaveLength(2)
@@ -302,6 +357,7 @@ describe('PlanStage — Base availability is consumed, never re-derived', () => 
     render(
       <PlanStage
         vaultTotalShares={FUNDED_VAULT}
+        baseActionsAvailable
         base={disconnectedBase}
         onGenerate={onGenerate}
         onConnectForBase={onConnectForBase}
@@ -328,6 +384,7 @@ describe('PlanStage — Base availability is consumed, never re-derived', () => 
     const onSetupBase = vi.fn()
     render(
       <PlanStage
+        baseActionsAvailable
         vaultTotalShares={FUNDED_VAULT}
         base={{
           connected: true,
@@ -367,6 +424,7 @@ describe('PlanStage — Base availability is consumed, never re-derived', () => 
     })
     render(
       <PlanStage
+        baseActionsAvailable
         vaultTotalShares={FUNDED_VAULT}
         base={{
           connected: true,
@@ -596,7 +654,7 @@ describe('PlanStage — reviewed plan (Stellar-only)', () => {
         await page.setViewportSize({ width, height: 900 })
         await page.setContent(buildLayoutHarnessHtml(container.innerHTML))
         const geometry = await page.evaluate(() => {
-          const expectedLabel = 'Planned for Autofarm Vault → Blend Capital v2'
+          const expectedLabel = 'Vault deposit'
           const row = Array.from(document.querySelectorAll('.pc-fact-row')).find((candidate) =>
             candidate.textContent.includes(expectedLabel)
           )
@@ -715,7 +773,7 @@ describe('PlanStage — reviewed plan (Stellar-only)', () => {
     ).toHaveLength(1)
   })
 
-  it('renders "APY Unavailable" honestly when the venue carries no live yield', async () => {
+  it('renders an unavailable net APY honestly when the venue carries no live yield', async () => {
     const onGenerate = vi.fn().mockResolvedValue({
       source: 'deepseek',
       sourceState: 'live-ai',
@@ -727,10 +785,8 @@ describe('PlanStage — reviewed plan (Stellar-only)', () => {
     )
     await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
     await screen.findByRole('button', { name: 'Accept plan' })
-    const note = screen.getByText('APY Unavailable')
-    expect(note.className).toMatch(/pc-plan-yield-note/)
-    expect(note.textContent).not.toContain('!')
-    expect(document.querySelector('.pc-plan-facts').contains(note)).toBe(false)
+    expect(netApy()).toBe('Unavailable')
+    expect(document.querySelector('.pc-plan-facts').textContent).not.toMatch(/APY/)
   })
 
   it('does not use flat catalog APY or incomplete nested yield for the plan estimate', async () => {
@@ -756,9 +812,8 @@ describe('PlanStage — reviewed plan (Stellar-only)', () => {
     )
     await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
     await screen.findByRole('button', { name: 'Accept plan' })
-    expect(screen.getByText('APY Unavailable')).toBeTruthy()
-    expect(screen.queryByText('5.5% APY')).toBeNull()
-    expect(screen.queryByText('99% APY')).toBeNull()
+    expect(netApy()).toBe('Unavailable')
+    expect(document.body.textContent).not.toMatch(/5\.5%|99%/)
   })
 
   it('uses only a complete nested live venue record for the plan estimate', async () => {
@@ -983,7 +1038,14 @@ describe('PlanStage — reviewed plan with a Base bridge leg', () => {
         },
       ],
     })
-    render(<PlanStage vaultTotalShares={FUNDED_VAULT} base={readyBase} onGenerate={onGenerate} />)
+    render(
+      <PlanStage
+        baseActionsAvailable
+        vaultTotalShares={FUNDED_VAULT}
+        base={readyBase}
+        onGenerate={onGenerate}
+      />
+    )
     await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
     await screen.findByRole('button', { name: 'Accept plan' })
   }
@@ -1058,7 +1120,14 @@ describe('PlanStage — reviewed plan with a Base bridge leg', () => {
         },
       ],
     })
-    render(<PlanStage vaultTotalShares={FUNDED_VAULT} base={readyBase} onGenerate={onGenerate} />)
+    render(
+      <PlanStage
+        baseActionsAvailable
+        vaultTotalShares={FUNDED_VAULT}
+        base={readyBase}
+        onGenerate={onGenerate}
+      />
+    )
     await fillAndSubmit({ amount: '9007199254.740993', risk: 'Steady', onGenerate })
     await screen.findByRole('button', { name: 'Accept plan' })
 
@@ -1099,7 +1168,14 @@ describe('PlanStage — C2: the reviewed amount must reconcile with the typed am
         },
       ], // +50 USDC bridge cap -- 150 USDC total against a typed 100
     })
-    render(<PlanStage vaultTotalShares={FUNDED_VAULT} base={readyBase} onGenerate={onGenerate} />)
+    render(
+      <PlanStage
+        baseActionsAvailable
+        vaultTotalShares={FUNDED_VAULT}
+        base={readyBase}
+        onGenerate={onGenerate}
+      />
+    )
     await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
 
     await screen.findByRole('alert')
@@ -1319,6 +1395,7 @@ describe('PlanStage — I3: Set up Base testnet stays reachable alongside a revi
     })
     render(
       <PlanStage
+        baseActionsAvailable
         vaultTotalShares={FUNDED_VAULT}
         base={{
           connected: true,
@@ -1604,7 +1681,8 @@ describe('PlanStage — owner report: P0 correctness (items 1, 2, 3, 4)', () => 
       within(document.querySelector('.pc-plan-facts')).getAllByText('Stellar testnet')
     ).toHaveLength(1)
     expect(screen.getAllByText(/^Expires /)).toHaveLength(1)
-    expect(screen.getAllByText(/APY Unavailable/)).toHaveLength(1)
+    expect(screen.getAllByText('Net APY')).toHaveLength(1)
+    expect(netApy()).toBe('Unavailable')
   })
 
   it('item 7: every worker instructions disclosure loads collapsed, uniformly -- no default expand-state mismatch', async () => {
@@ -2046,14 +2124,18 @@ describe('the plan so far aside', () => {
   // elements" before the aside is ever queried -- this is exactly why every other test in this
   // file already uses the exact string `'Amount in USDC'` (see the "amount presets and crew
   // line" describe block's own header comment above, which documents the identical tradeoff).
-  it('lists planned amount, crew count and zero fees once inputs are set', () => {
+  it('lists planned amount, crew count and the sponsored fee once inputs are set', () => {
     renderPlanStage()
     fireEvent.change(screen.getByLabelText('Amount in USDC'), { target: { value: '250' } })
     fireEvent.click(screen.getByRole('radio', { name: /balanced/i }))
     const aside = screen.getByRole('complementary', { name: /the plan so far/i })
+    expect(within(aside).getByText('250 USDC')).toBeTruthy()
     expect(aside.textContent).toMatch(/blend/i)
     expect(aside.textContent).toMatch(/network fee/i)
-    expect(aside.textContent).toMatch(/sponsored by fee-bump relay/i)
+    expect(readout('Network fee')).toBe('Sponsored')
+    expect(
+      within(aside).getByText(/only approved actions qualify for fee sponsorship/i)
+    ).toBeTruthy()
   })
 
   it('places the Vault Advisor directly below the plan summary and opens customization', () => {
@@ -2149,13 +2231,14 @@ describe('the plan so far aside', () => {
     await screen.findByRole('button', { name: 'Accept plan' })
 
     const aside = screen.getByRole('complementary', { name: /the plan so far/i })
-    expect(within(aside).getByText('Planned for Autofarm Vault → Blend Capital v2')).toBeTruthy()
+    expect(within(aside).getByText('Autofarm Vault → Blend Capital v2')).toBeTruthy()
+    expect(within(aside).getByText('Vault deposit').closest('li').textContent).toContain('Planned')
     expect(within(aside).queryByText('Deployed to Blend v2')).toBeNull()
     expect(within(aside).queryByText(/0x[a-f0-9]{8,}/i)).toBeNull()
     expect(within(aside).queryByText(/Confirmed/)).toBeNull()
   })
 
-  it('shows APY Unavailable when the nested source yield is unavailable and ignores flat APY', async () => {
+  it('shows net APY as unavailable when the nested source yield is unavailable and ignores flat APY', async () => {
     const onGenerate = vi.fn().mockResolvedValue({
       source: 'deepseek',
       sourceState: 'live-ai',
@@ -2166,8 +2249,8 @@ describe('the plan so far aside', () => {
     await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
     await screen.findByRole('button', { name: 'Accept plan' })
 
-    expect(screen.getByText('APY Unavailable')).toBeTruthy()
-    expect(screen.queryByText(/(?:0|4\.8)% APY/)).toBeNull()
+    expect(netApy()).toBe('Unavailable')
+    expect(document.body.textContent).not.toMatch(/4\.8%/)
     expect(screen.queryByText(/Yield unavailable/)).toBeNull()
   })
 
@@ -2186,11 +2269,12 @@ describe('the plan so far aside', () => {
       mandateView: { status: 'ready', ready: true, primaryCopy: 'Ready copy.' },
       action: null,
     }
-    renderPlanStage({ base: readyBase, onGenerate })
+    renderPlanStage({ baseActionsAvailable: true, base: readyBase, onGenerate })
     await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
     await screen.findByRole('button', { name: 'Accept plan' })
     const aside = screen.getByRole('complementary', { name: /the plan so far/i })
-    expect(within(aside).queryByText('Planned for Autofarm Vault → Blend Capital v2')).toBeNull()
+    expect(within(aside).queryByText('Vault deposit')).toBeNull()
+    expect(within(aside).queryByText('Autofarm Vault → Blend Capital v2')).toBeNull()
     expect(within(aside).getByText('Planned for Base Sepolia')).toBeTruthy()
     expect(within(aside).queryByText('0 USDC')).toBeNull()
   })
@@ -2210,7 +2294,11 @@ describe('the plan so far aside', () => {
       mandateView: { status: 'ready', ready: true },
       action: null,
     }
-    const { container } = renderPlanStage({ onGenerate, base: readyBase })
+    const { container } = renderPlanStage({
+      baseActionsAvailable: true,
+      onGenerate,
+      base: readyBase,
+    })
     await fillAndSubmit({ amount: '100', risk: 'Steady', onGenerate })
     await screen.findByRole('button', { name: 'Accept plan' })
 
@@ -2332,7 +2420,7 @@ describe('the plan so far aside', () => {
       mandateView: { status: 'ready', ready: true, primaryCopy: 'Ready copy.' },
       action: null,
     }
-    renderPlanStage({ base: readyBase, onGenerate })
+    renderPlanStage({ baseActionsAvailable: true, base: readyBase, onGenerate })
     fireEvent.change(screen.getByLabelText('Amount in USDC'), { target: { value: '100' } })
     fireEvent.click(screen.getByRole('radio', { name: 'Steady' }))
     fireEvent.click(screen.getByRole('button', { name: 'Build my plan' }))
@@ -2359,7 +2447,9 @@ describe('the plan so far aside', () => {
       fireEvent.change(screen.getByLabelText('Amount in USDC'), { target: { value: '1e307' } })
     ).not.toThrow()
     const aside = screen.getByRole('complementary', { name: /the plan so far/i })
-    expect(within(aside).getByText('Amount unavailable')).toBeTruthy()
+    expect(within(aside).queryByText('Vault deposit')).toBeNull()
+    expect(readout('Estimated shares')).toBe('Unavailable')
+    expect(aside.textContent).not.toMatch(/\b0 USDC/)
   })
 
   // Bundled minor (review finding): the existing no-APY test omits `stellarVenue` entirely, which

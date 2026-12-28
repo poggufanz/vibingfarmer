@@ -22,16 +22,19 @@ import { loadSettings } from '../store/settingsStore.js'
 import { useNavigateTo } from '../app/router.js'
 import { fetchBaseHistory } from '../base/baseHistory.js'
 import { readBaseOwner } from '../wallet/baseBinding.js'
+import { describePnlLedger } from '../money/pnlClient.js'
 import {
   fetchUnifiedActivity,
   mergeActivityRows,
   normalizeBaseRows,
   normalizeReceiptRows,
 } from '../history/unifiedHistory.js'
+import { useSlidingPill } from '../ui/useSlidingPill.js'
 import './HistoryPanel.css'
 
 const BASE_EXPLORER_TX = 'https://base-sepolia.blockscout.com/tx/'
 const TAB_IDS = Object.freeze(['transactions', 'base', 'strategies', 'reasoning', 'all'])
+const ALL_LEDE_WITHOUT_BASE = 'This device, Stellar and vault events merged into one list.'
 const TABS = Object.freeze([
   { id: 'transactions', label: 'Transactions' },
   { id: 'base', label: 'Base' },
@@ -714,7 +717,9 @@ function tabRowsFor(tab, lists) {
   return lists[tab] || []
 }
 
-function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
+function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null, showBase = true }) {
+  const tabs = showBase ? TABS : TABS.filter((item) => item.id !== 'base')
+  const tabIds = tabs.map((item) => item.id)
   const [tab, setTab] = useState('transactions')
   const [nonce, setNonce] = useState(0)
   const [data, setData] = useState({ transactions: [], strategies: [], reasoning: [] })
@@ -725,6 +730,8 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
   const [unified, setUnified] = useState({ rows: [], sources: {}, partial: false, loading: false })
   const [page, setPage] = useState(1)
   const tabRefs = useRef({})
+  const tabListRef = useRef(null)
+  useSlidingPill(tabListRef, tab, '[aria-selected="true"]')
 
   useEffect(() => {
     setData({
@@ -868,7 +875,7 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
   }, [page, totalPages])
 
   const handleTabChange = (nextTab) => {
-    if (!TAB_IDS.includes(nextTab)) return
+    if (!tabIds.includes(nextTab)) return
     setTab(nextTab)
     setPage(1)
   }
@@ -879,19 +886,19 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
   }
 
   const handleTabKeyDown = (event, id) => {
-    const index = TAB_IDS.indexOf(id)
+    const index = tabIds.indexOf(id)
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault()
-      focusAndActivate(TAB_IDS[(index + 1) % TAB_IDS.length])
+      focusAndActivate(tabIds[(index + 1) % tabIds.length])
     } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault()
-      focusAndActivate(TAB_IDS[(index - 1 + TAB_IDS.length) % TAB_IDS.length])
+      focusAndActivate(tabIds[(index - 1 + tabIds.length) % tabIds.length])
     } else if (event.key === 'Home') {
       event.preventDefault()
-      focusAndActivate(TAB_IDS[0])
+      focusAndActivate(tabIds[0])
     } else if (event.key === 'End') {
       event.preventDefault()
-      focusAndActivate(TAB_IDS[TAB_IDS.length - 1])
+      focusAndActivate(tabIds[tabIds.length - 1])
     } else if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
       event.preventDefault()
       handleTabChange(id)
@@ -933,11 +940,15 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
       value: lastMove === null ? 'Nothing yet' : formatTime(lastMove),
       tone: lastMove === null ? 'idle' : 'live',
     },
-    {
-      label: 'Base custody',
-      value: baseLinked ? 'Passkey linked' : 'Not linked',
-      tone: baseLinked ? 'live' : 'idle',
-    },
+    ...(showBase
+      ? [
+          {
+            label: 'Base custody',
+            value: baseLinked ? 'Passkey linked' : 'Not linked',
+            tone: baseLinked ? 'live' : 'idle',
+          },
+        ]
+      : []),
   ]
 
   return (
@@ -975,18 +986,14 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
         {pnlLedger && (
           <div className="history-pnl-summary" aria-label="PnL ledger summary">
             <span>Realized PnL</span>
-            <strong>
-              {pnlLedger.coverage?.status === 'complete' && pnlLedger.principalUnavailable !== true
-                ? pnlLedger.realizedPnlDisplay || 'Unavailable'
-                : 'Unavailable'}
-            </strong>
+            <strong>{describePnlLedger(pnlLedger).realized ?? 'Unavailable'}</strong>
             <small>Coverage: {pnlLedger.coverage?.status || 'Unavailable'}</small>
           </div>
         )}
       </header>
 
-      <div className="history-tabs" role="tablist" aria-label="History views">
-        {TABS.map((item) => {
+      <div ref={tabListRef} className="history-tabs" role="tablist" aria-label="History views">
+        {tabs.map((item) => {
           const isActive = tab === item.id
           const tabId = `history-tab-${item.id}`
           return (
@@ -1022,7 +1029,9 @@ function HistoryPanel({ connectedAddress, historyRead, pnlLedger = null }) {
         <div className="history-ledger-head">
           <div>
             <h2 className="history-ledger-title">{TAB_COPY[tab].title}</h2>
-            <p className="history-ledger-lede">{TAB_COPY[tab].lede}</p>
+            <p className="history-ledger-lede">
+              {tab === 'all' && !showBase ? ALL_LEDE_WITHOUT_BASE : TAB_COPY[tab].lede}
+            </p>
           </div>
           <div className="history-ledger-meta">
             {activeFact.value != null && (

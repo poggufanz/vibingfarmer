@@ -57,3 +57,23 @@ export function currentDomTheme(
 ) {
   return normalizeTheme(root?.getAttribute('data-theme'))
 }
+
+// The theme a person picked. The app opens in Forest until they choose otherwise.
+const THEME_STORAGE_KEY = 'vf_theme'
+
+export function readStoredTheme() {
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY)
+    return stored ? normalizeTheme(stored) : THEME_IDS.FOREST
+  } catch {
+    return THEME_IDS.FOREST
+  }
+}
+
+export function storeTheme(theme) {
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, normalizeTheme(theme))
+  } catch {
+    // Private mode: the choice still applies to this visit.
+  }
+}

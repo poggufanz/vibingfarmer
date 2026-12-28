@@ -29,10 +29,15 @@ export function DepositPreview({ amount, totalShares, totalAssets, yieldView, li
           <dt>Net APY</dt>
           <dd>{verified ? `${netApy.apy}%` : 'Unavailable'}</dd>
         </div>
-        {netApy.state === 'known' && netApy.isEstimated && (
+        {/* Kept while the rate is still loading, so its arrival never pushes the page down. */}
+        {!verified && (
           <div>
             <dt>Indicative APR</dt>
-            <dd>{netApy.apy.toLocaleString('en-US', { maximumFractionDigits: 4 })}%</dd>
+            <dd>
+              {netApy.state === 'known' && netApy.isEstimated
+                ? `${netApy.apy.toLocaleString('en-US', { maximumFractionDigits: 4 })}%`
+                : 'Unavailable'}
+            </dd>
           </div>
         )}
         <div>

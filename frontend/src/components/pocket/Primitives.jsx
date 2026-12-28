@@ -420,6 +420,9 @@ export function StageShell({ eyebrow, title, description, aside, children, actio
 // Dialog
 // ---------------------------------------------------------------------------------------------
 
+// Matches --motion-overlay-exit in vf-motion.css.
+const DIALOG_EXIT_MS = 150
+
 const FOCUSABLE_SELECTOR =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), ' +
   'select:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -711,6 +714,32 @@ function useDialogOpenerCapture({ open, openerRef }) {
   }, [open, openerRef])
 }
 
+// React removes a dialog the moment its caller closes it, so the closing motion plays on an inert
+// copy that lives for one short animation. Focus, inertness and the real close never wait for it.
+function playDialogExit(node) {
+  const doc = node.ownerDocument
+  const view = doc.defaultView
+  if (typeof node.animate !== 'function' || !doc.body) return
+  if (view?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+
+  const ghost = doc.createElement('div')
+  ghost.className = node.className
+  ghost.dataset.dialogExit = 'true'
+  ghost.setAttribute('aria-hidden', 'true')
+  ghost.setAttribute('inert', '')
+  for (const child of node.children) ghost.append(child.cloneNode(true))
+  for (const element of ghost.querySelectorAll('[id], [name], [role]')) {
+    element.removeAttribute('id')
+    element.removeAttribute('name')
+    element.removeAttribute('role')
+  }
+  doc.body.append(ghost)
+  const panel = node.querySelector('.pc-dialog-panel')
+  const ghostPanel = ghost.querySelector('.pc-dialog-panel')
+  if (panel && ghostPanel) ghostPanel.scrollTop = panel.scrollTop
+  view.setTimeout(() => ghost.remove(), DIALOG_EXIT_MS)
+}
+
 function useDialogLifecycle({ open, dialogRef, openerRef, requestCloseRef }) {
   useLayoutEffect(() => {
     if (!open || !dialogRef.current) return undefined
@@ -725,6 +754,7 @@ function useDialogLifecycle({ open, dialogRef, openerRef, requestCloseRef }) {
     const close = () => {
       if (closed) return
       closed = true
+      playDialogExit(node)
       if (SUPPORTS_NATIVE_DIALOG && node.open) node.close()
       releaseIsolation()
       restoreFocus()

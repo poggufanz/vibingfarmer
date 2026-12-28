@@ -4,6 +4,7 @@
    ============================================ */
 import {
   useState as useS,
+  useLayoutEffect as useLayoutE,
   useEffect as useE,
   useRef as useR,
   useMemo as useM,
@@ -51,7 +52,8 @@ import { shortAddr } from './screens.jsx'
 import { startVisibilityPolling } from './async/visibilityPolling.js'
 import { MemoryModal, makeInitialExecState } from './agents.jsx'
 import { useTweaks, TweaksPanel, TweakSection, TweakRadio } from './dev/tweaks-panel.jsx'
-import { applyTheme, normalizeTheme } from './design/theme.js'
+import { applyTheme, readStoredTheme, storeTheme, THEME_IDS } from './design/theme.js'
+import { buildShellBalances } from './money/shellBalances.js'
 import { buildCrewPersonas } from './crew/buildCrewPersonas.js'
 
 import {
@@ -376,8 +378,18 @@ const sendPushNotification = async (ev, passedSettings) => {
 /* ---------- Palette picker ---------- */
 
 /* ---------- Helpers ---------- */
+// Marketing and evidence pages that sit outside the signed-in workspace.
+// Accounts the crew lanes already show with their own limits.
+function crewLaneAddresses(crew) {
+  return (crew?.personas ?? [])
+    .flatMap((persona) => persona.children ?? [])
+    .map((child) => child.identity?.address)
+    .filter(Boolean)
+}
+
+const PUBLIC_PATHS = ['/explorer', '/ecosystem', '/replay']
+
 const TWEAK_DEFAULTS = /*EDITMODE-BEGIN*/ {
-  palette: 'forest',
   density: 'comfortable',
   speed: 'medium',
 } /*EDITMODE-END*/
@@ -1051,6 +1063,10 @@ export function shouldCommitMoneyFetch({ fetchOwner, currentOwner, readToken, cu
   )
 }
 
+// How long a money refresh waits for the PnL ledger before using the last one it saw, so a slow
+// ledger endpoint can never hold back live balances.
+const PNL_READ_WAIT_MS = 4000
+
 /**
  * Read-only: discovery -> money -> assembled snapshot for `owner`. No submit/sign/write seam
  * exists on this function's signature at all — a reload/reconnect that calls this can, by
@@ -1075,7 +1091,7 @@ export async function fetchMyMoneySnapshot({
     discovery,
     now,
     depositLedger,
-    pnlLedger,
+    pnlLedger: await pnlLedger,
     ...(signal ? { signal } : {}),
   })
   return { discovery, money: buildMoneySnapshot(reads) }
@@ -1283,7 +1299,7 @@ function LazyScreen({ resetKey, children }) {
 const App = () => {
   const devMode = isDevMode()
   const [tweaks, setTweak] = useTweaks(TWEAK_DEFAULTS)
-  const normalizedTheme = normalizeTheme(tweaks.palette)
+  const [theme, setThemeState] = useS(readStoredTheme)
 
   // stage: 'strategy' | 'connect' | 'skills' | 'permission' | 'execute' | 'done'
   const [stage, setStage] = useS('strategy')
@@ -1599,10 +1615,21 @@ const App = () => {
     })
   }
 
-  useE(() => {
-    applyTheme(normalizedTheme)
+  // The DOM changes before the state does: BrandLockup and AgentMark read the live theme while
+  // they render, so a later effect would leave them one theme behind.
+  const setTheme = (next) => {
+    storeTheme(next)
+    setThemeState(applyTheme(next))
+  }
+
+  // The public pages are drawn for Forest only; the choice covers the signed-in workspace.
+  const inWorkspace = skipLanding || Boolean(realAddress) || location.pathname === '/onboarding'
+  const publicPage = PUBLIC_PATHS.some((path) => location.pathname.startsWith(path))
+  const activeTheme = inWorkspace && !publicPage ? theme : THEME_IDS.FOREST
+  useLayoutE(() => {
+    applyTheme(activeTheme)
     document.documentElement.dataset.density = tweaks.density
-  }, [normalizedTheme, tweaks.density])
+  }, [activeTheme, tweaks.density])
 
   // Redirect old hash URLs (bookmarks like /#/home → /home)
   useE(() => {
@@ -2691,6 +2718,7 @@ const App = () => {
   // positionsAgents needs it before this block runs) -- see that declaration's own comment.
   const [moneyRead, setMoneyRead] = useS(null) // readOwnerMoney-derived MoneySnapshot (buildMoneySnapshot)
   const [pnlLedger, setPnlLedger] = useS(null)
+  const pnlLedgerRef = useR(null)
   const [moneyActionPending, setMoneyActionPending] = useS(false)
   const [moneyActionError, setMoneyActionError] = useS(null)
   const [moneyWithdrawOpen, setMoneyWithdrawOpen] = useS(false)
@@ -2701,7 +2729,6 @@ const App = () => {
   // Settings modal (option B): open-state-driven overlay beside WithdrawDialog et al, so the
   // TopBar account-panel Settings row pops SettingsPage above the active route without moving
   // the URL. The /settings route below stays the deep-linkable full-page surface.
-  const [settingsOpen, setSettingsOpen] = useS(false)
   const [moneyStopAccessAddress, setMoneyStopAccessAddress] = useS(null)
   const [moneyGrant, setMoneyGrant] = useS(null) // activeGrant.js view-model; null = hide card
   const [moneyGrantPending, setMoneyGrantPending] = useS(false)
@@ -2723,26 +2750,26 @@ const App = () => {
 
   // Persistent PnL is a read-only companion to the live money snapshot. The ledger can be
   // unavailable or partially indexed, so the UI receives the explicit unavailable envelope and
-  // never substitutes a locally guessed return.
-  useE(() => {
-    let alive = true
-    if (!realAddress) {
-      setPnlLedger(null)
-      return undefined
-    }
-    const stopPolling = startVisibilityPolling({
-      run: async () => {
-        const result = await readOwnerPnl({ owner: realAddress, network: 'stellar-testnet' })
-        if (alive && realAddressRef.current === realAddress) setPnlLedger(result)
-      },
-      intervalMs: 30_000,
-      immediate: true,
+  // never substitutes a locally guessed return. It rides the money poll instead of owning a loop:
+  // a ledger arrival must never re-run the money-reload effect, whose cleanup aborts the owner
+  // signal that in-flight withdrawals and revokes depend on.
+  async function refreshPnlLedger(owner, signal) {
+    const read = readOwnerPnl({ owner, network: 'stellar-testnet', signal }).then((result) => {
+      if (signal.aborted || realAddressRef.current !== owner) return null
+      pnlLedgerRef.current = result
+      setPnlLedger(result)
+      return result
     })
-    return () => {
-      alive = false
-      stopPolling()
+    let timer
+    const lastKnown = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(pnlLedgerRef.current), PNL_READ_WAIT_MS)
+    })
+    try {
+      return await Promise.race([read, lastKnown])
+    } finally {
+      clearTimeout(timer)
     }
-  }, [realAddress])
+  }
 
   useE(() => {
     if (moneyWithdrawOpen || moneyStopAccessAddress) setMoneyActionError(null)
@@ -2899,6 +2926,10 @@ const App = () => {
     // action reconciliation. The whole envelope is an input, so the whole envelope is the key.
     [moneyRead, moneyDiscovery]
   )
+  const shellBalances = useM(
+    () => buildShellBalances({ crew, walletBalance: walletBalanceUnits }),
+    [crew, walletBalanceUnits]
+  )
 
   function moneyProtectionSnapshot() {
     const state = lifeboatStateRef.current
@@ -2956,6 +2987,7 @@ const App = () => {
       parentSignal,
     })
     if (actionContext) assertMoneyActionContext(actionContext)
+    const pnlRead = refreshPnlLedger(owner, controller.signal)
     // REFRESH-MONEY-WIRING:START -- MM13 M5, fix round 2: pinned by a source-scan test
     // (app.money.test.jsx) asserting this call passes the LIVE ref objects, not dead literals, and
     // that nothing after the spread overrides them. moneyFetchArgs itself (exported above) is
@@ -2971,7 +3003,7 @@ const App = () => {
       ...moneyFetchArgs(owner, {
         currentOwnerRef: realAddressRef,
         revisionRef: moneyRevisionRef,
-        pnlLedger,
+        pnlLedger: pnlRead,
         signal: controller.signal,
       }),
       onCommit: (snapshot) => {
@@ -3012,6 +3044,8 @@ const App = () => {
   useE(() => {
     let alive = true
     const ownerController = moneyOwnerAbortRef.current
+    pnlLedgerRef.current = null
+    setPnlLedger(null)
     if (!realAddress) {
       moneyFetchAbortRef.current?.abort()
       moneyFetchAbortRef.current = null
@@ -3050,7 +3084,7 @@ const App = () => {
       moneyFetchAbortRef.current = null
       ownerController?.abort()
     }
-  }, [realAddress, pnlLedger])
+  }, [realAddress])
   // MONEY-RELOAD-EFFECT:END
 
   // P1 G5: the persistent grant widget's own read path (activeGrant.js::loadActiveGrant —
@@ -3215,7 +3249,7 @@ const App = () => {
         discovery,
         now: Date.now(),
         depositLedger,
-        pnlLedger,
+        pnlLedger: pnlLedgerRef.current,
         signal,
       })
     }
@@ -5138,11 +5172,8 @@ const App = () => {
   })()
   const moneyStopAccessAgent =
     moneyRead?.agents?.find((a) => a.address === moneyStopAccessAddress) ?? null
-  // Single source for SettingsPage props: the /settings route and the settings modal below
-  // render the same element, so the two surfaces cannot drift apart (route stays the
-  // deep-linkable full-page surface for ?tab=wallet#base-mandate; the modal is the in-place
-  // popup the TopBar Settings row opens without moving the URL).
-  const closeSettings = () => setSettingsOpen(false)
+  // Settings is always the /settings page. It asks its own confirmations, and a page can do that
+  // without ever stacking one modal on another.
   const baseDetected = Boolean(
     realAddress && (readBaseOwner(realAddress) || basePositions.length > 0)
   )
@@ -5160,7 +5191,6 @@ const App = () => {
     },
     userAddress: realAddress,
     walletPhase,
-    onClose: closeSettings,
     grant: moneyGrant,
     onRevokeGrant: () => setConfirmGrantStop(true),
     revokePending: moneyGrantPending,
@@ -5186,7 +5216,18 @@ const App = () => {
   return (
     <div className={`app ${sbExtended ? 'sb-extended' : 'sb-minimized'}`} data-pocket-shell>
       <SkipLink />
-      <Sidebar extended={sbExtended} onToggle={toggleSb} agentCount={crew.activeCount} />
+      <Sidebar
+        extended={sbExtended}
+        onToggle={toggleSb}
+        agentCount={crew.activeCount}
+        personas={moneyDiscovery && moneyRead ? crew.personas : undefined}
+        balances={shellBalances}
+        walletConnected={Boolean(realAddress)}
+        walletLabel={shortAddr(realAddress)}
+        connecting={connectPhase === 'connecting'}
+        onConnect={handleConnect}
+        theme={theme}
+      />
       <main id="main-content" className="main" tabIndex={-1} data-pocket-main data-route-heading>
         <RouteFocus pathname={location.pathname} />
         <TopBar
@@ -5197,7 +5238,8 @@ const App = () => {
           walletLabel={shortAddr(realAddress)}
           onConnect={handleConnect}
           onDisconnect={handleDisconnect}
-          onOpenSettings={() => setSettingsOpen(true)}
+          theme={theme}
+          onThemeChange={setTheme}
           notifications={
             <NotificationCenter
               alerts={agentData.alerts}
@@ -5264,6 +5306,7 @@ const App = () => {
                   revokeError={moneyGrantError}
                   liveYield={moneyLiveYield}
                   pnlLedger={pnlLedger}
+                  onOpenCrew={() => navigate('/agent')}
                 />
               </>
             }
@@ -5314,6 +5357,7 @@ const App = () => {
                           collectionState={moneyModel?.state}
                           presentationNow={Date.now()}
                           personaByAddress={personaByAddress}
+                          laneAddresses={crewLaneAddresses(crew)}
                         />
                       )}
                       <details className="vf-automation">
@@ -5510,21 +5554,6 @@ const App = () => {
             </>
           }
         />
-        {/* Settings modal (option B): same SettingsPage element as the /settings route above
-            (shared settingsPageProps, no drift) popped above the active route without moving
-            the URL. Close via onClose + Escape/backdrop (owned by Dialog). */}
-        <Dialog
-          open={settingsOpen}
-          onClose={closeSettings}
-          label="Settings"
-          className="pc-settings-dialog"
-        >
-          {settingsOpen && (
-            <LazyScreen resetKey="settings-dialog">
-              <SettingsPage {...settingsPageProps} />
-            </LazyScreen>
-          )}
-        </Dialog>
         <StopAccessDialog
           open={Boolean(moneyStopAccessAddress)}
           onClose={() => {
@@ -5608,12 +5637,12 @@ const App = () => {
           <TweakSection label="Brand palette" />
           <TweakRadio
             label="Palette"
-            value={normalizedTheme}
+            value={theme}
             options={[
               { value: 'forest', label: 'Forest' },
               { value: 'day-field', label: 'Day Field' },
             ]}
-            onChange={(v) => setTweak('palette', v)}
+            onChange={setTheme}
           />
 
           <TweakSection label="Demo speed" />

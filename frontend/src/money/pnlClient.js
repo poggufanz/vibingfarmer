@@ -6,6 +6,9 @@
 // Honesty rule: never fabricate "0" when the endpoint or D1 store is unreachable, returns a
 // non-2xx status, or returns a malformed payload. Always degrade to explicit `unavailable`.
 
+import { formatAssetUnits } from './assetUnits.js'
+
+const PNL_UNIT_DECIMALS = 7
 const PNL_READ_PATH = '/api/agent-index/pnl'
 const PNL_SYNC_PATH = '/api/agent-index/pnl-sync'
 const UINT_RE = /^[0-9]+$/
@@ -177,5 +180,27 @@ export async function syncOwnerPnlTx({
     ok: true,
     status: response.status,
     ...(body && typeof body === 'object' ? body : {}),
+  }
+}
+
+function formatPnlUnits(units, { signed = false } = {}) {
+  const valid = signed ? isValidSignedIntString(units) : isValidUintString(units)
+  if (!valid) return null
+  const sign = signed && BigInt(units) > 0n ? '+' : ''
+  return `${sign}${formatAssetUnits(units, PNL_UNIT_DECIMALS)} USDC`
+}
+
+/**
+ * Display strings for a ledger from `readOwnerPnl`. Null means "say Unavailable": amounts are
+ * only shown once coverage is complete, so a half-indexed ledger never reads as a final figure.
+ */
+export function describePnlLedger(ledger) {
+  const status = ledger?.coverage?.status ?? 'unavailable'
+  if (status !== 'complete' || ledger.principalUnavailable !== false) {
+    return { principal: null, realized: null }
+  }
+  return {
+    principal: formatPnlUnits(ledger.principalRemainingUnits),
+    realized: formatPnlUnits(ledger.realizedPnlUnits, { signed: true }),
   }
 }

@@ -212,12 +212,19 @@ export function AgentTeam({
   collectionState = null,
   presentationNow = 0,
   personaByAddress = null,
+  laneAddresses = [],
 }) {
   const [recoveryAddress, setRecoveryAddress] = useState(null)
   const recoveryTarget = agents.find((a) => a.address === recoveryAddress) ?? null
   const effectivePresentationNow = Number.isFinite(presentationNow) ? presentationNow : 0
+  // Agents already listed with their limits in the crew lanes are not repeated here, unless they
+  // need recovery. The exit plan below still sees every agent.
+  const inLanes = new Set(laneAddresses)
+  const visibleAgents = agents.filter(
+    (agent) => !inLanes.has(agent.address) || problemAgents.includes(agent.address)
+  )
   const teamAgents = selectAgentTeamAgents({
-    agents,
+    agents: visibleAgents,
     problemAgents,
     discovery,
     presentationNow: effectivePresentationNow,
@@ -244,6 +251,8 @@ export function AgentTeam({
           ? 'Your agent team is not fully confirmed yet. Nothing confirmed this round.'
           : 'No agents deployed yet.'
 
+  if (inLanes.size > 0 && visibleAgents.length === 0) return null
+
   return (
     <section
       className="pc-money-section"
@@ -251,7 +260,7 @@ export function AgentTeam({
       data-pocket-enter
     >
       <header>
-        <h2 id="your-agent-team-heading">Agent limits</h2>
+        <h2 id="your-agent-team-heading">{inLanes.size > 0 ? 'Other agents' : 'Agent limits'}</h2>
         <p className="pc-money-section-lede">
           The contract enforces a spending limit and expiry for each agent. Stopping one leaves the
           others active.
@@ -264,7 +273,7 @@ export function AgentTeam({
             {emptyCopy}
           </p>
         )}
-        {agents.length > teamAgents.length && (
+        {visibleAgents.length > teamAgents.length && (
           <p className="pc-crew-summary-note">
             Showing your three current crew identities. Older agent accounts remain in Technical
             details.

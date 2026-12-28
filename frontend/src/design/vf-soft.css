@@ -1,0 +1,1230 @@
+/* Workspace look: two soft panels floating on a tinted field, solid icons, pill selection, and one
+   wallet with the crew's cards tucked inside. Loaded after pocket-crew.css; route stylesheets load
+   later still, so rules that restyle a route start with `:root [data-pocket-shell]`. */
+
+/* ---------- Tokens ---------- */
+:root[data-theme='day-field'] {
+  color-scheme: light;
+  --vf-field: linear-gradient(170deg, #edf1e6 0%, #dde6d0 52%, #c9d8b6 100%);
+  --vf-field-flat: #dfe7d4;
+  --vf-shell: #f4f5f1;
+  --vf-surface: #ffffff;
+  --vf-well: #eceee7;
+  --vf-raised: #ffffff;
+  --vf-hover: rgb(28 33 29 / 5%);
+  --vf-lift: 0 1px 2px rgb(35 48 30 / 8%), 0 6px 16px rgb(35 48 30 / 7%);
+  --vf-panel-shadow: 0 1px 2px rgb(35 48 30 / 6%), 0 24px 56px rgb(52 76 36 / 13%);
+  --vf-lime-soft: #e9f6c6;
+  --vf-lime-text: #3d6410;
+  --vf-card-1: #e2f0bf;
+  --vf-card-1-ink: #35510f;
+  --vf-card-2: #c8f84a;
+  --vf-card-2-ink: #1f2f0d;
+  --vf-card-3: #22352a;
+  --vf-card-3-ink: #f0f6ea;
+  --vf-danger-soft: #fbeae8;
+  --pc-field: #eceee7;
+  --pc-grove: #ffffff;
+  --pc-harvest: #c8f84a;
+  --pc-harvest-ink: #1b2410;
+  --pc-rice: #1c211d;
+  --pc-canvas: #f4f5f1;
+  --pc-workspace: #ffffff;
+  --pc-owned: #ffffff;
+  --pc-owned-ink: #1c211d;
+  --pc-owned-muted: #5c655d;
+  --pc-ink: #1c211d;
+  --pc-muted: #5c655d;
+  --pc-faint: #5f6961;
+  --pc-danger: #b23631;
+  --pc-danger-ink: #ffffff;
+  --pc-danger-on-light: #b23631;
+  --pc-warning: #855600;
+  --pc-focus: #1c211d;
+  --pc-focus-contrast: #ffffff;
+  --pc-line: #e4e7de;
+  --pc-line-strong: #c6ccbd;
+  --pc-overlay: rgb(34 46 29 / 38%);
+  --pc-shadow-color: rgb(35 48 30 / 10%);
+  --pc-ok: #2c7437;
+  --pc-accent-text: #3d6410;
+  --pc-crew-1: #7fae2c;
+  --pc-crew-2: #2f5a44;
+  --pc-crew-3: #b5cf72;
+}
+
+:root[data-theme='forest'] {
+  color-scheme: dark;
+  --vf-field: linear-gradient(170deg, #0f1310 0%, #0a0d0b 60%, #10170f 100%);
+  --vf-field-flat: #0c0f0d;
+  --vf-shell: #151816;
+  --vf-surface: #1e2320;
+  --vf-well: #111412;
+  --vf-raised: #2c332e;
+  --vf-hover: rgb(255 255 255 / 5%);
+  --vf-lift: inset 0 1px 0 rgb(255 255 255 / 5%), 0 6px 16px rgb(0 0 0 / 28%);
+  --vf-panel-shadow: inset 0 0 0 1px rgb(255 255 255 / 5%), 0 24px 56px rgb(0 0 0 / 40%);
+  --vf-lime-soft: #28331a;
+  --vf-lime-text: #cdf65f;
+  --vf-card-1: #5d7340;
+  --vf-card-1-ink: #f1f8df;
+  --vf-card-2: #c8f84a;
+  --vf-card-2-ink: #1f2f0d;
+  --vf-card-3: #e9eee4;
+  --vf-card-3-ink: #1c211d;
+  --vf-danger-soft: #3a2220;
+  --pc-field: #111412;
+  --pc-grove: #1e2320;
+  --pc-harvest: #c8f84a;
+  --pc-harvest-ink: #1b2410;
+  --pc-rice: #eff2ed;
+  --pc-canvas: #151816;
+  --pc-workspace: #1e2320;
+  --pc-owned: #1e2320;
+  --pc-owned-ink: #eff2ed;
+  --pc-owned-muted: #a3aca4;
+  --pc-ink: #eff2ed;
+  --pc-muted: #a3aca4;
+  --pc-faint: #8b958d;
+  --pc-danger: #ff8d85;
+  --pc-danger-ink: #1b0d0c;
+  --pc-danger-on-light: #b23631;
+  --pc-warning: #f0c36b;
+  --pc-focus: #c8f84a;
+  --pc-focus-contrast: #151816;
+  --pc-line: #2c322e;
+  --pc-line-strong: #465049;
+  --pc-overlay: rgb(5 8 6 / 68%);
+  --pc-shadow-color: rgb(0 0 0 / 34%);
+  --pc-ok: #7fd693;
+  --pc-accent-text: #cdf65f;
+  --pc-crew-1: #a5cf45;
+  --pc-crew-2: #5f9c7c;
+  --pc-crew-3: #dcebb0;
+}
+
+:root[data-theme] {
+  --vf-r-panel: 28px;
+  --vf-r-card: 24px;
+  --vf-r-control: 14px;
+  --vf-r-inner: var(--vf-r-control);
+  --vf-font: 'Hanken Grotesk Variable', 'Hanken Grotesk', system-ui, sans-serif;
+  --pc-font-display: var(--vf-font);
+  --pc-font-body: var(--vf-font);
+  --bg-base: var(--vf-field-flat);
+  --bg-canvas: var(--vf-shell);
+  --bg-card: var(--vf-surface);
+  --bg-elev: var(--vf-surface);
+  --bg-elev-2: var(--vf-well);
+  --bg-input: var(--vf-well);
+  --text: var(--pc-ink);
+  --text-primary: var(--pc-ink);
+  --text-muted: var(--pc-muted);
+  --text-faint: var(--pc-faint);
+  --text-dim: var(--pc-faint);
+  --accent: var(--pc-harvest);
+  --accent-fg: var(--pc-harvest-ink);
+  --accent-text: var(--pc-accent-text);
+  --accent-soft: var(--vf-lime-soft);
+  --border: var(--pc-line);
+  --border-strong: var(--pc-line-strong);
+  --border-accent: var(--pc-accent-text);
+  --danger: var(--pc-danger);
+  --warn: var(--pc-warning);
+  --ok: var(--pc-ok);
+  --focus-ring: var(--pc-focus);
+  --focus-ring-contrast: var(--pc-focus-contrast);
+  --line: var(--pc-line);
+  --pc-sidebar-width: 292px;
+  --pc-sidebar-compact-width: 76px;
+  --pc-topbar-height: 68px;
+  --pc-shell-max: 1160px;
+  --pc-route-gutter: clamp(16px, 3vw, 36px);
+  --pc-route-gap: 16px;
+  --pc-dominant-padding: clamp(20px, 2.4vw, 28px);
+  --pc-control-height: 44px;
+  --pc-radius-control: var(--vf-r-control);
+  --pc-radius-support: var(--vf-r-inner);
+  --pc-radius-dominant: var(--vf-r-card);
+  --pc-type-money: clamp(42px, 5vw, 60px);
+  --pc-type-page: clamp(26px, 2.6vw, 32px);
+  --pc-type-stage: clamp(22px, 2.2vw, 27px);
+  --pc-type-section: 18px;
+  --pc-type-body: 15px;
+  --pc-type-body-small: 14px;
+  --pc-type-label: 13px;
+  --pc-type-technical: 12px;
+  --pc-shadow-support: none;
+  --pc-shadow-dominant: none;
+}
+
+:root[data-theme] body {
+  background: var(--vf-field-flat);
+  color: var(--pc-ink);
+  font-family: var(--vf-font);
+}
+
+/* ---------- Shell ---------- */
+:root [data-pocket-shell] {
+  --pc-shell-grain: none;
+  --pc-chrome-grain: none;
+  --vf-gap: 14px;
+  grid-template-columns: var(--pc-sidebar-width) minmax(0, 1fr);
+  gap: var(--vf-gap);
+  padding: var(--vf-gap);
+  background: var(--vf-field);
+  font-family: var(--vf-font);
+}
+
+:root [data-pocket-shell].sb-minimized {
+  grid-template-columns: var(--pc-sidebar-compact-width) minmax(0, 1fr);
+}
+
+:root [data-pocket-shell] :where(button, input, textarea, select) {
+  font-family: inherit;
+}
+
+:root [data-pocket-main],
+:root [data-pocket-main]:focus-visible {
+  margin: 0;
+  position: relative;
+  border-radius: var(--vf-r-panel);
+  background: var(--vf-shell);
+  box-shadow: var(--vf-panel-shadow);
+  scrollbar-width: thin;
+  scrollbar-color: var(--pc-line-strong) transparent;
+}
+
+/* ---------- Sidebar ---------- */
+:root [data-pocket-sidebar] {
+  position: relative;
+  min-height: 0;
+  height: 100%;
+  gap: 4px;
+  padding: 18px 14px 14px;
+  overflow: hidden auto;
+  scrollbar-width: none;
+  border: 0;
+  border-radius: var(--vf-r-panel);
+  background: var(--vf-shell);
+  box-shadow: var(--vf-panel-shadow);
+}
+
+:root [data-pocket-sidebar] .sb-logo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 16px;
+  padding: 0 0 0 10px;
+}
+
+:root [data-pocket-sidebar] .sb-logo .pc-brand-mark {
+  width: 30px;
+  height: 30px;
+}
+
+:root [data-pocket-sidebar] .sb-logo-text {
+  flex: 1;
+  max-width: none;
+  margin: 0;
+  color: var(--pc-ink);
+  font: 600 19px/1.2 var(--vf-font);
+  letter-spacing: -0.02em;
+}
+
+:root [data-pocket-sidebar] .sb-toggle {
+  display: grid;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--pc-faint);
+  cursor: pointer;
+}
+
+:root [data-pocket-sidebar] .sb-toggle:hover {
+  background: var(--vf-hover);
+  color: var(--pc-ink);
+}
+
+:root [data-pocket-sidebar] :is(.sb-item, .sb-item.sb-secondary) {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--pc-ink);
+  font-size: 15.5px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  text-decoration: none;
+}
+
+:root [data-pocket-sidebar] .sb-item .sb-label {
+  margin: 0;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
+:root [data-pocket-sidebar] .sb-item svg {
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+
+:root [data-pocket-sidebar] .sb-item:where(:hover, :focus-visible):not([aria-current='page']) {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-sidebar] :is(.sb-item.active, .sb-item[aria-current='page']) {
+  background: var(--vf-raised);
+  background-image: none;
+  box-shadow: var(--vf-lift);
+  color: var(--pc-ink);
+}
+
+/* How many agents are working. A plain count, because working is the normal state. */
+:root [data-pocket-sidebar] .sb-badge {
+  position: static;
+  min-width: 0;
+  height: auto;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pc-muted);
+  font: 500 14px/1 var(--vf-font);
+}
+
+:root [data-pocket-sidebar] .sb-balances {
+  flex: none;
+  margin-top: 24px;
+}
+
+:root [data-pocket-sidebar] .sb-balances h2 {
+  margin: 0 0 8px;
+  padding: 0 12px;
+  color: var(--pc-muted);
+  font: 500 13px/16px var(--vf-font);
+}
+
+:root [data-pocket-sidebar] .sb-balances ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:root [data-pocket-sidebar] .sb-balances button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pc-ink);
+  font: 500 15px/1.2 var(--vf-font);
+  text-align: left;
+  cursor: pointer;
+}
+
+:root [data-pocket-sidebar] .sb-balances button:hover {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-sidebar] .sb-balance-value {
+  color: var(--pc-muted);
+  font-size: 14.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root [data-pocket-sidebar] .sb-footer {
+  display: grid;
+  flex: none;
+  gap: 4px;
+  width: 100%;
+  margin: 24px 0 16px;
+}
+
+:root [data-pocket-sidebar] .sb-item.sb-more {
+  display: none;
+}
+
+/* ---------- Wallet pocket ---------- */
+.wp {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 176px;
+}
+
+.wp-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wp-card {
+  position: absolute;
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wp-card button {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 72px;
+  padding: 9px 16px 0;
+  border: 0;
+  border-radius: 16px 16px 0 0;
+  font: 500 15px/1.25 var(--vf-font);
+  text-align: left;
+  box-shadow: 0 -1px 3px rgb(20 30 16 / 9%);
+  cursor: pointer;
+}
+
+.wp-card:nth-child(1) {
+  top: 0;
+  right: 13px;
+  left: 13px;
+}
+
+.wp-card:nth-child(2) {
+  top: 37px;
+  right: 7px;
+  left: 7px;
+}
+
+.wp-card:nth-child(3) {
+  top: 74px;
+  right: 2px;
+  left: 2px;
+}
+
+.wp-card:nth-child(1) button {
+  background: var(--vf-card-1);
+  color: var(--vf-card-1-ink);
+}
+
+.wp-card:nth-child(2) button {
+  background: var(--vf-card-2);
+  color: var(--vf-card-2-ink);
+}
+
+.wp-card:nth-child(3) button {
+  background: var(--vf-card-3);
+  color: var(--vf-card-3-ink);
+}
+
+.wp-card:hover,
+.wp-card:focus-within {
+  transform: translateY(-7px);
+}
+
+.wp-card-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.wp-front {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 66px;
+  filter: drop-shadow(0 -1px 2px rgb(20 30 16 / 10%)) drop-shadow(0 6px 12px rgb(35 48 30 / 10%));
+}
+
+.wp-front > svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: var(--vf-surface);
+}
+
+.wp-front button {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  height: 100%;
+  padding: 8px 16px 0 14px;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  color: var(--pc-ink);
+  font: 500 16.5px/1 var(--vf-font);
+  cursor: pointer;
+}
+
+.wp-front-value {
+  margin-left: auto;
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+.wp:not([data-connected]) .wp-front-value {
+  color: var(--vf-lime-text);
+  font-weight: 600;
+}
+
+:root .wp :is(button):focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -3px;
+}
+
+/* ---------- Topbar ---------- */
+:root [data-pocket-topbar] {
+  position: sticky;
+  top: 0;
+  z-index: var(--pc-z-sticky, 20);
+  flex: none;
+  height: var(--pc-topbar-height);
+  min-height: var(--pc-topbar-height);
+  padding: 0 clamp(16px, 2vw, 24px);
+  border: 0;
+  border-radius: var(--vf-r-panel) var(--vf-r-panel) 0 0;
+  background: color-mix(in srgb, var(--vf-shell) 94%, transparent);
+  background-image: none;
+  box-shadow: none;
+  backdrop-filter: blur(10px);
+}
+
+:root [data-pocket-shell] .topbar-left {
+  min-width: 0;
+  overflow: hidden;
+}
+
+:root [data-pocket-shell] .vf-breadcrumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--pc-muted);
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root [data-pocket-shell] .vf-breadcrumb strong {
+  color: var(--pc-ink);
+  font-weight: 550;
+}
+
+:root [data-pocket-shell] .vf-mobile-logo {
+  display: none;
+}
+
+:root [data-pocket-topbar] .topbar-right {
+  gap: 8px;
+}
+
+:root [data-pocket-topbar] :is(.vf-quick-trigger, .vf-new-plan, .icon-btn, .header-wallet-trigger) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: var(--pc-ink);
+  font: 500 14px/1 var(--vf-font);
+  cursor: pointer;
+}
+
+:root [data-pocket-topbar] .icon-btn {
+  width: 44px;
+  justify-content: center;
+  padding: 0;
+}
+
+:root
+  [data-pocket-topbar]
+  :is(.vf-new-plan, .icon-btn, .header-wallet-trigger):hover:not(:disabled) {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-topbar] .vf-new-plan:disabled {
+  color: var(--pc-faint);
+  cursor: not-allowed;
+}
+
+:root [data-pocket-topbar] .vf-quick-trigger {
+  min-width: 190px;
+  background: var(--vf-well);
+  color: var(--pc-muted);
+}
+
+:root [data-pocket-topbar] .vf-quick-trigger:hover {
+  color: var(--pc-ink);
+}
+
+:root [data-pocket-topbar] .vf-quick-trigger kbd {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pc-faint);
+  font: 500 12.5px var(--vf-font);
+}
+
+:root [data-pocket-topbar] .header-wallet-trigger,
+:root [data-pocket-topbar] .header-wallet[open] > .header-wallet-trigger {
+  background: var(--vf-surface);
+  box-shadow: var(--vf-lift);
+}
+
+:root [data-pocket-shell] .header-wallet-menu {
+  padding: 12px;
+  border: 0;
+  border-radius: var(--vf-r-card);
+  background: var(--vf-surface);
+  background-image: none;
+  box-shadow: var(--vf-panel-shadow);
+}
+
+:root [data-pocket-shell] :is(.header-wallet-action, .header-network-option, .header-wallet-plate) {
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-topbar] .header-wallet-menu :is(.header-network-list, .header-wallet-nav) {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+:root
+  [data-pocket-topbar]
+  .header-wallet-menu
+  :is(.header-network-option, .header-wallet-action)
+  + :is(.header-network-option, .header-wallet-action) {
+  box-shadow: none;
+}
+
+:root [data-pocket-topbar] .header-wallet-menu :is(.header-network-group, .header-wallet-nav) {
+  padding-top: 12px;
+  border-top: 1px solid var(--pc-line);
+}
+
+:root
+  [data-pocket-topbar]
+  .header-wallet-menu
+  :is(.header-network-option, .header-wallet-nav .header-wallet-action) {
+  border-radius: var(--vf-r-control);
+}
+
+:root
+  [data-pocket-topbar]
+  .header-wallet-menu
+  .header-wallet-actions:not(.header-wallet-nav)
+  .header-wallet-action {
+  border: 0;
+  border-radius: 999px;
+  background: var(--vf-well);
+}
+
+:root [data-pocket-topbar] .header-network-option[disabled] .header-network-option-note {
+  padding: 0;
+  border: 0;
+}
+
+:root [data-pocket-shell] .header-wallet-action:hover {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-shell] .header-wallet-connect {
+  border: 0;
+  border-radius: 999px;
+  background: var(--pc-harvest);
+  background-image: none;
+  box-shadow: none;
+  color: var(--pc-harvest-ink);
+}
+
+:root [data-pocket-shell] .vf-theme {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  margin: 8px 0 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--vf-well);
+}
+
+:root [data-pocket-shell] .vf-theme button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pc-muted);
+  font: 500 14px/1 var(--vf-font);
+  cursor: pointer;
+}
+
+:root [data-pocket-shell] .vf-theme button[aria-pressed='true'] {
+  background: var(--vf-raised);
+  box-shadow: var(--vf-lift);
+  color: var(--pc-ink);
+}
+
+/* ---------- Route frame ---------- */
+:root [data-pocket-shell] :is(.pc-route, .pc-route-flush) {
+  width: 100%;
+  max-width: var(--pc-shell-max);
+  margin-inline: auto;
+}
+
+:root [data-pocket-shell] .pc-route {
+  padding: 12px var(--pc-route-gutter) 56px;
+}
+
+:root [data-pocket-shell] .pc-route-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+  margin-bottom: 22px;
+  padding: 0 4px;
+}
+
+:root [data-pocket-shell] .pc-route-stack {
+  gap: 16px;
+}
+
+:root [data-pocket-shell] .pc-route-stack > .pc-route-header {
+  margin-bottom: 6px;
+}
+
+:root [data-pocket-shell] .pc-route-title {
+  margin: 0;
+  max-width: none;
+  color: var(--pc-ink);
+  font: 600 var(--pc-type-page) / 1.15 var(--vf-font);
+  letter-spacing: -0.03em;
+}
+
+:root [data-pocket-shell] .pc-route-sub {
+  max-width: 62ch;
+  margin: 6px 0 0;
+  color: var(--pc-muted);
+  font-size: 15px;
+}
+
+:root [data-pocket-shell] .vf-network {
+  flex: none;
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+/* ---------- Buttons ---------- */
+:root[data-theme] .pc-button {
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background-image: none;
+  box-shadow: none;
+  font: 600 15px/1 var(--vf-font);
+  letter-spacing: -0.005em;
+}
+
+:root[data-theme] .pc-button--primary {
+  background-color: var(--pc-harvest);
+  color: var(--pc-harvest-ink);
+}
+
+:root[data-theme] .pc-button--primary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--pc-harvest) 88%, var(--pc-ink));
+}
+
+:root[data-theme] .pc-button--secondary {
+  background-color: var(--vf-well);
+  color: var(--pc-ink);
+}
+
+:root[data-theme='forest'] .pc-button--secondary {
+  background-color: #2c332e;
+}
+
+:root[data-theme] .pc-button--secondary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--vf-well) 90%, var(--pc-ink));
+}
+
+:root[data-theme] .pc-button--danger {
+  background-color: var(--vf-danger-soft);
+  color: var(--pc-danger);
+}
+
+/* ---------- Cards ---------- */
+:root
+  [data-pocket-shell]
+  :is(
+    .pc-dominant,
+    .pc-money-section,
+    .pc-plan-so-far,
+    .pc-vault-advisor,
+    .pc-support,
+    .pc-safety-panel,
+    .pc-strategy-receipt,
+    .pc-crew-deck,
+    .pc-crew-persona,
+    .pc-crew-pending,
+    .pc-crew-guard,
+    .pc-crew-activity,
+    .pc-risks-plate,
+    .pc-settings-card,
+    .history-ledger,
+    .ex-plate,
+    .rp-plate
+  ) {
+  border: 0;
+  border-radius: var(--vf-r-card);
+  background-color: var(--vf-surface);
+  background-image: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc-line) 55%, transparent);
+  color: var(--pc-ink);
+}
+
+:root [data-pocket-shell] .pc-dominant--owned::before {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-money-section {
+  display: block;
+  padding: 22px 24px;
+}
+
+:root [data-pocket-shell] .pc-money-section > header {
+  position: static;
+  display: block;
+  margin: 0 0 12px;
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-money-section > header h2, .pc-crew-panel-title, .pc-aside-title) {
+  margin: 0;
+  color: var(--pc-ink);
+  font: 600 17px/1.3 var(--vf-font);
+  letter-spacing: -0.015em;
+}
+
+:root [data-pocket-shell] .pc-money-section-lede {
+  margin: 2px 0 0;
+  max-width: 60ch;
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .pc-money-section > .pc-money-panel {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-money-empty {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  background-image: none;
+  box-shadow: none;
+  color: var(--pc-muted);
+}
+
+/* ---------- Overview ---------- */
+:root [data-pocket-shell] .vo-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(290px, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+:root [data-pocket-shell] .vo-grid > .vo-balance:only-child {
+  grid-column: 1 / -1;
+}
+
+:root [data-pocket-shell] .vo-balance {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--vf-r-card);
+  background: var(--vf-surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc-line) 55%, transparent);
+}
+
+/* Same surface as the card around them, so the card reads as one piece. */
+:root [data-pocket-shell] .vo-balance > :is(.pc-dominant, .pc-money-section) {
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .vo-balance > .pc-dominant {
+  padding: 24px 26px 20px;
+}
+
+:root [data-pocket-shell] .vo-balance .pc-dominant > h2 {
+  margin: 0 0 8px;
+  color: var(--pc-muted);
+  font: 500 15px/1.3 var(--vf-font);
+  letter-spacing: 0;
+}
+
+:root [data-pocket-shell] .pc-money-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: start;
+  min-height: 0;
+}
+
+:root [data-pocket-shell] .pc-money-hero .pc-money {
+  color: var(--pc-ink);
+  font: 600 var(--pc-type-money) / 1 var(--vf-font);
+  font-variant-numeric: tabular-nums lining-nums;
+  letter-spacing: -0.045em;
+}
+
+:root
+  [data-pocket-shell]
+  .pc-money-hero
+  :is(.pc-money--unknown, .pc-money--loading, .pc-money--empty) {
+  color: var(--pc-muted);
+  font-size: 30px;
+  letter-spacing: -0.03em;
+}
+
+:root [data-pocket-shell] .pc-money-hero :is(.pc-money-freshness, .pc-money-stale-flag) {
+  color: var(--pc-muted);
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: 0;
+  vertical-align: middle;
+}
+
+:root [data-pocket-shell] .pc-money-hero-meta {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--pc-muted);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+:root [data-pocket-shell] .pc-money-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 22px;
+}
+
+:root [data-pocket-shell] .vo-balance > .pc-money-section {
+  margin-top: auto;
+  padding: 18px 26px 24px;
+  border-top: 1px solid var(--pc-line);
+  border-radius: 0;
+}
+
+:root [data-pocket-shell] .vo-balance .pc-money-section-lede {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-readouts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 36px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  background-image: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-readout {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-readout dt {
+  color: var(--pc-muted);
+  font: 500 13.5px/1.4 var(--vf-font);
+}
+
+:root [data-pocket-shell] :is(.pc-readout-value, .pc-readout dd:first-of-type) {
+  margin: 0;
+  color: var(--pc-ink);
+  font: 600 20px/1.35 var(--vf-font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+:root [data-pocket-shell] .pc-yield-chart {
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  background-image: none;
+  box-shadow: none;
+}
+
+/* Crew access */
+:root [data-pocket-shell] .vo-access {
+  display: flex;
+  flex-direction: column;
+}
+
+:root [data-pocket-shell] .vo-access > .pc-money-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 16px;
+}
+
+:root [data-pocket-shell] .vo-access .pc-button {
+  width: 100%;
+  margin-top: auto;
+}
+
+:root [data-pocket-shell] .vo-access p {
+  margin: 0;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+:root [data-pocket-shell] .vo-access .pc-money-section-lede {
+  margin-top: 2px;
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .vo-access > header:has(.vo-chip) {
+  display: flex;
+  justify-content: space-between;
+}
+
+:root [data-pocket-shell] .vo-access .vo-note {
+  color: var(--pc-muted);
+}
+
+.vo-reading {
+  display: grid;
+  gap: 9px;
+}
+
+.vo-meter {
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--vf-well);
+}
+
+.vo-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--pc-harvest);
+}
+
+:root[data-theme='day-field'] .vo-meter > span {
+  background: #86b52a;
+}
+
+/* Positions: one line per place money sits */
+:root [data-pocket-shell] .pc-position-list {
+  display: block;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:root [data-pocket-shell] .pc-position-row {
+  position: relative;
+  isolation: isolate;
+  padding: 12px 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-position-row + .pc-position-row {
+  border-top: 1px solid var(--pc-line);
+}
+
+/* The address is the button, and its hit area is the whole row. */
+.pc-position-open {
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.pc-position-open::after {
+  position: absolute;
+  inset: 2px -12px;
+  border-radius: var(--vf-r-control);
+  content: '';
+}
+
+.pc-position-open:focus-visible {
+  outline: 0;
+}
+
+.pc-position-open:focus-visible::after {
+  outline: 2px solid var(--pc-focus);
+}
+
+:root [data-pocket-shell] .pc-position-row:has(.pc-position-open)::before {
+  position: absolute;
+  inset: 2px -12px;
+  z-index: -1;
+  border-radius: var(--vf-r-control);
+  background: var(--vf-hover);
+  opacity: 0;
+  transition: opacity 200ms ease;
+  content: '';
+}
+
+:root [data-pocket-shell] .pc-position-row:has(.pc-position-open):hover::before {
+  opacity: 1;
+}
+
+/* ---------- Not connected ---------- */
+:root [data-pocket-shell] .vf-intro {
+  max-width: 1040px;
+}
+
+:root [data-pocket-shell] .vf-connect-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.06fr);
+  padding: 8px;
+  border-radius: var(--vf-r-panel);
+  background: var(--vf-surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc-line) 55%, transparent);
+}
+
+:root [data-pocket-shell] .vf-connect-panel[data-solo] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:root [data-pocket-shell] .vf-connect-copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: clamp(20px, 3vw, 36px);
+}
+
+:root [data-pocket-shell] .vf-connect-copy h2 {
+  max-width: 12ch;
+  margin: 0;
+  font: 600 clamp(32px, 3.6vw, 46px) / 1.04 var(--vf-font);
+  letter-spacing: -0.04em;
+}
+
+:root [data-pocket-shell] .vf-connect-copy p {
+  max-width: 40ch;
+  margin: 16px 0 28px;
+  color: var(--pc-muted);
+  font-size: 16.5px;
+  line-height: 1.5;
+}
+
+:root [data-pocket-shell] .vf-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+}
+
+:root [data-pocket-shell] .vf-connect-copy .pc-button {
+  min-height: 48px;
+  padding: 0 24px;
+}
+
+:root [data-pocket-shell] .vf-explanations {
+  display: grid;
+  gap: 0;
+  align-content: center;
+  margin-block: 28px;
+  padding: 0 clamp(20px, 3vw, 36px);
+  border-left: 1px solid var(--pc-line);
+  list-style: none;
+}
+
+:root [data-pocket-shell] .vf-explanations li {
+  position: relative;
+  display: flex;
+  gap: 14px;
+  padding: 18px 0;
+  border: 0;
+}
+
+:root [data-pocket-shell] .vf-explanation-icon {
+  display: grid;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  color: var(--pc-ink);
+}
+
+:root [data-pocket-shell] .vf-explanations h3 {
+  margin: 2px 0 4px;
+  font: 600 16px/1.3 var(--vf-font);
+  letter-spacing: -0.01em;
+}
+
+:root [data-pocket-shell] .vf-explanations p {
+  margin: 0;
+  color: var(--pc-muted);
+  font-size: 14.5px;
+  line-height: 1.5;
+}

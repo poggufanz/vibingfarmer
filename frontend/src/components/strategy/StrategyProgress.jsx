@@ -6,6 +6,9 @@
 // is only ever a real navigation target when the caller has marked it `reached` (this component
 // never invents its own "is it safe to go back" policy; the caller, which knows whether a plan
 // has been signed/dispatched, decides what counts as reached).
+import { useRef } from 'react'
+import { useSlidingPill } from '../../ui/useSlidingPill.js'
+
 const STEPS = Object.freeze([
   { id: 'plan', label: 'Plan', caption: 'Amount and comfort' },
   { id: 'protect', label: 'Protect', caption: 'Limits and one signature' },
@@ -30,6 +33,8 @@ function stationState(index, currentIndex) {
  * @param {(stepId: string) => void} [props.onNavigate]
  */
 export function StrategyProgress({ current, reached, onNavigate }) {
+  const navRef = useRef(null)
+  useSlidingPill(navRef, current, '[aria-current="step"]')
   const reachedSet = new Set(reached || [current])
   const currentIndex = STEPS.findIndex((step) => step.id === current)
   const announcement =
@@ -38,7 +43,7 @@ export function StrategyProgress({ current, reached, onNavigate }) {
       : ''
 
   return (
-    <nav className="pc-strategy-stage-nav" aria-label="Strategy progress">
+    <nav ref={navRef} className="pc-strategy-stage-nav" aria-label="Strategy progress">
       {STEPS.map((step, index) => {
         const isCurrent = step.id === current
         const canNavigate =

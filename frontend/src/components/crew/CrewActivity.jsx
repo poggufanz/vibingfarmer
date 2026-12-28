@@ -3,6 +3,7 @@
 // already-decoded keeperEvents and selectCrewDecisions output; it never records activity or
 // invents a missing ledger event.
 import { useEffect, useRef, useState } from 'react'
+import { formatUtcMs } from '../money/formatUtc.js'
 
 function textValue(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : ''
@@ -204,7 +205,7 @@ export function CrewActivity({ keeperEvents = [], decisions = [] }) {
                     {closed ? (
                       <span>
                         <span>Ledger closed </span>
-                        <span>{closed}</span>
+                        <time dateTime={closed}>{formatUtcMs(Date.parse(closed))}</time>
                       </span>
                     ) : null}
                   </span>

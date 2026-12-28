@@ -762,9 +762,19 @@ describe('P1 G5 — Active grant widget wiring', () => {
   it('the /home MyMoneyRoute receives the grant view-model and its revoke wiring', () => {
     const home = homeRoute()
     expect(home).toMatch(/grant=\{moneyGrant\}/)
-    expect(home).toMatch(/onRevokeGrant=\{handleRevokeGrant\}/)
+    expect(home).toMatch(/onRevokeGrant=\{\(\) => setConfirmGrantStop\(true\)\}/)
     expect(home).toMatch(/revokePending=\{moneyGrantPending\}/)
     expect(home).toMatch(/revokeError=\{moneyGrantError\}/)
+  })
+
+  it('only the confirmation dialog can start the grant revocation', () => {
+    const calls = src.match(/(?<!function )\bhandleRevokeGrant\b/g) ?? []
+    expect(calls).toHaveLength(1)
+    const start = src.indexOf('open={confirmGrantStop}')
+    expect(start).toBeGreaterThan(-1)
+    const dialog = src.slice(start, src.indexOf('<Dialog', start))
+    expect(dialog).toMatch(/title="Stop funding all agents\?"/)
+    expect(dialog).toMatch(/setConfirmGrantStop\(false\)\s*handleRevokeGrant\(\)/)
   })
 
   it('handleRevokeGrant revokes the owner router allowance via revokeGrant', () => {
@@ -984,11 +994,11 @@ describe('hoisted money-dialog siblings and direct geometry', () => {
   }
 
   function renderActualMoneyFragment() {
-    const model = buildMyMoneyModel({ owner: null })
+    const model = buildMyMoneyModel({ owner: 'GA', money: null, cache: {} })
     const fragment = React.createElement(
       React.Fragment,
       null,
-      React.createElement(MyMoneyRoute, { model, agents: [], discovery: null, account: null }),
+      React.createElement(MyMoneyRoute, { model, agents: [], discovery: null }),
       React.createElement(WithdrawDialog, { open: true, onClose: () => {}, agents: [] }),
       React.createElement(StopAccessDialog, { open: true, onClose: () => {}, agent: null }),
       React.createElement(RecoveryPanel, { open: true, onClose: () => {}, location: 'unknown' })

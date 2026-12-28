@@ -213,11 +213,55 @@ const keeper = { label: 'healthy' }
 describe('Crew amount presentation boundary', () => {
   it('delegates canonical validation and exact formatting, rejecting unsafe amount records', () => {
     expect(formatCrewAmount({ token: 'USDC', units: '9007199254740993', decimals: 7 })).toBe(
-      '900719925.4740993 USDC'
+      '900,719,925.4740993 USDC'
     )
     expect(formatCrewAmount({ token: 'USDC', units: '-1', decimals: 7 })).toBe('Unavailable')
     expect(formatCrewAmount({ token: 'USDC', units: '1.5', decimals: 7 })).toBe('Unavailable')
     expect(formatCrewAmount({ token: 'USDC', units: '1', decimals: 39 })).toBe('Unavailable')
+  })
+})
+
+describe('Crew account limits', () => {
+  const lane = (discoveryRow, expiry) => {
+    const entry = child(ADDRESSES.first, '100000000')
+    return [
+      {
+        id: 'sprout',
+        name: 'Sprout',
+        avatar: '',
+        totals: [],
+        children: [
+          {
+            ...entry,
+            workingTotals: [],
+            identity: {
+              phase: 'deployed',
+              address: ADDRESSES.first,
+              verifiedAddress: ADDRESSES.first,
+              verified: true,
+              source: 'owner-discovery',
+            },
+            discoveryRow: { ...entry.discoveryRow, ...discoveryRow },
+            agent: {
+              ...entry.agent,
+              scope: { state: 'known', value: { revoked: false, expiry } },
+            },
+          },
+        ],
+      },
+    ]
+  }
+
+  it('shows the spending limit and end date the contract enforces', () => {
+    render(<CrewLanes personas={lane({ cap: '7500000000' }, FIXTURE_NOW_MS / 1000)} />)
+    expect(screen.getByText('750 USDC')).toBeTruthy()
+    expect(screen.getByText('11 Aug 2026, 00:00 UTC')).toBeTruthy()
+  })
+
+  it('says Unavailable instead of zero when neither was read', () => {
+    const { container } = render(<CrewLanes personas={lane({ cap: ' ' }, undefined)} />)
+    const values = [...container.querySelectorAll('.pc-crew-limits dd')].map((d) => d.textContent)
+    expect(values).toEqual(['Unavailable', 'Unavailable'])
   })
 })
 
@@ -422,7 +466,7 @@ describe('CrewRoute persona projection', () => {
       screen.getByText(new RegExp(`${ADDRESSES.base.slice(0, 4)}.*${ADDRESSES.base.slice(-4)}`))
     ).toBeTruthy()
     expect(container.querySelectorAll('[data-persona-id]')).toHaveLength(0)
-    expect(screen.queryByText(/no successful crew members are working yet/i)).toBeNull()
+    expect(screen.queryByText(/no agents are working yet/i)).toBeNull()
   })
 
   it('uses the projection status for a confident empty versus uncertain empty result', () => {
@@ -436,14 +480,14 @@ describe('CrewRoute persona projection', () => {
       totals: [],
     })
     const { unmount } = renderCrew({ crew: complete, onStartStrategy })
-    expect(screen.getByText(/no confirmed productive crew accounts are working yet/i)).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Put it to work' }))
+    expect(screen.getByText(/no agents are working yet/i)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Put to work' }))
     expect(onStartStrategy).toHaveBeenCalledTimes(1)
     unmount()
 
     renderCrew({ crew: { ...complete, status: 'partial' } })
-    expect(screen.queryByText(/no confirmed productive crew accounts are working yet/i)).toBeNull()
-    expect(screen.getByText(/could not confirm your crew/i)).toBeTruthy()
+    expect(screen.queryByText(/no agents are working yet/i)).toBeNull()
+    expect(screen.getByText(/couldn’t confirm all your agents/i)).toBeTruthy()
   })
 
   it('uses uncertain copy for a complete discovery whose joined money row is unreadable', () => {
@@ -464,8 +508,8 @@ describe('CrewRoute persona projection', () => {
 
     renderCrew({ crew: projected })
 
-    expect(screen.getByText(/could not confirm your crew/i)).toBeTruthy()
-    expect(screen.queryByText(/no confirmed productive crew accounts/i)).toBeNull()
+    expect(screen.getByText(/couldn’t confirm all your agents/i)).toBeTruthy()
+    expect(screen.queryByText(/no agents are working yet/i)).toBeNull()
   })
 
   it('shows counted Stellar and known shared Base evidence for the same pending child', () => {
@@ -511,7 +555,7 @@ describe('CrewRoute persona projection', () => {
     expect(within(pending).queryByText(/30 USDC|70 USDC/)).toBeNull()
   })
 
-  it('preserves the Emergency guard and Activity side column', () => {
+  it('preserves the Lifeboat guard and Activity side column', () => {
     renderCrew({
       keeperEvents: [
         {
@@ -526,7 +570,7 @@ describe('CrewRoute persona projection', () => {
       decisions: [{ id: 'd1', tone: 'kept', title: 'Hold position', detail: '', time: '12:00' }],
     })
 
-    expect(screen.getByRole('heading', { name: /emergency guard/i })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Lifeboat' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: /keeper activity/i })).toBeTruthy()
     expect(screen.getByRole('heading', { name: /decisions we logged/i })).toBeTruthy()
     expect(screen.getByText('Compounded, +4.82 USDC')).toBeTruthy()
@@ -599,7 +643,9 @@ describe('CrewRoute — child identity projection', () => {
         mark.outerHTML,
       ])
     )
-    fireEvent.click(within(sprout).getByRole('button', { name: `Cancel ${ADDRESSES.second}` }))
+    fireEvent.click(
+      within(sprout).getByRole('button', { name: `Stop access for ${ADDRESSES.second}` })
+    )
     expect(onCancelAgent).toHaveBeenCalledWith(ADDRESSES.second)
 
     rerender(
@@ -618,7 +664,9 @@ describe('CrewRoute — child identity projection', () => {
       ])
     )
     expect(reorderedKeys).toEqual(initialKeys)
-    fireEvent.click(within(reordered).getByRole('button', { name: `Cancel ${ADDRESSES.first}` }))
+    fireEvent.click(
+      within(reordered).getByRole('button', { name: `Stop access for ${ADDRESSES.first}` })
+    )
     expect(onCancelAgent).toHaveBeenCalledWith(ADDRESSES.first)
   })
 
@@ -666,7 +714,7 @@ describe('CrewRoute — child identity projection', () => {
       expect(within(row).queryByText(/vault|custody|cap/i)).toBeNull()
     })
     expect(document.querySelector(`[data-child-address="${ADDRESSES.first}"]`)).toBeTruthy()
-    expect(screen.getByRole('button', { name: `Cancel ${ADDRESSES.first}` })).toBeTruthy()
+    expect(screen.getByRole('button', { name: `Stop access for ${ADDRESSES.first}` })).toBeTruthy()
   })
 
   it('fails closed on mismatched identity/address evidence and keeps two unavailable keys distinct', () => {
@@ -772,12 +820,12 @@ describe('CrewRoute — canonical stat projections', () => {
       [...document.querySelectorAll('.pc-crew-stats .pc-crew-stat-label')].map(
         (node) => node.textContent
       )
-    ).toEqual(['Status', 'Working for you', 'Earned this run', 'Blended rate'])
+    ).toEqual(['Keeper activity', 'Working for you', 'Earned this run', 'Blended rate'])
     expect(within(stat('Working for you')).getByText('2 of 2')).toBeTruthy()
     expect(within(stat('Earned this run')).getByText('12.3456789 USDC')).toBeTruthy()
     expect(within(stat('Blended rate')).getByText('8.1%')).toBeTruthy()
-    expect(within(stat('Blended rate')).getByText(/defillama/i)).toBeTruthy()
-    expect(within(stat('Blended rate')).getByText(/2026-08-10T23:59:00.000Z/)).toBeTruthy()
+    // Read provenance stays out of the stat (Stitch 29).
+    expect(stat('Blended rate').textContent).not.toMatch(/defillama|source|checked|2026-/i)
   })
 
   it('rejects flat APY and proofless earned decoys even when their values look complete', () => {
@@ -936,12 +984,14 @@ describe('CrewLanes exact-address actions and evidence', () => {
       })
     ).toBeTruthy()
     expect(
-      within(stellarRow).getByRole('button', { name: `Cancel ${ADDRESSES.first}` })
+      within(stellarRow).getByRole('button', { name: `Stop access for ${ADDRESSES.first}` })
     ).toBeTruthy()
     expect(
-      within(secondStellarRow).getByRole('button', { name: `Cancel ${ADDRESSES.second}` })
+      within(secondStellarRow).getByRole('button', { name: `Stop access for ${ADDRESSES.second}` })
     ).toBeTruthy()
-    const cancelBase = within(baseRow).getByRole('button', { name: `Cancel ${ADDRESSES.base}` })
+    const cancelBase = within(baseRow).getByRole('button', {
+      name: `Stop access for ${ADDRESSES.base}`,
+    })
 
     fireEvent.click(withdrawFirst)
     fireEvent.click(cancelBase)
@@ -1012,7 +1062,9 @@ describe('CrewLanes exact-address actions and evidence', () => {
     const row = document.querySelector(`[data-child-address="${ADDRESSES.first}"]`)
     expect(row.dataset.revoked).toBe('true')
     expect(within(row).getByText('Cancelled')).toBeTruthy()
-    expect(within(row).queryByRole('button', { name: `Cancel ${ADDRESSES.first}` })).toBeNull()
+    expect(
+      within(row).queryByRole('button', { name: `Stop access for ${ADDRESSES.first}` })
+    ).toBeNull()
   })
 
   it('renders each repeated problem only once', () => {

@@ -16,6 +16,8 @@
 import { lazy, Suspense, useEffect as useEAg, useRef as useRAg, useState as useSAg } from 'react'
 import { Icon } from './components.jsx'
 import { shortAddr } from './screens.jsx'
+import { Dialog } from './components/pocket/Primitives.jsx'
+import { Row, RowList, StatGroup } from './ui/Layout.jsx'
 import { RouteArrowMark } from './components/pocket/NetworkIdentity.jsx'
 import { VAULT_CATALOG } from './config.js'
 import { buildStrategyState, scoreReward, riskCeiling } from './strategy/mdp.js'
@@ -222,90 +224,48 @@ const MemoryModal = ({ agentId, strategy, execMap, onClose }) => {
     failed: 'Halted. The last run failed.',
   }[ex.status]
 
+  const stats = [
+    { label: 'Runs', value: ex.metrics?.totalRuns ?? 0 },
+    {
+      label: 'Success rate',
+      value: ex.metrics?.successRate == null ? '-' : `${ex.metrics.successRate}%`,
+    },
+    { label: 'Network fee', value: 'Sponsored' },
+    { label: 'Vault APY', value: `${agent.vault.apy}%` },
+  ]
+
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="memory-modal"
-        role="dialog"
-        aria-modal="true"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="memory-modal-head">
-          <div>
-            <div className="modal-eyebrow">Agent memory, {agent.id}</div>
-            <h3 className="modal-title">{agent.name}</h3>
-            <div className="mono memory-modal-sub">{stateLabel}</div>
-          </div>
-          <button className="icon-btn" aria-label="Close" onClick={onClose}>
-            <Icon name="x" />
-          </button>
-        </div>
-
-        <div className="memory-metrics">
-          <div className="memory-metric">
-            <span className="label mono">Runs</span>
-            <span className="val tnum mono">{ex.metrics?.totalRuns ?? 0}</span>
-          </div>
-          <div className="memory-metric">
-            <span className="label mono">Success rate</span>
-            <span className="val tnum mono">
-              {ex.metrics?.successRate == null ? '-' : `${ex.metrics.successRate}%`}
-            </span>
-          </div>
-          <div className="memory-metric">
-            <span className="label mono">Network fee</span>
-            <span className="val tnum mono">Sponsored by fee-bump relay</span>
-          </div>
-          <div className="memory-metric">
-            <span className="label mono">Vault APY</span>
-            <span className="val tnum mono">{agent.vault.apy}%</span>
-          </div>
-        </div>
-
-        <div className="memory-section-title mono">Execution log</div>
-        <div className="memory-log">
-          {ex.memory.length === 0 ? (
-            <div className="empty">No events yet. Agent queued.</div>
-          ) : (
-            ex.memory.map((m, i) => (
-              <div key={i} className={`memory-row ${m.status}`}>
-                <span className="memory-row-marker" />
-                <div className="memory-row-body">
-                  <div className="memory-row-title">
-                    {m.title}
-                    <span className="memory-row-tag mono">{displayLabel(m.status)}</span>
-                  </div>
-                  <div className="memory-row-meta mono">
-                    {m.meta}
-                    {m.hash && (
-                      <>
-                        <span className="dot-sep">, </span>
-                        <span className="memory-row-hash">tx {shortAddr(m.hash)}</span>
-                      </>
-                    )}
-                  </div>
-                  {m.lesson && (
-                    <div className="memory-row-lesson mono">
-                      <span className="memory-row-lesson-key">Lesson</span> {m.lesson}
-                    </div>
-                  )}
-                </div>
-                <span className="memory-row-time mono tnum">{m.t}</span>
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="memory-modal-foot">
-          <div className="foot-note">
-            Memory is stored on-chain in worker logs and is auditable by skill version.
-          </div>
-          <button className="btn btn-ghost" onClick={onClose}>
-            Close
-          </button>
-        </div>
-      </div>
-    </div>
+    <Dialog
+      open
+      title={agent.name}
+      description={stateLabel}
+      onClose={onClose}
+      className="vf-memory"
+      actions={
+        <button type="button" className="pc-button pc-button--secondary" onClick={onClose}>
+          Close
+        </button>
+      }
+    >
+      <StatGroup items={stats} />
+      <h3>Activity</h3>
+      {ex.memory.length === 0 ? (
+        <p>No events yet.</p>
+      ) : (
+        <RowList label="Activity">
+          {ex.memory.map((m, i) => (
+            <Row
+              key={i}
+              title={`${m.title} (${displayLabel(m.status)})`}
+              detail={[m.meta, m.hash && `tx ${shortAddr(m.hash)}`, m.lesson]
+                .filter(Boolean)
+                .join(' · ')}
+              value={m.t}
+            />
+          ))}
+        </RowList>
+      )}
+    </Dialog>
   )
 }
 

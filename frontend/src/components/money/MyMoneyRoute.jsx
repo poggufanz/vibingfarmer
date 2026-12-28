@@ -9,6 +9,30 @@ import { PositionList } from './PositionList.jsx'
 import { WorkspaceIntro } from '../WorkspaceIntro.jsx'
 import { TechnicalMoneyDetails } from './TechnicalMoneyDetails.jsx'
 import { formatAssetUnits } from '../../money/assetUnits.js'
+import { describePnlLedger } from '../../money/pnlClient.js'
+import { SolidIcon } from '../shell/SolidIcon.jsx'
+
+// Shown only once the chain has confirmed there is no approval, never while that is unknown.
+function NoAccessCard({ onPlan }) {
+  return (
+    <section className="pc-money-section vo-access" aria-labelledby="no-access-heading">
+      <header>
+        <h2 id="no-access-heading">Crew access</h2>
+        <span className="vo-chip">Off</span>
+      </header>
+      <div className="pc-money-panel">
+        <p className="vo-note">
+          Your crew can’t move new funds. One signature sets a budget and an end date for all of
+          them.
+        </p>
+        <button type="button" className="pc-button pc-button--secondary" onClick={onPlan}>
+          <SolidIcon name="signature" size={18} />
+          Set a budget
+        </button>
+      </div>
+    </section>
+  )
+}
 
 function basePositionAmount(position) {
   const rawUnits = position?.assets
@@ -30,6 +54,7 @@ export function MyMoneyRoute({
   agents = [],
   personaByAddress = null,
   onAction,
+  onOpenCrew,
   onRecoverBase,
   // P1 G5: the persistent grant widget's view-model (money/activeGrant.js) + its one-signature
   // revoke wiring. `grant` defaults to null = no active grant = the card renders nothing.
@@ -67,6 +92,7 @@ export function MyMoneyRoute({
     )
   }
   const factView = toMoneyFactView(model)
+  const pnl = describePnlLedger(pnlLedger)
   const showBaseRecovery =
     baseActionsAvailable === true ||
     baseBindingDetected === true ||
@@ -80,30 +106,36 @@ export function MyMoneyRoute({
           <span className="vf-network">Stellar testnet</span>
         </header>
 
-        <MoneyHero
-          model={model}
-          factView={factView}
-          onAction={onAction}
-          actionPending={actionPending}
-        />
-        <ActiveGrantCard
-          grant={grant}
-          onRevoke={onRevokeGrant}
-          revokePending={revokePending}
-          revokeError={revokeError}
-        />
+        <div className="vo-grid">
+          <div className="vo-balance">
+            <MoneyHero
+              model={model}
+              factView={factView}
+              onAction={onAction}
+              actionPending={actionPending}
+            />
+            <LiveYieldCard
+              liveApr={liveYield?.liveApr ?? null}
+              series={liveYield?.series ?? []}
+              nowMs={nowMs}
+              collectionState={model?.state}
+            />
+          </div>
+          <ActiveGrantCard
+            grant={grant}
+            onRevoke={onRevokeGrant}
+            revokePending={revokePending}
+            revokeError={revokeError}
+          />
+          {grant?.state === 'none' && <NoAccessCard onPlan={() => onAction?.('deposit')} />}
+        </div>
         <PositionList
           agents={agents}
           unattributed={model?.unattributed}
           collectionState={model?.state}
           factView={factView}
           personaByAddress={personaByAddress}
-        />
-        <LiveYieldCard
-          liveApr={liveYield?.liveApr ?? null}
-          series={liveYield?.series ?? []}
-          nowMs={nowMs}
-          collectionState={model?.state}
+          onOpenCrew={onOpenCrew}
         />
 
         {pnlLedger && (
@@ -119,39 +151,26 @@ export function MyMoneyRoute({
               </p>
             </header>
             <div className="pc-money-panel">
-              {(() => {
-                const complete =
-                  pnlLedger.coverage?.status === 'complete' &&
-                  pnlLedger.principalUnavailable !== true
-                return (
-                  <>
-                    <dl className="pc-readouts">
-                      <div className="pc-readout">
-                        <dt>Principal remaining</dt>
-                        <dd>
-                          {complete ? pnlLedger.principalDisplay || 'Unavailable' : 'Unavailable'}
-                        </dd>
-                      </div>
-                      <div className="pc-readout">
-                        <dt>Realized PnL</dt>
-                        <dd>
-                          {complete ? pnlLedger.realizedPnlDisplay || 'Unavailable' : 'Unavailable'}
-                        </dd>
-                      </div>
-                      <div className="pc-readout">
-                        <dt>Ledger coverage</dt>
-                        <dd>{pnlLedger.coverage?.status || 'Unavailable'}</dd>
-                      </div>
-                    </dl>
-                    {pnlLedger.coverage?.status !== 'complete' && (
-                      <p className="pc-money-footnote">
-                        The ledger is still being indexed. Amounts stay unavailable until coverage
-                        is complete.
-                      </p>
-                    )}
-                  </>
-                )
-              })()}
+              <dl className="pc-readouts">
+                <div className="pc-readout">
+                  <dt>Principal remaining</dt>
+                  <dd>{pnl.principal ?? 'Unavailable'}</dd>
+                </div>
+                <div className="pc-readout">
+                  <dt>Realized PnL</dt>
+                  <dd>{pnl.realized ?? 'Unavailable'}</dd>
+                </div>
+                <div className="pc-readout">
+                  <dt>Ledger coverage</dt>
+                  <dd>{pnlLedger.coverage?.status || 'Unavailable'}</dd>
+                </div>
+              </dl>
+              {pnlLedger.coverage?.status !== 'complete' && (
+                <p className="pc-money-footnote">
+                  The ledger is still being indexed. Amounts stay unavailable until coverage is
+                  complete.
+                </p>
+              )}
             </div>
           </section>
         )}

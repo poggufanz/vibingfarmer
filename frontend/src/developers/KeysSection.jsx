@@ -367,11 +367,7 @@ export default function KeysSection({ session, developersRead, keysRead, read, p
         <div
           style={{
             marginTop: 16,
-            border: '1px solid var(--border)',
-            borderRadius: 'var(--radius-md)',
-            background: 'var(--bg-elev)',
-            padding: '28px 22px',
-            textAlign: 'center',
+            padding: '20px 0',
           }}
         >
           <p className="mono" style={{ fontSize: 13, color: 'var(--text-muted)' }}>

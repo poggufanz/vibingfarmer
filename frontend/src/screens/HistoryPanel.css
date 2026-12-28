@@ -639,8 +639,6 @@
 .hist-reason {
   max-width: 70ch;
   margin: var(--pc-space-3) 0 0;
-  padding-left: var(--pc-space-4);
-  border-left: 2px solid var(--pc-line-strong);
   color: var(--pc-ink);
   font-family: var(--pc-font-wordmark);
   font-size: calc(var(--pc-type-body) * 1.0625);
@@ -648,7 +646,6 @@
 }
 
 .hist-reason--missing {
-  border-left-color: var(--pc-line);
   color: var(--pc-faint);
   font-family: var(--pc-font-body);
   font-size: var(--pc-type-body-small);

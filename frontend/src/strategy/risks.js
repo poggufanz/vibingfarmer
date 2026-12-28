@@ -57,7 +57,7 @@ export const RISKS = Object.freeze([
     title: 'Grant scope risk',
     body: 'A grant lets agents move funds within its cap and expiry without asking you again. A leaked session key could be abused inside that scope until it expires.',
     mitigation:
-      'Every grant is capped, expiring, and pinned to one vault; the Active grant card shows the remainder live and Revoke kills it in one signature.',
+      'Every grant is capped, expiring, and pinned to one vault; the Crew access card shows the remainder live and Revoke kills it in one signature.',
   },
 ])
 

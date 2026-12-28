@@ -102,7 +102,7 @@ describe('Risks shell — permanent footer link to /risks', () => {
         <Sidebar extended onToggle={() => {}} />
       </MemoryRouter>
     )
-    for (const name of [/overview/i, /put it to work/i, /^crew$/i, /history/i]) {
+    for (const name of [/overview/i, /put to work/i, /^crew$/i, /history/i]) {
       expect(screen.getByRole('button', { name })).toBeTruthy()
     }
     // Developers lives in the account panel. Settings and Docs are footer links.

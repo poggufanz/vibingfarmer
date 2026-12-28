@@ -20,7 +20,7 @@ const GUARD_COPY = {
   },
   lapsed: {
     state: 'Disarmed',
-    line: 'Automatic transfers to idle USDC are off. Only the vault authority can enable them.',
+    line: 'Automatic transfers to idle USDC are off until the permission is renewed.',
   },
   engaged: {
     state: 'Engaged',
@@ -123,12 +123,15 @@ export function CrewGuard({ protection = null, onRenew, pending = false, nowMs, 
           Renew for 24 hours
         </button>
       ) : (
-        authority && (
-          <details className="pc-crew-guard-renew-note">
-            <summary>Vault authority</summary>
-            <span className="pc-crew-guard-authority">{authority}</span>
-          </details>
-        )
+        <div className="pc-crew-guard-renew-note">
+          <p>Only the vault authority can renew this permission.</p>
+          {authority && (
+            <details>
+              <summary>Vault authority</summary>
+              <span className="pc-crew-guard-authority">{authority}</span>
+            </details>
+          )}
+        </div>
       )}
     </section>
   )

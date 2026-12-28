@@ -1,4 +1,4 @@
-import { Icon } from '../components.jsx'
+import { SolidIcon } from './shell/SolidIcon.jsx'
 
 const EXPLANATIONS = {
   overview: {
@@ -7,7 +7,7 @@ const EXPLANATIONS = {
     summary: 'See your USDC balance, open positions and earnings on Stellar testnet.',
     facts: [
       [
-        'network',
+        'signature',
         'One approval for your crew',
         'Set a shared USDC budget and an expiry. One signature grants access for multiple agents.',
       ],
@@ -17,7 +17,7 @@ const EXPLANATIONS = {
         'Each agent can use only its approved vault, budget and time window.',
       ],
       [
-        'wallet',
+        'coinsHand',
         'Sponsored network fees',
         'You don’t need XLM for supported actions. The sponsor rejects transactions outside its approved list.',
       ],
@@ -29,17 +29,17 @@ const EXPLANATIONS = {
     summary: 'Connect the wallet that created your plan to see each agent and its limits.',
     facts: [
       [
-        'network',
+        'stop',
         'Stop one agent',
         'Revoke an individual agent without interrupting the others. Withdraw its funds first if it has a balance.',
       ],
       [
-        'shield',
+        'crew',
         'Stop funding the entire crew',
         'Revoke the shared grant to block new transfers from your wallet. Existing positions stay in place.',
       ],
       [
-        'refresh',
+        'lifebuoy',
         'Automatic protection',
         'When armed, Lifeboat can move the vault’s funds to idle USDC if it detects a risk. It protects the whole vault.',
       ],
@@ -60,12 +60,12 @@ export function WorkspaceIntro({ page, onConnect, onPlan, pending = false }) {
         <h1 className="pc-route-title">{title}</h1>
         <span className="vf-network">Stellar testnet</span>
       </header>
-      <section className="vf-connect-panel" aria-labelledby="connect-heading">
+      <section
+        className="vf-connect-panel"
+        data-solo={facts ? undefined : 'true'}
+        aria-labelledby="connect-heading"
+      >
         <div className="vf-connect-copy">
-          <Icon
-            name={page === 'crew' ? 'network' : page === 'history' ? 'clock' : 'wallet'}
-            size={23}
-          />
           <h2 id="connect-heading">{heading}</h2>
           <p>{summary}</p>
           <div className="vf-action-row">
@@ -79,7 +79,7 @@ export function WorkspaceIntro({ page, onConnect, onPlan, pending = false }) {
             </button>
             {onPlan && (
               <button type="button" className="pc-button pc-button--secondary" onClick={onPlan}>
-                Explore a plan <Icon name="arrow" size={14} />
+                Explore a plan
               </button>
             )}
           </div>
@@ -88,7 +88,9 @@ export function WorkspaceIntro({ page, onConnect, onPlan, pending = false }) {
           <ul className="vf-explanations">
             {facts.map(([icon, label, copy]) => (
               <li key={label}>
-                <Icon name={icon} size={17} />
+                <span className="vf-explanation-icon">
+                  <SolidIcon name={icon} size={20} />
+                </span>
                 <div>
                   <h3>{label}</h3>
                   <p>{copy}</p>

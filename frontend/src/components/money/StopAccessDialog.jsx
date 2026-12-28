@@ -66,7 +66,7 @@ export function StopAccessDialog({
       className="pc-money-dialog"
       open={open}
       title="Stop access for this agent"
-      description="This stops the agent from acting in the future. It never returns money that is already in the vault or agent."
+      description="Stops future access for this agent. It does not move, return, or touch any money already there."
       onClose={closeIfSafe}
       actions={
         <>
@@ -101,11 +101,6 @@ export function StopAccessDialog({
         </>
       }
     >
-      <p>
-        Stops future access for this agent. It does not move, return, or touch any money already
-        there. Withdrawal is a separate action.
-      </p>
-
       {error && (
         <StatusNotice state="warning" title="Action did not complete">
           <p>{safeMoneyCopy(error)}</p>

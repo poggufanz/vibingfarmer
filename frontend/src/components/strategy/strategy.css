@@ -970,7 +970,6 @@
   border: 1px solid var(--strat-hairline);
   border-radius: var(--pc-radius-support);
   background-color: var(--strat-plate);
-  box-shadow: inset 3px 0 0 var(--split-tone);
   transition:
     background-color var(--pc-duration-fast) var(--pc-ease-standard),
     border-color var(--pc-duration-fast) var(--pc-ease-standard);

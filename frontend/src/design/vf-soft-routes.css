@@ -1,0 +1,1414 @@
+/* Route interiors for the signed-in workspace: Crew, Put to work, History. Settings, dialogs,
+   onboarding and the small-screen layouts live in vf-soft-screens.css. The route stylesheets draw
+   recessed wells with lit edges; here nothing inside a card has a surface of its own. Only controls
+   (inputs, option tiles, segmented tracks, buttons) are filled. */
+
+:root[data-theme='day-field'] {
+  --pc-crew-1: #7fa83c;
+  --pc-crew-2: #4f8f74;
+  --pc-crew-4: #a3b58c;
+  --pc-crew-5: #22352a;
+  --pc-crew-6: #c8f84a;
+  --vf-inner: #f4f5f1;
+  --vf-live: #86b52a;
+}
+
+:root[data-theme='forest'] {
+  --pc-crew-1: #7f9b55;
+  --pc-crew-2: #5f9c7c;
+  --pc-crew-4: #8a9a76;
+  --pc-crew-5: #e9eee4;
+  --pc-crew-6: #c8f84a;
+  --vf-inner: #171b18;
+  --vf-live: #c8f84a;
+}
+
+:root [data-pocket-shell] :is(.pc-route, .pc-route-flush, .history-page, .pc-settings) {
+  --strat-well: var(--vf-inner);
+  --strat-plate: var(--vf-inner);
+  --strat-plate-hover: var(--vf-well);
+  --strat-lip: transparent;
+  --strat-rim: transparent;
+  --strat-hairline: var(--pc-line);
+  --strat-lit: var(--vf-lime-soft);
+  --strat-lit-ink: var(--vf-lime-text);
+  --crew-well: var(--vf-inner);
+  --crew-plate: var(--vf-inner);
+  --crew-plate-hover: var(--vf-well);
+  --crew-lip: transparent;
+  --crew-rim: transparent;
+  --crew-hairline: var(--pc-line);
+  --crew-lit: var(--vf-lime-soft);
+  --crew-signal: var(--vf-live);
+  --pc-money-well: var(--vf-inner);
+  --pc-money-live-ink: var(--vf-live);
+  --history-well: var(--vf-inner);
+  --history-plate: var(--vf-inner);
+  --history-lip: transparent;
+  --history-rim: transparent;
+  --history-hairline: var(--pc-line);
+  --pc-settings-well: var(--vf-inner);
+  --pc-settings-plate: var(--vf-inner);
+  --pc-settings-plate-lit: var(--vf-surface);
+  --pc-settings-lip: transparent;
+  --pc-settings-rim: transparent;
+  --pc-settings-hairline: var(--pc-line);
+}
+
+/* A route is a plain stack: the title, then the cards. */
+:root [data-pocket-shell] .pc-route {
+  gap: 16px;
+}
+
+:root [data-pocket-shell] .pc-route > .pc-route-header {
+  margin: 0 0 6px;
+}
+
+/* Segmented controls: one track, a raised pill on the current choice. */
+:root
+  [data-pocket-shell]
+  :is(.pc-strategy-stage-nav, .history-tabs, .pc-settings-tabs, .pc-settings-toggle) {
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--vf-well);
+  background-image: none;
+  box-shadow: none;
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-strategy-stage-nav > button, .history-tab, .pc-settings-tab, .pc-settings-toggle-option) {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  color: var(--pc-muted);
+  font: 500 14.5px/1.2 var(--vf-font);
+}
+
+:root
+  [data-pocket-shell]
+  :is(
+    .pc-strategy-stage-nav > button:not(:disabled),
+    .history-tab,
+    .pc-settings-tab,
+    .pc-settings-toggle-option
+  ):hover {
+  border: 0;
+  color: var(--pc-ink);
+}
+
+:root
+  [data-pocket-shell]
+  :is(
+    .pc-strategy-stage-nav > [aria-current='step'],
+    .history-tab.active,
+    .pc-settings-tab--active,
+    .pc-settings-toggle-option--active
+  ) {
+  background-color: var(--vf-raised);
+  box-shadow: var(--vf-lift);
+  color: var(--pc-ink);
+}
+
+/* ---------- Access card ---------- */
+:root [data-pocket-shell] .pc-money-section.vo-access > .pc-money-panel {
+  align-items: stretch;
+  justify-items: stretch;
+  container-type: normal;
+  gap: 18px;
+}
+
+:root [data-pocket-shell] .pc-money-hero-meta {
+  display: block;
+  align-self: start;
+  min-height: 0;
+  white-space: nowrap;
+}
+
+:root [data-pocket-shell] .pc-money-hero .pc-money-freshness {
+  margin-left: 10px;
+}
+
+:root [data-pocket-shell] .vo-access {
+  gap: 0;
+}
+
+:root [data-pocket-shell] .vo-access > header {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+:root [data-pocket-shell] .vo-access .vo-figure {
+  color: var(--pc-ink);
+  font: 600 24px/1.2 var(--vf-font);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
+}
+
+:root [data-pocket-shell] .vo-access .vo-note {
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .vo-reading {
+  gap: 2px;
+}
+
+:root [data-pocket-shell] .vo-meter {
+  height: 10px;
+  margin-top: 9px;
+}
+
+:root [data-pocket-shell] .pc-yield-chart svg {
+  height: 84px;
+  background: none;
+}
+
+:root [data-pocket-shell] .pc-yield-chart svg path {
+  stroke: var(--vf-live);
+  stroke-width: 2.5;
+}
+
+/* Positions read left to right: who, what and how much, then network and account. */
+:root [data-pocket-shell] .pc-position-row:has(> .pc-position-main) {
+  grid-template-columns: minmax(0, 1fr) auto 118px;
+  min-height: 72px;
+}
+
+:root [data-pocket-shell] .pc-position-row > .pc-position-main {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+:root [data-pocket-shell] .pc-position-row > .pc-position-main + span {
+  color: var(--pc-muted);
+  text-align: right;
+}
+
+:root [data-pocket-shell] .pc-position-row p {
+  margin: 0;
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .pc-position-row .pc-money {
+  color: var(--pc-ink);
+  font: 600 17px/1.4 var(--vf-font);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The total above already carries the read's freshness; a stale row still says so. */
+:root [data-pocket-shell] .pc-position-row .pc-money--current .pc-money-freshness {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* ---------- Crew ---------- */
+:root [data-pocket-shell] .pc-crew-deck {
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 24px 40px;
+  align-items: center;
+  padding: 24px 26px;
+}
+
+:root [data-pocket-shell] .pc-crew-balance {
+  gap: 10px;
+}
+
+:root [data-pocket-shell] .pc-crew-balance-label {
+  color: var(--pc-muted);
+  font: 500 15px/1.3 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-balance-value.pc-crew-amount-list {
+  font: 600 clamp(34px, 3.8vw, 46px) / 1.05 var(--vf-font);
+  letter-spacing: -0.04em;
+}
+
+:root [data-pocket-shell] .pc-crew-rail {
+  gap: 12px;
+  margin-top: 8px;
+}
+
+:root [data-pocket-shell] .pc-crew-rail-track {
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 999px;
+  background: var(--vf-well);
+}
+
+:root [data-pocket-shell] .pc-crew-rail-bar {
+  height: 12px;
+}
+
+:root [data-pocket-shell] .pc-crew-rail-legend {
+  gap: 4px;
+  margin-left: -12px;
+}
+
+:root [data-pocket-shell] .pc-crew-rail-key {
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  font: 500 14px/1 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-rail-key:is(:hover, [data-lit], [aria-pressed='true']) {
+  background: var(--vf-well);
+}
+
+:root [data-pocket-shell] .pc-crew-rail-swatch {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc-ink) 18%, transparent);
+}
+
+:root [data-pocket-shell] .pc-crew-stats {
+  gap: 0 28px;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-stat {
+  gap: 2px;
+  padding: 11px 0;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-stat:nth-child(n + 3) {
+  border-top: 1px solid var(--pc-line);
+}
+
+:root [data-pocket-shell] .pc-crew-stat-label {
+  font: 500 13.5px/1.4 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-stat-value {
+  font: 600 17px/1.35 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-stat-value[data-tone='good'] {
+  color: var(--pc-ink);
+}
+
+/* "3 of 3" already says it. */
+:root [data-pocket-shell] .pc-crew-pips {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-console {
+  grid-template-columns: minmax(0, 1.85fr) minmax(290px, 1fr);
+  gap: 16px;
+}
+
+:root [data-pocket-shell] :is(.pc-crew-side, .pc-crew-personas) {
+  gap: 16px;
+}
+
+:root [data-pocket-shell] .pc-crew-section-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+:root [data-pocket-shell] .pc-crew-lanes-section {
+  position: relative;
+  gap: 0;
+}
+
+:root [data-pocket-shell] .pc-crew-persona[data-lit] {
+  box-shadow: 0 0 0 2px var(--pc-ink);
+}
+
+:root [data-pocket-shell] .pc-crew-persona-head {
+  position: relative;
+  grid-template-columns: 48px minmax(0, 1fr) auto auto;
+  gap: 14px;
+  padding: 18px 14px 14px 22px;
+}
+
+:root [data-pocket-shell] .pc-crew-persona-socket {
+  width: 48px;
+  height: 48px;
+  background: none;
+  box-shadow: none;
+  outline: 0;
+}
+
+:root [data-pocket-shell] .pc-crew-persona-avatar {
+  width: 44px;
+  height: 44px;
+}
+
+:root [data-pocket-shell] .pc-crew-persona h3 {
+  font: 600 18px/1.25 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-persona-who > p {
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .pc-crew-persona-summary {
+  grid-auto-flow: column;
+  grid-template-rows: auto auto;
+  gap: 0 14px;
+}
+
+:root [data-pocket-shell] .pc-crew-persona-summary {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 14px;
+}
+
+:root [data-pocket-shell] .pc-crew-persona-total {
+  font: 600 20px/1.2 var(--vf-font);
+  letter-spacing: -0.025em;
+}
+
+/* Working is the normal state, so it is a dot and a word. Only a problem gets a filled badge. */
+:root [data-pocket-shell] :is(.pc-crew-persona-state, .pc-crew-child-state, .pc-crew-guard-state) {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  box-shadow: none;
+  color: var(--pc-muted);
+  font: 500 14px/1.4 var(--vf-font);
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-crew-persona-state, .pc-crew-child-state, .pc-crew-guard-state)::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--pc-line-strong);
+  box-shadow: none;
+  content: '';
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-crew-persona-state, .pc-crew-child-state)[data-tone='live']::before,
+:root [data-pocket-shell] .pc-crew-guard-state::before {
+  background: var(--vf-live);
+}
+
+:root [data-pocket-shell] :is(.pc-crew-persona-state, .pc-crew-child-state)[data-tone='warn'] {
+  padding: 0 11px;
+  background: color-mix(in srgb, var(--pc-warning) 14%, var(--vf-surface));
+  color: var(--pc-warning);
+  font-weight: 600;
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-crew-persona-state, .pc-crew-child-state)[data-tone='warn']::before {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-bay-toggle {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: transparent;
+}
+
+:root [data-pocket-shell] .pc-crew-bay-toggle:hover {
+  background: var(--vf-hover);
+}
+
+/* The whole header opens the lane, not just the arrow. */
+:root [data-pocket-shell] .pc-crew-bay-toggle::after {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--vf-r-card);
+  content: '';
+}
+
+:root [data-pocket-shell] .pc-crew-bay-toggle:focus-visible::after {
+  content: none;
+}
+
+:root [data-pocket-shell] .pc-crew-children {
+  display: grid;
+  gap: 0;
+  margin: 0 22px 8px;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-children[hidden] {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-child,
+:root [data-pocket-shell] .pc-crew-child + .pc-crew-child {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px 16px;
+  align-items: center;
+  padding: 16px 0;
+  border: 0;
+  border-top: 1px solid var(--pc-line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-child-head {
+  grid-column: 1 / -1;
+  align-items: center;
+}
+
+/* One account under a persona: its face, balance and state are already in the header above. */
+:root [data-pocket-shell] .pc-crew-child:only-child .pc-agent-mark,
+:root [data-pocket-shell] .pc-crew-child:only-child .pc-crew-child-money,
+:root [data-pocket-shell] .pc-crew-child:only-child .pc-crew-child-state[data-tone='live'] {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-child-id {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  align-items: center;
+}
+
+:root [data-pocket-shell] .pc-crew-child-address {
+  font-weight: 500;
+}
+
+:root [data-pocket-shell] .pc-crew-child-total {
+  font: 600 16px/1.3 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-tool {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+
+:root [data-pocket-shell] .pc-crew-tool:hover {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-shell] .pc-crew-limits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+  margin: 0;
+}
+
+:root [data-pocket-shell] .pc-crew-limits dt {
+  color: var(--pc-muted);
+  font-size: 13px;
+}
+
+:root [data-pocket-shell] .pc-crew-limits dd {
+  margin: 1px 0 0;
+  font-size: 15px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+:root [data-pocket-shell] .pc-crew-child-actions {
+  grid-row: 2;
+  grid-column: 2;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+:root [data-pocket-shell] .pc-crew-child-actions .pc-button {
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .pc-crew-child-actions .pc-crew-cancel {
+  color: var(--pc-danger);
+}
+
+:root [data-pocket-shell] .pc-crew-child-details {
+  grid-column: 1 / -1;
+  margin: 0;
+  border: 0;
+  background: none;
+}
+
+:root [data-pocket-shell] .pc-crew-child-details > summary {
+  min-height: 32px;
+  padding: 0;
+  color: var(--pc-muted);
+  font: 500 13.5px/1.3 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-persona-empty {
+  margin: 0 22px 8px;
+  padding: 14px 0;
+  border: 0;
+  border-top: 1px solid var(--pc-line);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] :is(.pc-crew-guard, .pc-crew-activity) {
+  gap: 14px;
+  padding: 20px 22px;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-readouts {
+  gap: 14px 20px;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-readouts > div {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-readouts dt {
+  color: var(--pc-muted);
+  font: 500 13.5px/1.4 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-guard-readouts dd {
+  font: 600 17px/1.35 var(--vf-font);
+  font-variant-numeric: tabular-nums;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-clock {
+  font-size: 22px;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-line {
+  color: var(--pc-muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+:root [data-pocket-shell] .pc-crew-feed-count {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--pc-muted);
+  font: 500 14px/1 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-crew-guard-renew-note {
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-keeper-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  padding: 11px 0;
+  border-color: var(--pc-line);
+  background: none;
+  font-size: 14.5px;
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-crew-keeper-list, .pc-crew-keeper-row, .pc-crew-decision-list)::before,
+:root [data-pocket-shell] .pc-crew-stat-label::before,
+:root [data-pocket-shell] .history-state-item .history-lamp {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-empty-note {
+  padding: 0;
+  border: 0;
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .pc-crew-keeper-time {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 2px 10px;
+  color: var(--pc-muted);
+  font: 400 13px/1.4 var(--vf-font);
+  text-align: left;
+}
+
+:root [data-pocket-shell] .pc-crew-bench {
+  border: 0;
+  background: var(--vf-surface);
+  background-image: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc-line) 55%, transparent);
+}
+
+:root [data-pocket-shell] .vf-automation {
+  padding: 0 24px;
+  border-radius: var(--vf-r-card);
+  background: var(--vf-surface);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc-line) 55%, transparent);
+}
+
+:root [data-pocket-shell] .vf-automation > summary {
+  min-height: 56px;
+  align-content: center;
+  color: var(--pc-ink);
+  font-weight: 550;
+  cursor: pointer;
+}
+
+:root [data-pocket-shell] .vf-automation .pc-money-section {
+  padding: 4px 0 22px;
+  background: none;
+  box-shadow: none;
+}
+
+/* ---------- Put to work ---------- */
+:root [data-pocket-shell] .pc-strategy-layout {
+  grid-template-columns: minmax(0, 1.85fr) minmax(290px, 1fr);
+  gap: 16px;
+}
+
+:root [data-pocket-shell] .pc-strategy-stage-nav {
+  /* Same tracks as the layout below, so the rail and the card share a right edge. */
+  width: calc((100% - 16px) * 1.85 / 2.85);
+}
+
+:root [data-pocket-shell] .pc-strategy-stage-nav > button {
+  grid-template-columns: auto auto;
+  justify-content: center;
+  gap: 9px;
+  min-height: 44px;
+  padding: 0 14px;
+}
+
+/* The page under the rail already explains the step. */
+:root [data-pocket-shell] .pc-strategy-stage-nav .pc-stage-caption {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-strategy-stage-nav .pc-stage-label {
+  font: inherit;
+  color: inherit;
+}
+
+:root [data-pocket-shell] .pc-strategy-stage-nav .pc-stage-lamp {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  background: color-mix(in srgb, var(--pc-ink) 9%, transparent);
+  box-shadow: none;
+  color: inherit;
+  font: 600 12.5px/1 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-strategy-stage-nav > [aria-current='step'] .pc-stage-lamp {
+  background: var(--pc-harvest);
+  color: var(--pc-harvest-ink);
+}
+
+:root [data-pocket-shell] .pc-strategy-decision {
+  min-height: 0;
+  padding: 24px 26px;
+}
+
+:root [data-pocket-shell] .pc-strategy-question {
+  margin: 0 0 18px;
+  font: 600 20px/1.3 var(--vf-font);
+  letter-spacing: -0.02em;
+}
+
+:root [data-pocket-shell] .vf-balance-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .vf-balance-line :is(label, .pc-comfort-label) {
+  color: var(--pc-ink);
+  font-weight: 550;
+}
+
+:root [data-pocket-shell] .vf-balance-line strong {
+  color: var(--pc-ink);
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+:root [data-pocket-shell] .vf-balance-line button {
+  min-height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--vf-lime-text);
+  font-weight: 550;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+:root [data-pocket-shell] :is(.pc-field > label, .pc-comfort-label) {
+  color: var(--pc-ink);
+  font-size: 14px;
+  font-weight: 550;
+}
+
+:root [data-pocket-shell] .pc-amount-well {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 0;
+  align-items: center;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-amount-well:focus-within {
+  outline: 0;
+}
+
+:root [data-pocket-shell] .pc-strategy-amount {
+  grid-row: 1;
+  grid-column: 1 / -1;
+  padding: 18px 90px 16px 18px;
+  border-radius: var(--vf-r-control);
+  background: var(--vf-inner);
+  font: 600 clamp(38px, 4.4vw, 52px) / 1 var(--vf-font);
+  letter-spacing: -0.045em;
+}
+
+:root [data-pocket-shell] .pc-amount-well .pc-strategy-amount:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: 2px;
+}
+
+:root [data-pocket-shell] .pc-amount-unit {
+  grid-row: 1;
+  grid-column: 2;
+  padding: 0 18px 0 0;
+  pointer-events: none;
+  font: 500 18px/1 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-amount-presets {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+}
+
+:root [data-pocket-shell] .pc-amount-preset,
+:root [data-pocket-shell] .pc-amount-preset + .pc-amount-preset {
+  min-width: 64px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--vf-inner);
+  box-shadow: none;
+  color: var(--pc-ink);
+  font: 500 14.5px/1 var(--vf-font);
+}
+
+:root [data-pocket-shell] .pc-amount-preset:hover {
+  background: var(--vf-well);
+}
+
+:root [data-pocket-shell] .pc-amount-preset--active {
+  background: var(--pc-harvest);
+  color: var(--pc-harvest-ink);
+}
+
+:root [data-pocket-shell] .pc-amount-preset--active::after {
+  content: none;
+}
+
+:root [data-pocket-shell] .pc-comfort-tile {
+  min-height: 0;
+  padding: 16px 18px 18px;
+  border: 0;
+  border-radius: var(--vf-r-control);
+  background: var(--vf-inner);
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-comfort-tile:hover {
+  background: var(--vf-well);
+}
+
+:root[data-theme] [data-pocket-shell] .pc-comfort-tile[aria-checked='true'] {
+  background: var(--vf-lime-soft);
+  box-shadow: inset 0 0 0 2px var(--vf-live);
+}
+
+:root [data-pocket-shell] .pc-comfort-pips > span {
+  width: 20px;
+  background: var(--pc-line-strong);
+}
+
+:root [data-pocket-shell] .pc-comfort-pips > [data-lit] {
+  background: var(--pc-muted);
+}
+
+:root[data-theme]
+  [data-pocket-shell]
+  .pc-comfort-tile[aria-checked='true']
+  .pc-comfort-pips
+  > [data-lit] {
+  background: var(--vf-live);
+}
+
+:root [data-pocket-shell] .pc-split-panel {
+  padding: 18px 0 0;
+  border: 0;
+  border-top: 1px solid var(--pc-line);
+  border-radius: 0;
+  background: none;
+  background-image: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-split-track {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-crew-split[data-empty] .pc-crew-split-track {
+  justify-items: start;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+}
+
+:root [data-pocket-shell] .pc-crew-split-bar {
+  height: 12px;
+  background: var(--vf-well);
+}
+
+:root [data-pocket-shell] .pc-plan-actions .pc-button {
+  min-height: 48px;
+  padding: 0 28px;
+}
+
+:root [data-pocket-shell] .pc-button--primary:disabled {
+  background: var(--vf-well);
+  color: var(--pc-faint);
+}
+
+:root [data-pocket-shell] .pc-strategy-aside {
+  gap: 16px;
+}
+
+:root [data-pocket-shell] :is(.pc-plan-so-far, .pc-vault-advisor) {
+  gap: 10px;
+  min-height: 0;
+  padding: 20px 22px;
+}
+
+:root [data-pocket-shell] :is(.pc-plan-route, .pc-vault-advisor-detail) {
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .vf-deposit-preview h3 {
+  margin: 4px 0;
+  font: 550 14px/1.4 var(--vf-font);
+}
+
+:root[data-theme] :is(.vf-values, .pc-fact-rows) {
+  margin: 0;
+}
+
+:root [data-pocket-shell] .pc-fact-rows:empty {
+  display: none;
+}
+
+:root[data-theme] :is(.vf-values > div, .pc-fact-row) {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 0;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--pc-line);
+  font-size: 14.5px;
+}
+
+:root[data-theme] :is(.vf-values > div, .pc-fact-row):last-child {
+  border-bottom: 0;
+}
+
+:root[data-theme] .vf-values dt {
+  color: var(--pc-muted);
+}
+
+:root[data-theme] .vf-values dd {
+  margin: 0;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+:root [data-pocket-shell] .vf-hint {
+  margin: 0;
+  color: var(--pc-muted);
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+/* Review, Protect, Start, receipt: these used to be boxes inside the card. */
+:root
+  [data-pocket-shell]
+  :is(
+    .pc-plan-facts,
+    .pc-protect-limit,
+    .pc-protect-review-summary,
+    .pc-ceiling-exposure,
+    .pc-agent-lanes--review,
+    .pc-start-stage .pc-agent-lane,
+    .pc-run-state,
+    .pc-stellar-truth-facts,
+    .pc-plan-review .pc-allocation-row,
+    .pc-strategy-receipt .pc-allocation-row,
+    .pc-plan-change-options,
+    .pc-provenance,
+    .pc-candidate-list,
+    .pc-pool-safety-list,
+    .pc-support-content dl,
+    .pc-signed-details,
+    .pc-technical-details
+  ) {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-plan-review .pc-allocation-row > .pc-plan-agent-avatar {
+  outline: 0;
+}
+
+:root
+  [data-pocket-shell]
+  :is(
+    .pc-protect-limit,
+    .pc-protect-review-summary,
+    .pc-ceiling-exposure,
+    .pc-run-state,
+    .pc-stellar-truth-facts,
+    .pc-plan-change-options,
+    .pc-provenance,
+    .pc-candidate-list,
+    .pc-pool-safety-list,
+    .pc-support-content dl
+  ) {
+  padding-inline: 0;
+}
+
+/* Lists of agents: a line between them, nothing around them. */
+:root [data-pocket-shell] :is(.pc-plan-review, .pc-strategy-receipt) .pc-allocation-list {
+  gap: 0;
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-plan-review .pc-allocation-row, .pc-strategy-receipt .pc-allocation-row) {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--pc-line);
+}
+
+:root
+  [data-pocket-shell]
+  :is(.pc-plan-review .pc-allocation-row, .pc-strategy-receipt .pc-allocation-row):last-child {
+  border-bottom: 0;
+}
+
+:root [data-pocket-shell] .pc-start-stage .pc-agent-lane {
+  padding-inline: 0;
+  border-bottom: 1px solid var(--pc-line);
+}
+
+:root [data-pocket-shell] .pc-start-stage .pc-agent-lane:last-child {
+  border-bottom: 0;
+}
+
+/* Said once, by the heading above; still read out next to each amount. */
+:root
+  [data-pocket-shell]
+  :is(.pc-planned-amount .pc-proof-label, .pc-money--current .pc-money-freshness) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+:root [data-pocket-shell] .pc-planned-amount {
+  position: relative;
+}
+
+:root [data-pocket-shell] .pc-strategy-receipt > h2 {
+  padding-bottom: 0;
+  border: 0;
+}
+
+:root [data-pocket-shell] .pc-fact-row > .pc-fact-dot + * {
+  margin-right: auto;
+}
+
+:root [data-pocket-shell] .pc-technical-details {
+  padding: 12px 0 0;
+  border-top: 1px solid var(--pc-line);
+}
+
+:root [data-pocket-shell] :is(.pc-tech-ledger, .pc-tech-agent, .pc-technical-details dl) {
+  padding-inline: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-plan-change-menu > summary {
+  border: 0;
+  border-radius: 999px;
+}
+
+:root [data-pocket-shell] :is(.pc-lane-phase, .pc-run-live, .pc-source-badge) {
+  border: 0;
+  border-radius: 999px;
+}
+
+:root [data-pocket-shell] :is(.pc-run-state > div, .pc-allocation-body > ul) {
+  box-shadow: none;
+}
+
+:root[data-theme] .pc-status-notice {
+  padding: 14px 16px;
+  border: 0;
+  border-radius: var(--vf-r-control);
+  background: var(--vf-inner);
+  box-shadow: none;
+}
+
+:root[data-theme] .pc-status-notice.pc-status-notice--warning {
+  background: color-mix(in srgb, var(--pc-warning) 11%, var(--vf-surface));
+}
+
+:root[data-theme] .pc-status-notice.pc-status-notice--danger {
+  background: var(--vf-danger-soft);
+}
+
+:root [data-pocket-shell] .pc-plan-textarea {
+  border: 0;
+  border-radius: var(--vf-r-control);
+  background: var(--vf-inner);
+  box-shadow: none;
+}
+
+/* ---------- History ---------- */
+:root [data-pocket-shell] .pc-route > .history-page {
+  gap: 16px;
+  padding: 0;
+}
+
+:root [data-pocket-shell] .history-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 32px;
+  padding: 0 4px;
+}
+
+:root [data-pocket-shell] .history-title {
+  margin: 0;
+  font: 600 var(--pc-type-page) / 1.15 var(--vf-font);
+  letter-spacing: -0.03em;
+}
+
+:root [data-pocket-shell] .history-intro {
+  margin: 6px 0 0;
+  color: var(--pc-muted);
+  font-size: 15px;
+}
+
+:root [data-pocket-shell] .history-state {
+  display: flex;
+  gap: 32px;
+  overflow: visible;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .history-state-item {
+  gap: 1px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .history-state-item dt {
+  color: var(--pc-muted);
+  font: 500 13.5px/1.4 var(--vf-font);
+}
+
+:root [data-pocket-shell] .history-state-item dd {
+  font: 550 15px/1.4 var(--vf-font);
+}
+
+:root [data-pocket-shell] .history-lamp {
+  outline: 0;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .history-tabs {
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+:root [data-pocket-shell] .history-tab {
+  flex: none;
+  min-height: 44px;
+  padding: 0 18px;
+}
+
+:root [data-pocket-shell] .history-ledger-head {
+  padding: 22px 24px 14px;
+  border: 0;
+}
+
+:root [data-pocket-shell] .history-ledger-title {
+  font: 600 17px/1.3 var(--vf-font);
+}
+
+:root [data-pocket-shell] .history-ledger-lede {
+  color: var(--pc-muted);
+  font-size: 14px;
+}
+
+:root [data-pocket-shell] .history-read {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--pc-muted);
+  font: 500 14px/1.4 var(--vf-font);
+}
+
+:root [data-pocket-shell] .history-body {
+  padding: 0 24px 16px;
+}
+
+:root [data-pocket-shell] .history-panel {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+:root [data-pocket-shell] .history-empty {
+  padding: 40px 0 48px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  background-image: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .history-empty-mark {
+  display: none;
+}
+
+:root [data-pocket-shell] .history-empty-title {
+  font: 600 18px/1.3 var(--vf-font);
+}
+
+:root [data-pocket-shell] :is(.history-action, .history-page-btn, .history-clear) {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--vf-well);
+  background-image: none;
+  box-shadow: none;
+  color: var(--pc-ink);
+  font: 600 14.5px/1 var(--vf-font);
+}
+
+:root [data-pocket-shell] .history-empty-action .history-action {
+  background: var(--pc-harvest);
+  color: var(--pc-harvest-ink);
+}
+
+:root [data-pocket-shell] .history-source {
+  border-top: 1px solid var(--pc-line);
+}
+
+:root [data-pocket-shell] .history-source-summary {
+  min-height: 52px;
+  padding: 0 24px;
+  border: 0;
+  background: none;
+  background-image: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] :is(.tx-row, .hist-card) {
+  border-color: var(--pc-line);
+}
+
+:root [data-pocket-shell] :is(.tx-row-button, .tx-row-link) {
+  border-radius: var(--vf-r-control);
+}
+
+:root [data-pocket-shell] .hist-card {
+  padding: 20px 0;
+  border: 0;
+  border-top: 1px solid var(--pc-line);
+  border-radius: 0;
+  background: none;
+  background-image: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .hist-reason {
+  padding-left: 0;
+  border-left: 0;
+  font: 400 15px/1.6 var(--vf-font);
+}
+
+:root [data-pocket-shell] .hist-readouts,
+:root [data-pocket-shell] .hist-readouts > div {
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+
+/* ---------- Leftovers ---------- */
+/* Facts, not exceptions: these read as text. */
+:root
+  [data-pocket-shell]
+  :is(
+    .network-badge,
+    .pc-network-badge,
+    .pc-source-badge,
+    .pc-allocation-share,
+    .pc-stellar-truth-status
+  ) {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--pc-muted);
+  font: 500 14px/1.4 var(--vf-font);
+}
+
+/* The plan's source is already named beside the heading. */
+:root [data-pocket-shell] .pc-planned-amount .pc-money-freshness {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+:root [data-pocket-shell] .pc-crew-child-details-body {
+  padding: 8px 0 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+:root [data-pocket-shell] .pc-stellar-truth::before {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-persona-who {
+  min-width: max-content;
+}
+
+:root [data-pocket-shell] .pc-crew-persona-summary > span.pc-crew-persona-total {
+  color: var(--pc-muted);
+  font: 500 15px/1.3 var(--vf-font);
+  letter-spacing: 0;
+}
+
+:root [data-pocket-shell] .pc-crew-row a {
+  color: var(--pc-muted);
+  text-underline-offset: 3px;
+}
+
+:root [data-pocket-shell] :is(.pc-crew-tx, .pc-technical-details-summary) {
+  min-height: 24px;
+  align-content: center;
+}
+
+:root [data-pocket-shell] .pc-crew-tx {
+  display: inline-block;
+}
+
+/* The Stellar mark is a black SVG image, so dark surfaces need it knocked out to white. */
+:root[data-theme='forest']
+  [data-pocket-shell]
+  .network-badge[data-network^='stellar']
+  .network-mark {
+  filter: brightness(0) invert(1);
+}
+
+/* The old value resolved to the sage well, which left the live dot almost invisible. */
+:root[data-theme='day-field'] [data-pocket-shell] .pc-my-money-route {
+  --pc-money-live-ink: var(--vf-lime-text);
+}
+
+:root [data-pocket-shell] :has(> .pc-source-badge) {
+  align-items: center;
+}
