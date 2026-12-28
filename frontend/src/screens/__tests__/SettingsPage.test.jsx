@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import SettingsPage from '../SettingsPage.jsx'
+import SettingsPage, { sanitizeExportValue } from '../SettingsPage.jsx'
 import { Dialog } from '../../components/pocket/Primitives.jsx'
 
 const knownGrant = (overrides = {}) => ({
@@ -96,22 +96,38 @@ beforeEach(() => {
 afterEach(() => cleanup())
 
 describe('SettingsPage route tab handoff', () => {
-  it('exposes the partial emergency-withdraw choice as a real keyboard-selectable button', () => {
+  it('removes notification credentials from the exported agent settings', () => {
+    const exported = JSON.parse(
+      sanitizeExportValue(
+        'yv_agent_settings',
+        JSON.stringify({
+          telegramToken: 'bot-secret',
+          discordWebhookUrl: 'https://secret',
+          telegramChatId: '123',
+          newSecret: 'must not leak',
+          positionInterval: { nestedToken: 'must not leak' },
+        })
+      )
+    )
+    expect(exported).toEqual({ telegramChatId: '123' })
+    expect(sanitizeExportValue('yv_agent_settings', '{broken')).toBeNull()
+    expect(sanitizeExportValue('yv_agent_settings', '["token"]')).toBeNull()
+    expect(sanitizeExportValue('yv_agent_settings', '"token"')).toBeNull()
+    expect(sanitizeExportValue('yv_agent_settings', 'null')).toBeNull()
+    expect(sanitizeExportValue('yv_model_preference', 'auto')).toBe('auto')
+  })
+
+  it('explains that emergency withdrawal always sweeps the full position', () => {
     window.history.replaceState({}, '', '/settings?tab=agent')
     const setAgentSettings = vi.fn()
     renderSettings({
       agentSettings: { emergencyFull: true, emergencyPct: 50 },
       setAgentSettings,
     })
-    const partial = screen.getByRole('button', { name: /partial/i })
-    expect(partial.getAttribute('aria-pressed')).toBe('false')
-    fireEvent.click(partial)
-    expect(setAgentSettings).toHaveBeenCalled()
-    const updater = setAgentSettings.mock.calls.at(-1)[0]
-    expect(updater({ emergencyFull: true, emergencyPct: 50 })).toMatchObject({
-      emergencyFull: false,
-    })
-    expect(screen.getByRole('spinbutton', { name: /partial/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /full position/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /^partial$/i })).toBeNull()
+    expect(screen.queryByRole('spinbutton', { name: /partial/i })).toBeNull()
+    expect(screen.getByText(/confirm a withdrawal of 100% of the tracked position/i)).toBeTruthy()
   })
 
   it('shows the canonical Stellar testnet badge in the real Wallet & Network section', () => {

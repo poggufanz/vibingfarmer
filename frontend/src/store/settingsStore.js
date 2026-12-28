@@ -6,6 +6,8 @@
 // opt-in to persist on this device in localStorage. Keys are never sent to
 // Vibing Farmer servers. Plus a tiny i18n table.
 
+import { MONITOR_LIMITS, boundedNumber } from './settingLimits.js'
+
 export const SETTINGS_KEYS = {
   modelPreference: 'yv_model_preference', // 'auto' | 'venice' | 'deepseek'
   persistKeysOnDevice: 'yv_persist_keys_on_device', // boolean (default false: sessionStorage only)
@@ -171,6 +173,9 @@ export function loadSettings() {
       if (raw != null) out[k] = parse(raw, SETTINGS_DEFAULTS[k])
     }
   }
+  for (const [key, limits] of Object.entries(MONITOR_LIMITS)) {
+    out[key] = boundedNumber(out[key], limits, SETTINGS_DEFAULTS[key])
+  }
   return out
 }
 
@@ -223,7 +228,9 @@ export function saveSetting(key, value) {
     return
   }
 
-  safeSet('localStorage', sk, JSON.stringify(value))
+  const limits = MONITOR_LIMITS[key]
+  const saved = limits ? boundedNumber(value, limits, SETTINGS_DEFAULTS[key]) : value
+  safeSet('localStorage', sk, JSON.stringify(saved))
 }
 
 /**

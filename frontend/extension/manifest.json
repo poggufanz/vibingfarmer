@@ -26,6 +26,8 @@
     "http://localhost:8788/*",
     "https://vibing-farmer.pages.dev/*",
     "https://*.vibing-farmer.pages.dev/*",
+    "https://vibingfarmer.com/*",
+    "https://www.vibingfarmer.com/*",
     "https://vibingfarmer.xyz/*",
     "https://www.vibingfarmer.xyz/*",
     "https://soroban-testnet.stellar.org/*",
@@ -44,6 +46,8 @@
         "http://localhost:8788/*",
         "https://vibing-farmer.pages.dev/*",
         "https://*.vibing-farmer.pages.dev/*",
+        "https://vibingfarmer.com/*",
+        "https://www.vibingfarmer.com/*",
         "https://vibingfarmer.xyz/*",
         "https://www.vibingfarmer.xyz/*"
       ],
@@ -59,6 +63,8 @@
         "http://localhost:8788/*",
         "https://vibing-farmer.pages.dev/*",
         "https://*.vibing-farmer.pages.dev/*",
+        "https://vibingfarmer.com/*",
+        "https://www.vibingfarmer.com/*",
         "https://vibingfarmer.xyz/*",
         "https://www.vibingfarmer.xyz/*"
       ],

@@ -16,17 +16,27 @@ const shortAddress = (address) =>
     ? `${address.slice(0, 4)}…${address.slice(-4)}`
     : null
 
-function previewAmount(alert, position) {
-  const explicit = alert.amountUsdc ?? alert.balanceUsdc ?? alert.positionUsdc
-  if (explicit != null) return explicit
+function previewAmount(position) {
   try {
-    if (position?.balance != null) {
+    if (position?.balance != null && BigInt(position.balance) > 0n) {
       return formatTokenUnits(position.balance, SOROBAN_DECIMALS)
     }
   } catch {
     // fall through to unavailable
   }
-  return 'Unavailable'
+  return null
+}
+
+function withdrawalBlocker(preview, positions, userAddress) {
+  if (preview?.kind !== 'withdraw') return null
+  if (!preview.owner || !preview.amountUsdc) {
+    return 'Connect your wallet and wait for a positive balance before trying again.'
+  }
+  const currentAmount = previewAmount(positions?.[preview.alert.vaultAddress])
+  if (preview.owner !== userAddress || preview.amountUsdc !== currentAmount) {
+    return 'Your wallet or balance changed. Close this preview and review the alert again.'
+  }
+  return null
 }
 
 export default function NotificationCenter({
@@ -71,12 +81,16 @@ export default function NotificationCenter({
       kind: 'withdraw',
       alert: a,
       vaultName: a.vaultName || position?.vaultName || a.protocol || 'vault',
-      amountUsdc: previewAmount(a, position),
-      pctLabel: a.pctLabel || '100%',
-      toShort: a.toShort || shortAddress(userAddress),
+      // Execution sweeps the tracked balance to the connected wallet. Alert metadata
+      // may describe a stale balance or a percentage from a previous version.
+      amountUsdc: previewAmount(position),
+      owner: userAddress,
+      toShort: shortAddress(userAddress),
     })
   }
+  const blocker = withdrawalBlocker(preview, positions, userAddress)
   const confirmPreview = () => {
+    if (blocker) return
     if (preview?.kind === 'harvest') onHarvest?.(preview.alert)
     if (preview?.kind === 'withdraw') onEmergencyWithdraw?.(preview.alert)
     setPreview(null)
@@ -165,6 +179,7 @@ export default function NotificationCenter({
 
       <AgentActionPreview
         preview={preview}
+        blocker={blocker}
         onConfirm={confirmPreview}
         onCancel={() => setPreview(null)}
       />

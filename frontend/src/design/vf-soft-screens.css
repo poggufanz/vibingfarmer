@@ -1033,6 +1033,12 @@
     box-shadow: var(--vf-panel-shadow);
   }
 
+  /* The content bay is a later grid item and otherwise paints over this out-of-flow sheet.
+     Raise only the open bottom bar so the More controls receive real pointer/touch events. */
+  :root [data-pocket-sidebar].is-more-open {
+    z-index: 2;
+  }
+
   :root [data-pocket-sidebar] .sb-more-sheet :is(a, button) {
     display: flex;
     align-items: center;

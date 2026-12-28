@@ -224,6 +224,7 @@ const SettingsPage = lazy(() => import('./screens/SettingsPage.jsx'))
 const VaultDetailPage = lazy(() => import('./screens/VaultDetailPage.jsx'))
 const TxDetailPage = lazy(() => import('./screens/TxDetailPage.jsx'))
 import { clearAllSavedKeys, loadSettings, saveSetting } from './store/settingsStore.js'
+import { AGENT_LIMITS, boundedNumber } from './store/settingLimits.js'
 import { clearUserSkill } from './skills/skillLoader.js'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 
@@ -269,8 +270,7 @@ const AGENT_SETTINGS_DEFAULTS = {
   harvestMinUsdc: 1.0,
   apyDropPct: 20,
   rebalanceThresholdPct: 1.5,
-  emergencyFull: false,
-  emergencyPct: 50,
+  emergencyFull: true,
   riskMonitoring: true,
   positionInterval: 5,
   apyInterval: 2,
@@ -283,10 +283,16 @@ const AGENT_SETTINGS_DEFAULTS = {
 }
 const loadAgentSettings = () => {
   try {
-    return {
-      ...AGENT_SETTINGS_DEFAULTS,
-      ...JSON.parse(localStorage.getItem('yv_agent_settings') || '{}'),
+    const stored = JSON.parse(localStorage.getItem('yv_agent_settings') || '{}')
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored))
+      return { ...AGENT_SETTINGS_DEFAULTS }
+    const settings = { ...AGENT_SETTINGS_DEFAULTS, ...stored, emergencyFull: true }
+    // owner_withdraw has no amount parameter. Retire old partial-exit preferences.
+    delete settings.emergencyPct
+    for (const [key, limits] of Object.entries(AGENT_LIMITS)) {
+      settings[key] = boundedNumber(settings[key], limits, AGENT_SETTINGS_DEFAULTS[key])
     }
+    return settings
   } catch {
     return { ...AGENT_SETTINGS_DEFAULTS }
   }
@@ -303,17 +309,7 @@ const sendPushNotification = async (ev, passedSettings) => {
   ].includes(ev.kind)
   if (!isAlert) return
 
-  let settings = passedSettings
-  if (!settings) {
-    try {
-      settings = {
-        ...AGENT_SETTINGS_DEFAULTS,
-        ...JSON.parse(localStorage.getItem('yv_agent_settings') || '{}'),
-      }
-    } catch {
-      settings = { ...AGENT_SETTINGS_DEFAULTS }
-    }
-  }
+  const settings = passedSettings ?? loadAgentSettings()
 
   let title = 'Vibing Farmer alert'
   let detail = ''
@@ -1574,6 +1570,12 @@ const App = () => {
     () => localStorage.getItem('yv_agent_enabled') !== 'false'
   )
   const [agentSettings, setAgentSettings] = useS(loadAgentSettings)
+  const setAgentNumber = (key, value) => {
+    setAgentSettings((current) => ({
+      ...current,
+      [key]: boundedNumber(value, AGENT_LIMITS[key], current[key]),
+    }))
+  }
   const [agentData, setAgentData] = useS({ positions: {}, alerts: [], lastUpdated: null })
   const agentSettingsRef = useR(agentSettings)
   agentSettingsRef.current = agentSettings
@@ -1630,14 +1632,6 @@ const App = () => {
     applyTheme(activeTheme)
     document.documentElement.dataset.density = tweaks.density
   }, [activeTheme, tweaks.density])
-
-  // Redirect old hash URLs (bookmarks like /#/home → /home)
-  useE(() => {
-    if (window.location.hash?.startsWith('#/')) {
-      const path = window.location.hash.replace('#', '')
-      window.history.replaceState(null, '', path)
-    }
-  }, [])
 
   // Document title per route (resolveDocumentTitle mirrors this component's own render branch
   // order -- see appShellTitle.js).
@@ -2289,9 +2283,8 @@ const App = () => {
       addLog({ event: 'AgentFailed', meta: 'Emergency withdrawal stopped. No balance is tracked.' })
       return
     }
-    // NOTE: agentSettings.emergencyPct cannot be honoured — owner_withdraw takes no amount and
-    // always sweeps the agent whole. A partial emergency exit needs a vault-level partial redeem;
-    // until then this is full-exit only, and the settings copy overpromises.
+    // owner_withdraw takes no amount and always sweeps the tracked position. The settings UI
+    // deliberately exposes this as full-exit only so the action and its copy stay truthful.
     //
     // My Money Task 13 Part B item 5: migrated off the deleted `pickVaultAgents` (dropped
     // revoked-but-funded agents -- exactly the ones an emergency sweep must not skip).
@@ -5016,6 +5009,16 @@ const App = () => {
   // network graph lives in TechnicalMoneyDetails.jsx instead, built from `agents`/`model` (props
   // that component already receives), not this vault-wide automation topology.
 
+  // Resolve old /#/route bookmarks before the root route can redirect to /home.
+  // Leave page anchors and protocol-relative targets alone.
+  if (
+    location.hash.startsWith('#/') &&
+    !location.hash.startsWith('#//') &&
+    !location.hash.includes('\\')
+  ) {
+    return <Navigate to={location.hash.slice(1)} replace />
+  }
+
   // Public pages — standalone full-bleed, own NavBar, no wallet required.
   // Checked before every gate so judges and visitors can browse without connecting.
   if (location.pathname === '/explorer') {
@@ -5697,10 +5700,9 @@ const App = () => {
               <input
                 type="number"
                 step="0.1"
+                {...AGENT_LIMITS.harvestMinUsdc}
                 value={agentSettings.harvestMinUsdc}
-                onChange={(e) =>
-                  setAgentSettings((s) => ({ ...s, harvestMinUsdc: Number(e.target.value) }))
-                }
+                onChange={(e) => setAgentNumber('harvestMinUsdc', e.target.valueAsNumber)}
                 style={{ width: 56 }}
               />
             </label>
@@ -5710,10 +5712,9 @@ const App = () => {
               APY drop alert (%)
               <input
                 type="number"
+                {...AGENT_LIMITS.apyDropPct}
                 value={agentSettings.apyDropPct}
-                onChange={(e) =>
-                  setAgentSettings((s) => ({ ...s, apyDropPct: Number(e.target.value) }))
-                }
+                onChange={(e) => setAgentNumber('apyDropPct', e.target.valueAsNumber)}
                 style={{ width: 56 }}
               />
             </label>
@@ -5724,40 +5725,16 @@ const App = () => {
               <input
                 type="number"
                 step="0.1"
+                {...AGENT_LIMITS.rebalanceThresholdPct}
                 value={agentSettings.rebalanceThresholdPct}
-                onChange={(e) =>
-                  setAgentSettings((s) => ({ ...s, rebalanceThresholdPct: Number(e.target.value) }))
-                }
+                onChange={(e) => setAgentNumber('rebalanceThresholdPct', e.target.valueAsNumber)}
                 style={{ width: 56 }}
               />
             </label>
-            <label
-              style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-            >
-              Emergency: full position
-              <input
-                type="checkbox"
-                checked={agentSettings.emergencyFull}
-                onChange={(e) =>
-                  setAgentSettings((s) => ({ ...s, emergencyFull: e.target.checked }))
-                }
-              />
-            </label>
-            {!agentSettings.emergencyFull && (
-              <label
-                style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
-              >
-                Emergency: partial (%)
-                <input
-                  type="number"
-                  value={agentSettings.emergencyPct}
-                  onChange={(e) =>
-                    setAgentSettings((s) => ({ ...s, emergencyPct: Number(e.target.value) }))
-                  }
-                  style={{ width: 56 }}
-                />
-              </label>
-            )}
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+              <span>Emergency withdraw</span>
+              <span>Full position</span>
+            </div>
             <label
               style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
             >

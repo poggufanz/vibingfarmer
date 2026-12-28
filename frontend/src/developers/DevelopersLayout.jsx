@@ -168,7 +168,7 @@ export default function DevelopersLayout({ developersRead, read }) {
             )}
           />
           <Route path="docs" element={<DocsSection />} />
-          <Route path="*" element={<Navigate to="." replace />} />
+          <Route path="*" element={<Navigate to="/developers" replace />} />
         </Routes>
       </div>
     </div>
