@@ -4,11 +4,7 @@
 // C-account owners are explicitly unsupported until a C-account proof exists.
 import { requireJwt } from './vf/_vfauth.js'
 import { createHarnessStore } from './harness/store.js'
-import {
-  handleArenaProve,
-  handleArenaRead,
-  handlePlaybookCompile,
-} from './harness/handler.js'
+import { handleArenaProve, handleArenaRead, handlePlaybookCompile } from './harness/handler.js'
 
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024
 

@@ -234,7 +234,8 @@ export function buildDebateInput(strategy, simulation, state = {}) {
       riskAdjustedScore: null,
       riskPenalty: null,
       projection: { state: 'unavailable', value: null },
-      turbulence: state?.market?.turbulence == null ? null : sanitizeTurbulence(state.market.turbulence),
+      turbulence:
+        state?.market?.turbulence == null ? null : sanitizeTurbulence(state.market.turbulence),
       violations: [],
       maxDrawdown: null,
       riskTier: state?.profile?.riskLevel ?? null,

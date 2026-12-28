@@ -177,7 +177,10 @@ describe('handlePoolSnapshot with real SQLite migration', () => {
         ...CONTEXT,
         now: Date.parse('2026-01-01T00:00:05.000Z'),
       })
-      expect(first).toMatchObject({ status: 200, body: { ok: true, inserted: true, duplicate: false } })
+      expect(first).toMatchObject({
+        status: 200,
+        body: { ok: true, inserted: true, duplicate: false },
+      })
       const second = await handlePoolSnapshot({
         body: { ...BODY, ppsUnits: '99999999' },
         secret: 's',
@@ -185,7 +188,10 @@ describe('handlePoolSnapshot with real SQLite migration', () => {
         store,
         ...CONTEXT,
       })
-      expect(second).toMatchObject({ status: 200, body: { ok: true, inserted: false, duplicate: true } })
+      expect(second).toMatchObject({
+        status: 200,
+        body: { ok: true, inserted: false, duplicate: true },
+      })
       const rows = sqlite.prepare('SELECT * FROM pool_snapshots').all()
       expect(rows).toHaveLength(1)
       expect(rows[0]).toMatchObject({
@@ -207,9 +213,9 @@ describe('handlePoolSnapshot with real SQLite migration', () => {
         ledger_reason: null,
         created_at: '2026-01-01T00:00:05.000Z',
       })
-      expect(() =>
-        sqlite.prepare("UPDATE pool_snapshots SET source='other'").run()
-      ).toThrow(/append-only/)
+      expect(() => sqlite.prepare("UPDATE pool_snapshots SET source='other'").run()).toThrow(
+        /append-only/
+      )
       expect(() => sqlite.prepare('DELETE FROM pool_snapshots').run()).toThrow(/append-only/)
     } finally {
       sqlite.close()

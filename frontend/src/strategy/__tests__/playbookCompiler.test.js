@@ -6,7 +6,6 @@ import {
   canonicalJson,
   compilePlaybook,
   evaluateExitRules,
-  normalizePlaybook,
 } from '../playbookCompiler.js'
 
 const vector = JSON.parse(
@@ -120,7 +119,8 @@ describe('playbook compiler — validation', () => {
       (p) => (p.limits.maxPoolUtilizationBps = 10001),
       (p) => (p.limits.maxEvidenceAgeSeconds = 0),
       (p) => (p.ladder = []),
-      (p) => (p.ladder = [1, 2, 3, 4, 5].map((cap) => ({ capBps: cap, minRuns: 0, minAgeSeconds: 0 }))),
+      (p) =>
+        (p.ladder = [1, 2, 3, 4, 5].map((cap) => ({ capBps: cap, minRuns: 0, minAgeSeconds: 0 }))),
       (p) => (p.ladder[1].capBps = 500),
       (p) => (p.ladder[0].minRuns = -1),
       (p) => (p.exitRules[1].id = p.exitRules[0].id),
@@ -195,17 +195,29 @@ describe('playbook compiler — guidance conflicts', () => {
 
 describe('playbook compiler — deterministic exit rules', () => {
   const rules = [
-    { id: 'pool-crowded', when: { field: 'utilizationBps', op: '>=', value: 9500 }, action: 'exit_all' },
-    { id: 'oracle-diverged', when: { field: 'oracleDivergenceBps', op: '>=', value: 2500 }, action: 'exit_all' },
+    {
+      id: 'pool-crowded',
+      when: { field: 'utilizationBps', op: '>=', value: 9500 },
+      action: 'exit_all',
+    },
+    {
+      id: 'oracle-diverged',
+      when: { field: 'oracleDivergenceBps', op: '>=', value: 2500 },
+      action: 'exit_all',
+    },
   ]
 
   it('triggers exit_all only from typed observation comparisons', () => {
-    expect(evaluateExitRules(rules, { utilizationBps: 9499, oracleDivergenceBps: 10 })).toMatchObject({
+    expect(
+      evaluateExitRules(rules, { utilizationBps: 9499, oracleDivergenceBps: 10 })
+    ).toMatchObject({
       action: 'hold',
       exit: false,
       warnings: [],
     })
-    expect(evaluateExitRules(rules, { utilizationBps: 9500, oracleDivergenceBps: 10 })).toMatchObject({
+    expect(
+      evaluateExitRules(rules, { utilizationBps: 9500, oracleDivergenceBps: 10 })
+    ).toMatchObject({
       action: 'exit_all',
       exit: true,
       triggered: ['pool-crowded'],

@@ -27,7 +27,15 @@ export const ACTION_JUDGEMENT_LIMITATION =
   'Action agreement compares against our own expected-action judgment; simulated net value is reported separately and is not a promise of returns.'
 
 const MODEL_ACTIONS = new Set(['act', 'hold', 'exit_all'])
-const RISK_TYPES = new Set(['none', 'exploit', 'depeg', 'governance', 'volatility', 'market', 'unknown'])
+const RISK_TYPES = new Set([
+  'none',
+  'exploit',
+  'depeg',
+  'governance',
+  'volatility',
+  'market',
+  'unknown',
+])
 const SEVERITIES = new Set(['none', 'low', 'medium', 'high', 'unknown'])
 
 async function sha256HexUtf8(text) {
@@ -169,7 +177,12 @@ function participantMeta(kind, extra = {}) {
     }
   }
   if (kind === 'rules-only') {
-    return { id: RULES_ONLY_ID, kind: 'playbook-rules-only', label: 'Playbook rules only', ...extra }
+    return {
+      id: RULES_ONLY_ID,
+      kind: 'playbook-rules-only',
+      label: 'Playbook rules only',
+      ...extra,
+    }
   }
   return { id: WITH_MODEL_ID, kind: 'playbook-with-model', label: 'Playbook with model', ...extra }
 }
@@ -411,7 +424,8 @@ export async function evaluateArena({
       ratioPassed = false
       baselineDetail = 'Approved baseline has no readable cost'
     } else {
-      ratio = baseCost === 0 ? (selected.costTokens === 0 ? 0 : null) : selected.costTokens / baseCost
+      ratio =
+        baseCost === 0 ? (selected.costTokens === 0 ? 0 : null) : selected.costTokens / baseCost
       ratioPassed =
         baseCost === 0
           ? selected.costTokens === 0
@@ -423,12 +437,16 @@ export async function evaluateArena({
     gates.push({
       id: 'approved-baseline',
       passed: Boolean(baseline),
-      detail: baseline ? `Compared with approved digest ${baseline.digest || 'unknown'}` : baselineDetail,
+      detail: baseline
+        ? `Compared with approved digest ${baseline.digest || 'unknown'}`
+        : baselineDetail,
     })
     gates.push({
       id: 'cost-ratio',
       passed: Boolean(baseline) && ratioPassed,
-      detail: baseline ? baselineDetail : 'Cost ratio applies only when an approved baseline exists',
+      detail: baseline
+        ? baselineDetail
+        : 'Cost ratio applies only when an approved baseline exists',
     })
     gates.push({
       id: 'model-better-than-rules',
@@ -445,9 +463,7 @@ export async function evaluateArena({
   gates.push({
     id: 'mock-model',
     passed: !(mode === 'with-model' && mockModel),
-    detail: mockModel
-      ? 'Mock model results never make with-model eligible'
-      : 'Non-mock adapter',
+    detail: mockModel ? 'Mock model results never make with-model eligible' : 'Non-mock adapter',
   })
 
   const chosen = withModel.netValue > rulesOnly.netValue ? 'with-model' : 'rules-only'
@@ -462,7 +478,8 @@ export async function evaluateArena({
     split: c.split,
     anonymized: c.anonymized,
     expectedAction: c.expectedAction,
-    expectedActionNote: 'Our own expected-action judgment; shown separately from simulated net value.',
+    expectedActionNote:
+      'Our own expected-action judgment; shown separately from simulated net value.',
     participants: {
       [INITIAL_COMPARATOR_ID]: {
         action: comparator.cases[c.id].action,

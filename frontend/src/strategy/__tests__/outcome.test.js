@@ -5,14 +5,14 @@ const agents = [{ id: 'w1' }, { id: 'w2' }]
 
 describe('councilOutcome / executionFacts', () => {
   it('reports partial execution facts when one agent confirmed and one failed', () => {
-    expect(executionFacts({ w1: { status: 'confirmed' }, w2: { status: 'failed' } }, agents)).toEqual(
-      {
-        status: 'partial',
-        confirmed: ['w1'],
-        failed: ['w2'],
-        notExecuted: [],
-      }
-    )
+    expect(
+      executionFacts({ w1: { status: 'confirmed' }, w2: { status: 'failed' } }, agents)
+    ).toEqual({
+      status: 'partial',
+      confirmed: ['w1'],
+      failed: ['w2'],
+      notExecuted: [],
+    })
   })
   it('reports failed execution facts when all agents failed', () => {
     expect(councilOutcome({ w1: { status: 'failed' }, w2: { status: 'failed' } }, agents)).toEqual({

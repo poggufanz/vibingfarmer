@@ -5,12 +5,7 @@ import { DEFAULT_PLAYBOOK } from '../../../strategy/playbookDefaults.js'
 import { evaluateArena } from '../../../strategy/arena.js'
 import { routeLabel } from '../../pocket/RouteFocus.jsx'
 import { ProvePage } from '../ProvePage.jsx'
-import {
-  compileDraft,
-  provePlaybook,
-  readArena,
-  signInForProve,
-} from '../proveClient.js'
+import { compileDraft, provePlaybook, readArena, signInForProve } from '../proveClient.js'
 
 afterEach(() => {
   cleanup()
@@ -68,7 +63,9 @@ describe('ProvePage (Buktikan)', () => {
     expect(api.prove).toHaveBeenNthCalledWith(1, 'JWT123', 'd'.repeat(64), 'rules-only')
     expect(api.prove).toHaveBeenNthCalledWith(2, 'JWT123', 'd'.repeat(64), 'with-model')
     expect(screen.getByRole('heading', { name: 'Dengan model (tiruan)' })).toBeTruthy()
-    expect(screen.getAllByText(/Hasil bersih simulasi dan kecocokan aksi/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/Hasil bersih simulasi dan kecocokan aksi/i).length).toBeGreaterThan(
+      0
+    )
     expect(screen.getAllByText(/Kecocokan aksi \(penilaian kita\)/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/Sumber: synthetic/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/Label: synthetic/i).length).toBeGreaterThan(0)

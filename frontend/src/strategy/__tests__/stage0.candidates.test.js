@@ -2,14 +2,7 @@
 // AI-proposed rules are candidates only. Legacy grown-active local records must never
 // influence the council, must keep their history, and must not change active seeds.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  getRules,
-  upsertSeeds,
-  addRule,
-  replaceAll,
-  increment,
-  weight,
-} from '../ruleStore.js'
+import { getRules, upsertSeeds, addRule, replaceAll, increment, weight } from '../ruleStore.js'
 import { rulesForRole, allRuleIds, isValidRuleForRole, ROLE_RULES } from '../playbookRules.js'
 import { proposeRule } from '../curator.js'
 import { mergePass } from '../merge.js'
@@ -49,7 +42,14 @@ const baseInput = {
   gasLevel: 'normal',
   marketSignals: [],
   vaults: [
-    { name: 'Autofarm', protocol: 'blend-usdc', apy: 5, drawdown: 1, allocationPct: 100, riskTier: 'low' },
+    {
+      name: 'Autofarm',
+      protocol: 'blend-usdc',
+      apy: 5,
+      drawdown: 1,
+      allocationPct: 100,
+      riskTier: 'low',
+    },
   ],
 }
 
@@ -143,10 +143,7 @@ describe('Tahap 0 — AI rules are candidates', () => {
     expect(merged.find((r) => r.id === seed.id)).toEqual(seed)
     expect(merged.find((r) => r.id === 'grown-legacy')).toMatchObject({ status: 'candidate' })
 
-    const pruned = prunePass([
-      seed,
-      { ...candidate, helpful: 0, harmful: 9, evals: 9 },
-    ])
+    const pruned = prunePass([seed, { ...candidate, helpful: 0, harmful: 9, evals: 9 }])
     expect(pruned.find((r) => r.id === seed.id)).toEqual(seed)
     const keptCandidate = pruned.find((r) => r.id === 'grown-legacy')
     expect(keptCandidate).toBeTruthy()
@@ -161,10 +158,7 @@ describe('Tahap 0 — AI rules are candidates', () => {
       .fn()
       .mockResolvedValueOnce({ role: 'market', text: 'Expected returns exceed entry costs.' })
       .mockResolvedValueOnce({ role: 'risk', text: 'Wait for calm liquidity before entering.' })
-    await proposeRule(
-      { role: 'market', outcome: 'failure' },
-      { ask, store: realStore() }
-    )
+    await proposeRule({ role: 'market', outcome: 'failure' }, { ask, store: realStore() })
     await proposeRule({ role: 'risk', outcome: 'failure' }, { ask, store: realStore() })
 
     expect(getRules({ status: 'active' }).map((r) => ({ ...r }))).toEqual(activeBefore)

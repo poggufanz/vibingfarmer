@@ -10,7 +10,7 @@
  * @param {{verdict:string, citedRules:string[], execution?:object}} cycle
  * @param {{increment:(ruleId:string, kind:'helpful'|'harmful')=>void}} playbook
  */
-export function reflect(cycle, playbook) {
+export function reflect(cycle, _playbook) {
   try {
     if (!cycle || cycle.verdict !== 'keep') return
     // Execution outcomes (success/failure/txHash/submitted) are intentionally ignored.

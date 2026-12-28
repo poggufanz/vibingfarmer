@@ -53,13 +53,7 @@ export function createHarnessStore(db) {
         .first()
     },
 
-    async getArenaResultByKey({
-      owner,
-      playbookDigest,
-      casesDigest,
-      arenaVersion,
-      mode,
-    }) {
+    async getArenaResultByKey({ owner, playbookDigest, casesDigest, arenaVersion, mode }) {
       return db
         .prepare(
           `SELECT owner, arena_id, playbook_digest, cases_digest, arena_version, mode,

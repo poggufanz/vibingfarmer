@@ -233,8 +233,16 @@ describe('Tahap 0 — no web text reaches any prompt', () => {
     const verdict = await councilVerdict(
       {
         action: { kind: 'rebalance', violations: [] },
-        currentReward: { riskAdjustedScore: 1, projectedAnnualUsdc: 1, projection: { state: 'known', value: 1 } },
-        projectedReward: { riskAdjustedScore: 2, projectedAnnualUsdc: 2, projection: { state: 'known', value: 2 } },
+        currentReward: {
+          riskAdjustedScore: 1,
+          projectedAnnualUsdc: 1,
+          projection: { state: 'known', value: 1 },
+        },
+        projectedReward: {
+          riskAdjustedScore: 2,
+          projectedAnnualUsdc: 2,
+          projection: { state: 'known', value: 2 },
+        },
         state,
       },
       { weight: () => 1 }
@@ -249,9 +257,15 @@ describe('Tahap 0 — no web text reaches any prompt', () => {
       total: 100,
       blendedApy: 5,
       risk: 'low',
-      agents: [{ allocation: 100, vault: { name: 'V', protocol: 'p', apy: 5, risk: 'low', drawdown: 1 } }],
+      agents: [
+        { allocation: 100, vault: { name: 'V', protocol: 'p', apy: 5, risk: 'low', drawdown: 1 } },
+      ],
       mdpState: state.market,
-      reward: { projectedAnnualUsdc: 5, riskAdjustedScore: 4, projection: { state: 'known', value: 5 } },
+      reward: {
+        projectedAnnualUsdc: 5,
+        riskAdjustedScore: 4,
+        projection: { state: 'known', value: 5 },
+      },
     }
     const input = buildCouncilInput(strategy, state)
     expect(JSON.stringify(input)).not.toContain(INJECTION)
@@ -276,8 +290,16 @@ describe('Tahap 0 — no web text reaches any prompt', () => {
     const verdict = await councilVerdict(
       {
         action: { kind: 'rebalance', violations: [] },
-        currentReward: { riskAdjustedScore: 1, projectedAnnualUsdc: 1, projection: { state: 'known', value: 1 } },
-        projectedReward: { riskAdjustedScore: 2, projectedAnnualUsdc: 2, projection: { state: 'known', value: 2 } },
+        currentReward: {
+          riskAdjustedScore: 1,
+          projectedAnnualUsdc: 1,
+          projection: { state: 'known', value: 1 },
+        },
+        projectedReward: {
+          riskAdjustedScore: 2,
+          projectedAnnualUsdc: 2,
+          projection: { state: 'known', value: 2 },
+        },
         state,
       },
       { weight: () => 1 }
@@ -309,7 +331,12 @@ describe('Tahap 0 — no web text reaches any prompt', () => {
     expect(prompt).toContain('Market regime: unknown')
     expect(prompt).toContain('exploit; gas-spike')
     const debateInput = buildDebateInput(
-      { total: 10, risk: 'low', agents: [], mdpState: { turbulence: INJECTION, signals: [INJECTION] } },
+      {
+        total: 10,
+        risk: 'low',
+        agents: [],
+        mdpState: { turbulence: INJECTION, signals: [INJECTION] },
+      },
       {},
       { market: { turbulence: INJECTION, signals: [INJECTION] } }
     )

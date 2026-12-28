@@ -150,9 +150,7 @@ function configuredPoolAddresses(req) {
     .map((address) => address.trim())
     .filter(Boolean)
   if (plural.length > 0) return [...new Set(plural)]
-  const singular = String(
-    setting(req, 'SOROBAN_POOL_ADDRESS', setting(req, 'POOL_1', ''))
-  ).trim()
+  const singular = String(setting(req, 'SOROBAN_POOL_ADDRESS', setting(req, 'POOL_1', ''))).trim()
   return singular ? [singular] : []
 }
 

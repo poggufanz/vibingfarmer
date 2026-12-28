@@ -52,7 +52,10 @@ function ResultSection({ title, result }) {
   })
 
   return (
-    <section className="prove-plate" aria-labelledby={`prove-${title.replace(/\s+/g, '-').toLowerCase()}-title`}>
+    <section
+      className="prove-plate"
+      aria-labelledby={`prove-${title.replace(/\s+/g, '-').toLowerCase()}-title`}
+    >
       <div className="prove-plate-head">
         <div>
           <h2
@@ -95,9 +98,8 @@ function ResultSection({ title, result }) {
         <div>
           <dt>Model</dt>
           <dd>
-            {data.model?.label || 'Mock model'}{' '}
-            {data.model?.mock ? '(tiruan, terisolasi)' : ''} · model tiruan tidak pernah membuat
-            with-model layak
+            {data.model?.label || 'Mock model'} {data.model?.mock ? '(tiruan, terisolasi)' : ''} ·
+            model tiruan tidak pernah membuat with-model layak
           </dd>
         </div>
       </dl>
@@ -117,7 +119,9 @@ function ResultSection({ title, result }) {
         </p>
         <div className="prove-table-wrap">
           <table className="prove-table">
-            <caption>Kasus bersumber dan berlabel, hasil bersih simulasi, kecocokan aksi terpisah</caption>
+            <caption>
+              Kasus bersumber dan berlabel, hasil bersih simulasi, kecocokan aksi terpisah
+            </caption>
             <thead>
               <tr>
                 <th scope="col">Kasus</th>
@@ -136,7 +140,7 @@ function ResultSection({ title, result }) {
                   (chosen.netValue < 0 ||
                     chosen.violations > 0 ||
                     (comparator && chosen.netValue < comparator.netValue))
-                const matchCount = chosen ? chosen.actionMatches ?? 0 : 0
+                const matchCount = chosen ? (chosen.actionMatches ?? 0) : 0
                 return (
                   <tr key={c.id} className={isLosing ? 'prove-row--lose' : undefined}>
                     <th scope="row">
@@ -156,10 +160,7 @@ function ResultSection({ title, result }) {
                     </td>
                     <td>
                       <div className="prove-net-list">
-                        <ParticipantNet
-                          label="Pembanding"
-                          entry={c.participants?.[COMPARATOR]}
-                        />
+                        <ParticipantNet label="Pembanding" entry={c.participants?.[COMPARATOR]} />
                         <ParticipantNet label="Rules-only" entry={c.participants?.[RULES]} />
                         <ParticipantNet label="Dengan model" entry={c.participants?.[MODEL]} />
                       </div>
@@ -201,12 +202,13 @@ function ResultSection({ title, result }) {
           <span>
             Pembanding: {fmtNet(data.heldoutSummary?.participants?.[COMPARATOR]?.heldoutNetValue)}
           </span>
-          <span>Rules-only: {fmtNet(data.heldoutSummary?.participants?.[RULES]?.heldoutNetValue)}</span>
-          <span>Dengan model: {fmtNet(data.heldoutSummary?.participants?.[MODEL]?.heldoutNetValue)}</span>
           <span>
-            Tidak lebih buruk:{' '}
-            {data.heldoutSummary?.notWorse ? 'ya' : 'tidak'}
+            Rules-only: {fmtNet(data.heldoutSummary?.participants?.[RULES]?.heldoutNetValue)}
           </span>
+          <span>
+            Dengan model: {fmtNet(data.heldoutSummary?.participants?.[MODEL]?.heldoutNetValue)}
+          </span>
+          <span>Tidak lebih buruk: {data.heldoutSummary?.notWorse ? 'ya' : 'tidak'}</span>
         </div>
         {data.limitations?.find?.((l) => /heldout|public/i.test(l)) ? (
           <p className="prove-note">{data.limitations.find((l) => /heldout|public/i.test(l))}</p>
@@ -305,7 +307,9 @@ export function ProvePage({
           </div>
           <div>
             <dt>Model</dt>
-            <dd>Model tiruan deterministik dan terisolasi; tidak ada panggilan provider berbayar.</dd>
+            <dd>
+              Model tiruan deterministik dan terisolasi; tidak ada panggilan provider berbayar.
+            </dd>
           </div>
         </dl>
       </header>
@@ -362,7 +366,10 @@ export function ProvePage({
               Batas bukti
             </h2>
             <ul className="prove-limits">
-              <li>Hasil bersih simulasi terpisah dari kecocokan aksi; aksi diharapkan adalah penilaian kita sendiri.</li>
+              <li>
+                Hasil bersih simulasi terpisah dari kecocokan aksi; aksi diharapkan adalah penilaian
+                kita sendiri.
+              </li>
               <li>Bukan janji imbal hasil. Tidak ada hasil nyata uang di layar ini.</li>
               <li>Model tiruan tidak pernah membuat mode with-model layak.</li>
               <li>Kasus heldout berlabel, tetapi repositori ini publik sehingga bukan rahasia.</li>

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { signJwt } from '../vf/_jwt.js'
 import harnessRoute from '../harness.js'
+import { onRequest as harnessPagesOnRequest } from '../../functions/api/harness/[[path]].js'
 import { createHarnessStore } from './store.js'
 import { handleArenaProve, handlePlaybookCompile } from './handler.js'
 import { DEFAULT_PLAYBOOK } from '../../src/strategy/playbookDefaults.js'
@@ -66,7 +67,6 @@ function freshDb() {
 const SECRET = 'harness-test-jwt-secret-32-bytes-min'
 let ownerSeq = 0
 const owner = () => `GOWNER${++ownerSeq}`
-let reqSeq = 0
 
 async function tokenFor(sub, ttl = 3600) {
   return signJwt({ sub }, SECRET, ttl)
@@ -154,7 +154,6 @@ describe('harness auth, isolation, and body limits', () => {
     try {
       const sub = owner()
       const { digest } = await compileFor(sub, db)
-      const token = await tokenFor(sub)
       for (const attempt of [
         { token: null },
         { token: 'not-a-jwt' },
@@ -229,7 +228,11 @@ describe('harness auth, isolation, and body limits', () => {
       const { digest } = await compileFor(a, db)
       const rows = sqlite.prepare('SELECT owner FROM playbook_versions').all()
       expect(rows.map((r) => r.owner)).toEqual([a])
-      expect(sqlite.prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'").get().c).toBe(0)
+      expect(
+        sqlite
+          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'")
+          .get().c
+      ).toBe(0)
       const badProve = await callRoute({
         method: 'POST',
         url: `/api/harness/playbooks/${digest}/prove`,
@@ -341,8 +344,12 @@ describe('playbook compile storage', () => {
       expect(sqlite.prepare('SELECT COUNT(*) c FROM playbook_status_events').get().c).toBe(1)
       const statuses = sqlite.prepare('SELECT status, mode FROM playbook_status_events').all()
       expect(statuses).toEqual([{ status: 'draft', mode: null }])
-      expect(() => sqlite.prepare('UPDATE playbook_versions SET author=?').run('x')).toThrow(/append-only/)
-      expect(() => sqlite.prepare('DELETE FROM playbook_status_events').run()).toThrow(/append-only/)
+      expect(() => sqlite.prepare('UPDATE playbook_versions SET author=?').run('x')).toThrow(
+        /append-only/
+      )
+      expect(() => sqlite.prepare('DELETE FROM playbook_status_events').run()).toThrow(
+        /append-only/
+      )
     } finally {
       sqlite.close()
     }
@@ -423,18 +430,26 @@ describe('arena prove + read', () => {
       expect(model.json.result.cost.withModelTokens).toBeGreaterThan(0)
       expect(model.json.result.gates.find((g) => g.id === 'approved-baseline').passed).toBe(false)
 
-      const rows = sqlite.prepare('SELECT status, mode, eligible FROM arena_results ORDER BY id').all()
+      const rows = sqlite
+        .prepare('SELECT status, mode, eligible FROM arena_results ORDER BY id')
+        .all()
       expect(rows).toEqual([
         { status: 'complete', mode: 'rules-only', eligible: 1 },
         { status: 'complete', mode: 'with-model', eligible: 0 },
       ])
-      expect(sqlite.prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'").get().c).toBe(0)
+      expect(
+        sqlite
+          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'")
+          .get().c
+      ).toBe(0)
       expect(
         sqlite
           .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='eligible'")
           .get().c
       ).toBe(1)
-      expect(sqlite.prepare("SELECT COUNT(*) c FROM arena_results WHERE status='failed'").get().c).toBe(0)
+      expect(
+        sqlite.prepare("SELECT COUNT(*) c FROM arena_results WHERE status='failed'").get().c
+      ).toBe(0)
 
       const read = await callRoute({
         method: 'GET',
@@ -450,7 +465,9 @@ describe('arena prove + read', () => {
         eligible: true,
       })
       expect(read.json.result.gates.every((g) => g.passed)).toBe(true)
-      expect(() => sqlite.prepare('UPDATE arena_results SET eligible=1').run()).toThrow(/append-only/)
+      expect(() => sqlite.prepare('UPDATE arena_results SET eligible=1').run()).toThrow(
+        /append-only/
+      )
       expect(() => sqlite.prepare('DELETE FROM arena_cases').run()).toThrow(/append-only/)
     } finally {
       sqlite.close()
@@ -520,7 +537,16 @@ describe('arena prove + read', () => {
                (owner,digest,mode,status,actor,reason,evidence_tx,created_at)
              VALUES (?,?,?,?,?,?,?,?)`
           )
-          .run(sub, baseDigest, mode, 'approved', sub, 'test-approved', 'tx-test', '2026-01-03T00:00:00.000Z')
+          .run(
+            sub,
+            baseDigest,
+            mode,
+            'approved',
+            sub,
+            'test-approved',
+            'tx-test',
+            '2026-01-03T00:00:00.000Z'
+          )
       }
 
       const candidate = await compileFor(sub, db, { name: 'Kandidat v2' })
@@ -531,7 +557,11 @@ describe('arena prove + read', () => {
       expect(proved.json.result.gates.find((g) => g.id === 'cost-ratio').passed).toBe(true)
       expect(proved.json.result.comparison.approvedBaselineDigest).toBe(baseDigest)
       expect(proved.json.result.eligible).toBe(true)
-      expect(sqlite.prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'").get().c).toBe(2)
+      expect(
+        sqlite
+          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='approved'")
+          .get().c
+      ).toBe(2)
 
       const model = await proveFor(sub, token, db, candidate.digest, 'with-model')
       expect(model.status).toBe(202)
@@ -558,7 +588,9 @@ describe('arena prove + read', () => {
       expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_results').get().c).toBe(0)
       expect(sqlite.prepare('SELECT COUNT(*) c FROM arena_cases').get().c).toBe(0)
       expect(
-        sqlite.prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='eligible'").get().c
+        sqlite
+          .prepare("SELECT COUNT(*) c FROM playbook_status_events WHERE status='eligible'")
+          .get().c
       ).toBe(0)
     } finally {
       sqlite.close()
@@ -583,8 +615,18 @@ describe('arena prove + read', () => {
         store: storeA,
       })
       const results = await Promise.all([
-        handleArenaProve({ owner: sub, digest: compiled.digest, body: { mode: 'rules-only' }, store: storeA }),
-        handleArenaProve({ owner: sub, digest: compiled.digest, body: { mode: 'rules-only' }, store: storeB }),
+        handleArenaProve({
+          owner: sub,
+          digest: compiled.digest,
+          body: { mode: 'rules-only' },
+          store: storeA,
+        }),
+        handleArenaProve({
+          owner: sub,
+          digest: compiled.digest,
+          body: { mode: 'rules-only' },
+          store: storeB,
+        }),
       ])
       expect(results.map((r) => r.status)).toEqual([202, 202])
       expect(results[0].body.arena_id).toBe(results[1].body.arena_id)
@@ -633,6 +675,55 @@ describe('arena prove + read', () => {
         db,
       })
       expect(badPath.status).toBe(404)
+    } finally {
+      sqlite.close()
+    }
+  })
+})
+
+describe('Pages and Vite routing for /api/harness', () => {
+  it('routes the Pages Function wrapper and Vite mount-stripped path to the same handlers', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const sub = owner()
+      const token = await tokenFor(sub)
+      const payload = JSON.stringify({ playbook: playbook() })
+      const pagesRes = await harnessPagesOnRequest({
+        request: new Request('https://app.example/api/harness/playbooks/compile', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+          },
+          body: payload,
+        }),
+        env: { VF_JWT_SECRET: SECRET, VF_DB: db },
+      })
+      expect(pagesRes.status).toBe(200)
+      const compiled = await pagesRes.json()
+      expect(compiled.ok).toBe(true)
+      expect(compiled.digest).toMatch(/^[0-9a-f]{64}$/)
+
+      // Vite's Connect mount strips `/api/harness`, leaving the sub-path.
+      const viteRes = await callRoute({
+        method: 'POST',
+        url: '/playbooks/compile',
+        body: { playbook: playbook() },
+        token,
+        db,
+      })
+      expect(viteRes.status).toBe(200)
+      expect(viteRes.json.digest).toBe(compiled.digest)
+
+      const bigRes = await harnessPagesOnRequest({
+        request: new Request('https://app.example/api/harness/playbooks/compile', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ playbook: playbook(), pad: 'x'.repeat(70_000) }),
+        }),
+        env: { VF_JWT_SECRET: SECRET, VF_DB: db },
+      })
+      expect(bigRes.status).toBe(413)
     } finally {
       sqlite.close()
     }

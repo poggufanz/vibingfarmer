@@ -2578,9 +2578,7 @@ const App = () => {
     const allowedTurbulence = ['calm', 'elevated', 'turbulent', 'unknown']
     const currentData = {
       apyByVault,
-      turbulence: allowedTurbulence.includes(combatTurbulence)
-        ? combatTurbulence
-        : liveTurbulence,
+      turbulence: allowedTurbulence.includes(combatTurbulence) ? combatTurbulence : liveTurbulence,
       gasGwei: latestGasRef.current?.gwei ?? null,
       estimatedVaR: snapshot?.result?.VaR ?? snapshot?.marketData?.VaR ?? null,
       estimatedCVaR: snapshot?.result?.CVaR ?? snapshot?.marketData?.CVaR ?? null,

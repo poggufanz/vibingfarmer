@@ -8,7 +8,6 @@ import {
 } from '../arena.js'
 import { BUILTIN_SYNTHETIC_CASES, loadArenaCases } from '../arenaCases.js'
 import { DEFAULT_PLAYBOOK } from '../playbookDefaults.js'
-import { compilePlaybook } from '../playbookCompiler.js'
 
 const clone = (v) => JSON.parse(JSON.stringify(v))
 
@@ -165,7 +164,6 @@ describe('arena engine gates', () => {
   })
 
   it('scores a case by its worst repetition, not the average', async () => {
-    const playbook = clone(DEFAULT_PLAYBOOK)
     const adapter = {
       id: 'flaky-test',
       mock: true,
@@ -176,9 +174,9 @@ describe('arena engine gates', () => {
       },
     }
     const result = await run({ mode: 'with-model', modelAdapter: adapter, repetitions: 3 })
-    const safe = result.cases
-      .find((c) => c.id === 'synthetic-safe-opportunity')
-      .participants['playbook-with-model']
+    const safe = result.cases.find((c) => c.id === 'synthetic-safe-opportunity').participants[
+      'playbook-with-model'
+    ]
     expect(safe.actions).toEqual(['hold', 'act', 'act'])
     expect(safe.netValue).toBe(0) // worst repetition, not average 8
     expect(result.participants.withModel.safeViolations).toBe(0)
@@ -187,7 +185,6 @@ describe('arena engine gates', () => {
   })
 
   it('fails heldout regression', async () => {
-    const playbook = clone(DEFAULT_PLAYBOOK)
     // Make the heldout safe case fail rules by forcing a high exit threshold? Easier:
     // a playbook that holds everything holds heldout safe too; exercised above. Here use
     // a custom case where heldout expected act but rules hold because news is unknown.
@@ -220,7 +217,7 @@ describe('arena engine gates', () => {
       ifActNetValue: 20,
       ifHoldNetValue: 0,
     }
-    const result = await run({ playbook, cases: [...loadArenaCases(), heldoutWorseCase] })
+    const result = await run({ cases: [...loadArenaCases(), heldoutWorseCase] })
     expect(result.eligible).toBe(false)
     expect(result.gates.find((g) => g.id === 'heldout').passed).toBe(false)
     expect(result.gates.find((g) => g.id === 'no-regression').passed).toBe(false)
@@ -247,7 +244,9 @@ describe('arena model isolation, mode, and cost', () => {
     expect(serialized).not.toContain('synthetic-news-command')
     expect(serialized).not.toContain('expectedAction')
     expect(serialized).not.toContain('ifActNetValue')
-    expect(captured.every((i) => i.caseView.anonymized?.protocol && i.caseView.anonymized?.date)).toBe(true)
+    expect(
+      captured.every((i) => i.caseView.anonymized?.protocol && i.caseView.anonymized?.date)
+    ).toBe(true)
     expect(result.participants.withModel.costTokens).toBe(captured.length * 7)
     expect(result.chosen).toBe('rules-only') // equal to rules-only, so no model
     expect(result.gates.find((g) => g.id === 'mock-model').passed).toBe(false)

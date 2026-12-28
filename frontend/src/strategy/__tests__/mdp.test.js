@@ -61,8 +61,15 @@ describe('deriveTurbulence (FinRL turbulence-index analog)', () => {
     expect(deriveTurbulence(newsElevated).turbulence).toBe('elevated')
   })
   it('treats unreadable/failed news as unknown, never calm', () => {
-    const failed = typedNews({ status: 'unknown', turbulence: 'unknown', signals: ['news-unavailable'] })
-    expect(deriveTurbulence(failed)).toEqual({ turbulence: 'unknown', signals: ['news-unavailable'] })
+    const failed = typedNews({
+      status: 'unknown',
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    })
+    expect(deriveTurbulence(failed)).toEqual({
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    })
   })
 })
 

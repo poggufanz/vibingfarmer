@@ -42,7 +42,10 @@ const WHEN_KEYS = new Set(['field', 'op', 'value'])
 const FAILURE_KEYS = new Set(['missingEvidence', 'modelUnavailable'])
 
 const isPlainObject = (v) =>
-  Boolean(v) && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype
+  Boolean(v) &&
+  typeof v === 'object' &&
+  !Array.isArray(v) &&
+  Object.getPrototypeOf(v) === Object.prototype
 const isSafeInt = (v) => typeof v === 'number' && Number.isSafeInteger(v)
 const nfc = (s) => String(s).normalize('NFC')
 
@@ -78,7 +81,10 @@ function parseGuidanceConflicts(guidance, limits) {
   const warnings = []
   const text = nfc(guidance || '')
   if (!text.trim()) return { errors, warnings }
-  const clauses = text.split(/[.;\n]+/).map((c) => c.trim()).filter(Boolean)
+  const clauses = text
+    .split(/[.;\n]+/)
+    .map((c) => c.trim())
+    .filter(Boolean)
   for (const clause of clauses) {
     const lower = clause.toLowerCase()
     const percents = [...clause.matchAll(/(\d+(?:\.\d+)?)\s*%/g)].map((m) => Number(m[1]))
@@ -90,9 +96,7 @@ function parseGuidanceConflicts(guidance, limits) {
       const bps = Math.round(pct * 100)
       if (/(setor|deposit|tranche|alokasi|allocation|porsi)/.test(lower)) {
         if (bps > limits.maxTrancheBps) {
-          errors.push(
-            `guidance.maxTranche: ${pct}% exceeds maxTrancheBps ${limits.maxTrancheBps}`
-          )
+          errors.push(`guidance.maxTranche: ${pct}% exceeds maxTrancheBps ${limits.maxTrancheBps}`)
         }
       } else if (/(utilisasi|utilization|padat|crowded|kepadatan)/.test(lower)) {
         if (bps > limits.maxPoolUtilizationBps) {
@@ -105,7 +109,9 @@ function parseGuidanceConflicts(guidance, limits) {
       }
     }
     const timeMatches = [
-      ...clause.matchAll(/(\d+(?:\.\d+)?)\s*(detik|second|seconds|menit|minute|minutes|jam|hour|hours|hari|day|days)\b/gi),
+      ...clause.matchAll(
+        /(\d+(?:\.\d+)?)\s*(detik|second|seconds|menit|minute|minutes|jam|hour|hours|hari|day|days)\b/gi
+      ),
     ]
     for (const m of timeMatches) {
       const n = Number(m[1])
@@ -317,7 +323,13 @@ async function sha256HexUtf8(text) {
 export async function compilePlaybook(input, { compilerVersion = COMPILER_VERSION } = {}) {
   const normalized = normalizePlaybook(input)
   if (!normalized.ok) {
-    return { ok: false, digest: null, canonical: null, errors: normalized.errors, warnings: normalized.warnings }
+    return {
+      ok: false,
+      digest: null,
+      canonical: null,
+      errors: normalized.errors,
+      warnings: normalized.warnings,
+    }
   }
   const payload = { compilerVersion, playbook: normalized.playbook }
   const canonical = canonicalJson(payload)

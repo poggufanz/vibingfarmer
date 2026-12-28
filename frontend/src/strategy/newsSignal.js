@@ -37,7 +37,11 @@ const ALLOWED_SIGNALS = new Set([
   'news-unavailable',
 ])
 
-export function unknownNewsRecord({ now = Date.now(), reason = 'unavailable', source = 'tavily' } = {}) {
+export function unknownNewsRecord({
+  now = Date.now(),
+  reason = 'unavailable',
+  source = 'tavily',
+} = {}) {
   return {
     schema: NEWS_SCHEMA,
     status: 'unknown',
@@ -142,10 +146,10 @@ export function typedNewsFromSearchData(data, { now = Date.now(), source = 'tavi
 export function isTypedNewsRecord(value) {
   return Boolean(
     value &&
-      typeof value === 'object' &&
-      !Array.isArray(value) &&
-      value.schema === NEWS_SCHEMA &&
-      (value.status === 'known' || value.status === 'unknown')
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    value.schema === NEWS_SCHEMA &&
+    (value.status === 'known' || value.status === 'unknown')
   )
 }
 

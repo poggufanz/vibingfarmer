@@ -171,6 +171,9 @@ describe('Tahap 0 — execution is not decision value', () => {
     expect(weight('yield-uplift')).toBe(1.0)
     expect(getRules().find((r) => r.id === 'risk-calm-clear').status).toBe('active')
     expect(weight('risk-calm-clear')).toBe(1.0)
-    expect(JSON.parse(localStorage.getItem('yv_playbook_v2')).rules.find((r) => r.id === 'yield-uplift').helpful).toBe(0)
+    expect(
+      JSON.parse(localStorage.getItem('yv_playbook_v2')).rules.find((r) => r.id === 'yield-uplift')
+        .helpful
+    ).toBe(0)
   })
 })

@@ -26,8 +26,7 @@ export const POOL_SNAPSHOT_FIELDS = Object.freeze([
 ])
 const FIELD_SET = new Set(POOL_SNAPSHOT_FIELDS)
 
-const isUtcIso = (v) =>
-  typeof v === 'string' && UTC_ISO.test(v) && !Number.isNaN(Date.parse(v))
+const isUtcIso = (v) => typeof v === 'string' && UTC_ISO.test(v) && !Number.isNaN(Date.parse(v))
 const isSafeInt = (v) => typeof v === 'number' && Number.isSafeInteger(v)
 const isCode = (v) => typeof v === 'string' && CODE.test(v)
 const isDigits = (v) => typeof v === 'string' && DIGITS.test(v)
@@ -51,7 +50,8 @@ function validateOptional(value, validate, field) {
 
 function requireReasonWhenNull(value, reason, label) {
   if (value === null && !isCode(reason)) throw new Error(`${label} reason is required when null`)
-  if (value !== null && reason != null && !isCode(reason)) throw new Error(`${label} reason is invalid`)
+  if (value !== null && reason != null && !isCode(reason))
+    throw new Error(`${label} reason is invalid`)
   return value === null ? reason : null
 }
 
@@ -108,11 +108,7 @@ export function validatePoolSnapshot(
       throw new Error('ppsDecimals is invalid')
     }
     const ppsReason = requireReasonWhenNull(ppsUnits, body.ppsReason ?? null, 'pps')
-    const ledgerSeq = validateOptional(
-      body.ledgerSeq,
-      (v) => isSafeInt(v) && v >= 1,
-      'ledgerSeq'
-    )
+    const ledgerSeq = validateOptional(body.ledgerSeq, (v) => isSafeInt(v) && v >= 1, 'ledgerSeq')
     const ledgerReason = requireReasonWhenNull(ledgerSeq, body.ledgerReason ?? null, 'ledger')
 
     return {
