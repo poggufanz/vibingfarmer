@@ -272,5 +272,340 @@ export function createHarnessStore(db) {
       const result = await db.batch([verdictStatement(verdict, owner, arenaId, createdAt)])
       return { verdictInserted: Number(result?.[0]?.meta?.changes || 0) === 1 }
     },
+
+    async isPlaybookApprovedForMode({ owner, digest, mode }) {
+      const approved = await db
+        .prepare(
+          `SELECT id FROM playbook_status_events
+            WHERE owner = ? AND digest = ? AND mode = ? AND status = 'approved'
+            ORDER BY id DESC LIMIT 1`
+        )
+        .bind(owner, digest, mode)
+        .first()
+      if (!approved?.id) return false
+      const inactive = await db
+        .prepare(
+          `SELECT id FROM playbook_status_events
+            WHERE owner = ? AND digest = ? AND mode = ? AND id > ?
+              AND status IN ('revoked', 'deprecated')
+            ORDER BY id DESC LIMIT 1`
+        )
+        .bind(owner, digest, mode, approved.id)
+        .first()
+      return !inactive
+    },
+
+    async getLatestVerdictForPlaybook({ owner, digest, mode, arenaVersion, gateVersion }) {
+      return db
+        .prepare(
+          `SELECT v.arena_id, v.eligible, v.reason_code, v.comparator_ref, v.gate_version,
+                  v.created_at, r.arena_version, r.model_id, r.cost_tokens
+             FROM arena_verdicts v
+             INNER JOIN arena_results r
+               ON r.arena_id = v.arena_id AND r.owner = v.owner
+            WHERE v.owner = ? AND r.playbook_digest = ? AND r.mode = ?
+              AND r.arena_version = ? AND v.gate_version = ?
+            ORDER BY v.id DESC LIMIT 1`
+        )
+        .bind(owner, digest, mode, arenaVersion, gateVersion)
+        .first()
+    },
+
+    async getLatestArenaSummaryForPlaybook({ owner, digest, mode }) {
+      return db
+        .prepare(
+          `SELECT r.arena_id, r.arena_version, r.mode, r.model_id, r.cost_tokens,
+                  v.eligible, v.reason_code, v.gate_version, v.comparator_ref,
+                  v.synthetic_case_count, v.recorded_case_count, v.not_assessed_case_count,
+                  v.created_at
+             FROM arena_results r
+             LEFT JOIN arena_verdicts v
+               ON v.arena_id = r.arena_id AND v.owner = r.owner
+            WHERE r.owner = ? AND r.playbook_digest = ? AND r.mode = ?
+            ORDER BY v.id DESC, r.id DESC LIMIT 1`
+        )
+        .bind(owner, digest, mode)
+        .first()
+    },
+
+    async getShadowSubscriptionByKey({ owner, playbookDigest, mode }) {
+      return db
+        .prepare(
+          `SELECT id, owner, playbook_digest, mode, status, created_at, updated_at
+             FROM harness_shadow_subscriptions
+            WHERE owner = ? AND playbook_digest = ? AND mode = ? LIMIT 1`
+        )
+        .bind(owner, playbookDigest, mode)
+        .first()
+    },
+
+    async getShadowSubscriptionById(id) {
+      return db
+        .prepare(
+          `SELECT id, owner, playbook_digest, mode, status, created_at, updated_at
+             FROM harness_shadow_subscriptions
+            WHERE id = ? LIMIT 1`
+        )
+        .bind(id)
+        .first()
+    },
+
+    async getShadowSubscriptionByIdForOwner({ owner, id }) {
+      return db
+        .prepare(
+          `SELECT id, owner, playbook_digest, mode, status, created_at, updated_at
+             FROM harness_shadow_subscriptions
+            WHERE owner = ? AND id = ? LIMIT 1`
+        )
+        .bind(owner, id)
+        .first()
+    },
+
+    async createOrActivateShadowSubscription({ id, owner, playbookDigest, mode, nowIso }) {
+      const existing = await this.getShadowSubscriptionByKey({ owner, playbookDigest, mode })
+      if (existing) {
+        if (existing.status !== 'active') {
+          await db
+            .prepare(
+              `UPDATE harness_shadow_subscriptions
+                  SET status = 'active', updated_at = ?
+                WHERE id = ? AND owner = ?`
+            )
+            .bind(nowIso, existing.id, owner)
+            .run()
+        }
+        return {
+          created: false,
+          subscription: await this.getShadowSubscriptionByIdForOwner({ owner, id: existing.id }),
+        }
+      }
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO harness_shadow_subscriptions
+             (id, owner, playbook_digest, mode, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', ?, ?)`
+        )
+        .bind(id, owner, playbookDigest, mode, nowIso, nowIso)
+        .run()
+      const saved = await this.getShadowSubscriptionByKey({ owner, playbookDigest, mode })
+      return { created: saved?.id === id, subscription: saved }
+    },
+
+    async updateShadowSubscriptionStatus({ owner, id, status, nowIso }) {
+      const result = await db
+        .prepare(
+          `UPDATE harness_shadow_subscriptions
+              SET status = ?, updated_at = ?
+            WHERE id = ? AND owner = ?`
+        )
+        .bind(status, nowIso, id, owner)
+        .run()
+      if (Number(result?.meta?.changes || 0) === 0) return null
+      return this.getShadowSubscriptionByIdForOwner({ owner, id })
+    },
+
+    async listShadowSubscriptionsByOwner({ owner, limit = 50 }) {
+      const safeLimit = Math.max(1, Math.min(100, limit))
+      const res = await db
+        .prepare(
+          `SELECT id, owner, playbook_digest, mode, status, created_at, updated_at
+             FROM harness_shadow_subscriptions
+            WHERE owner = ?
+            ORDER BY updated_at DESC, created_at DESC
+            LIMIT ?`
+        )
+        .bind(owner, safeLimit)
+        .all()
+      return Array.isArray(res?.results) ? res.results : []
+    },
+
+    async listActiveShadowSubscriptionsForRunner({ limit = 200 } = {}) {
+      const safeLimit = Math.max(1, Math.min(500, limit))
+      const res = await db
+        .prepare(
+          `SELECT s.id, s.owner, s.playbook_digest, s.mode, s.status,
+                  s.created_at, s.updated_at,
+                  p.playbook_json, p.compiler_version
+             FROM harness_shadow_subscriptions s
+             INNER JOIN playbook_versions p
+               ON p.owner = s.owner AND p.digest = s.playbook_digest
+            WHERE s.status = 'active'
+            ORDER BY s.updated_at DESC
+            LIMIT ?`
+        )
+        .bind(safeLimit)
+        .all()
+      return Array.isArray(res?.results) ? res.results : []
+    },
+
+    async getShadowRunByTick({ subscriptionId, tickKey }) {
+      return db
+        .prepare(
+          `SELECT run_id, subscription_id, owner, playbook_digest, mode, tick_key, tick_kind,
+                  is_shadow, status, action, amount_units, reason_code, decision_digest,
+                  cost_tokens, model_id, arena_ref_id, created_at, updated_at
+             FROM harness_runs
+            WHERE subscription_id = ? AND tick_key = ? LIMIT 1`
+        )
+        .bind(subscriptionId, tickKey)
+        .first()
+    },
+
+    async getShadowRunByIdForOwner({ owner, runId }) {
+      return db
+        .prepare(
+          `SELECT run_id, subscription_id, owner, playbook_digest, mode, tick_key, tick_kind,
+                  is_shadow, status, action, amount_units, reason_code, decision_digest,
+                  cost_tokens, model_id, evidence_summary_json, proposal_json,
+                  kernel_decision_json, arena_ref_id, created_at, updated_at
+             FROM harness_runs
+            WHERE owner = ? AND run_id = ? LIMIT 1`
+        )
+        .bind(owner, runId)
+        .first()
+    },
+
+    async listShadowRunEventsForOwner({ owner, runId }) {
+      const res = await db
+        .prepare(
+          `SELECT run_id, owner, seq, status, evidence_summary_json, proposal_json,
+                  kernel_decision_json, decision_digest, reason_code, cost_tokens, created_at
+             FROM harness_run_events
+            WHERE owner = ? AND run_id = ?
+            ORDER BY seq ASC`
+        )
+        .bind(owner, runId)
+        .all()
+      return Array.isArray(res?.results) ? res.results : []
+    },
+
+    async listShadowRunsForOwner({
+      owner,
+      subscriptionId = null,
+      digest = null,
+      limit = 25,
+      offset = 0,
+    }) {
+      const safeLimit = Math.max(1, Math.min(100, limit))
+      const safeOffset = Math.max(0, offset)
+      const clauses = ['owner = ?']
+      const args = [owner]
+      if (subscriptionId) {
+        clauses.push('subscription_id = ?')
+        args.push(subscriptionId)
+      }
+      if (digest) {
+        clauses.push('playbook_digest = ?')
+        args.push(digest)
+      }
+      args.push(safeLimit, safeOffset)
+      const res = await db
+        .prepare(
+          `SELECT run_id, subscription_id, owner, playbook_digest, mode, tick_key, tick_kind,
+                  is_shadow, status, action, amount_units, reason_code, decision_digest,
+                  cost_tokens, model_id, arena_ref_id, created_at, updated_at
+             FROM harness_runs
+            WHERE ${clauses.join(' AND ')}
+            ORDER BY updated_at DESC, id DESC
+            LIMIT ? OFFSET ?`
+        )
+        .bind(...args)
+        .all()
+      return Array.isArray(res?.results) ? res.results : []
+    },
+
+    async ingestShadowRunEvent({ run, event }) {
+      const results = await db.batch([
+        bound(
+          `INSERT INTO harness_runs
+             (run_id, subscription_id, owner, playbook_digest, mode, tick_key, tick_kind,
+              is_shadow, status, action, amount_units, reason_code, decision_digest,
+              cost_tokens, model_id, evidence_summary_json, proposal_json,
+              kernel_decision_json, arena_ref_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(run_id) DO UPDATE SET
+             status = excluded.status,
+             action = COALESCE(excluded.action, harness_runs.action),
+             amount_units = COALESCE(excluded.amount_units, harness_runs.amount_units),
+             reason_code = COALESCE(excluded.reason_code, harness_runs.reason_code),
+             decision_digest = COALESCE(excluded.decision_digest, harness_runs.decision_digest),
+             cost_tokens = MAX(harness_runs.cost_tokens, excluded.cost_tokens),
+             evidence_summary_json = COALESCE(excluded.evidence_summary_json, harness_runs.evidence_summary_json),
+             proposal_json = COALESCE(excluded.proposal_json, harness_runs.proposal_json),
+             kernel_decision_json = COALESCE(excluded.kernel_decision_json, harness_runs.kernel_decision_json),
+             arena_ref_id = COALESCE(excluded.arena_ref_id, harness_runs.arena_ref_id),
+             updated_at = CASE
+               WHEN excluded.updated_at > harness_runs.updated_at THEN excluded.updated_at
+               ELSE harness_runs.updated_at
+             END
+           WHERE (
+             CASE excluded.status
+               WHEN 'OBSERVING' THEN 1
+               WHEN 'PROPOSED' THEN 2
+               WHEN 'VALIDATED' THEN 3
+               WHEN 'SHADOW_RECORDED' THEN 4
+               WHEN 'HELD' THEN 4
+               WHEN 'FAILED' THEN 4
+             END >
+             CASE harness_runs.status
+               WHEN 'OBSERVING' THEN 1
+               WHEN 'PROPOSED' THEN 2
+               WHEN 'VALIDATED' THEN 3
+               WHEN 'SHADOW_RECORDED' THEN 4
+               WHEN 'HELD' THEN 4
+               WHEN 'FAILED' THEN 4
+             END
+           ) OR (
+             harness_runs.status = excluded.status
+             AND harness_runs.updated_at < excluded.updated_at
+           )`,
+          [
+            run.run_id,
+            run.subscription_id,
+            run.owner,
+            run.playbook_digest,
+            run.mode,
+            run.tick_key,
+            run.tick_kind,
+            run.status,
+            run.action ?? null,
+            run.amount_units ?? null,
+            run.reason_code ?? null,
+            run.decision_digest ?? null,
+            run.cost_tokens ?? 0,
+            run.model_id,
+            run.evidence_summary_json ?? null,
+            run.proposal_json ?? null,
+            run.kernel_decision_json ?? null,
+            run.arena_ref_id ?? null,
+            run.created_at,
+            run.updated_at,
+          ]
+        ),
+        bound(
+          `INSERT OR IGNORE INTO harness_run_events
+             (run_id, owner, seq, status, evidence_summary_json, proposal_json,
+              kernel_decision_json, decision_digest, reason_code, cost_tokens, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            event.run_id,
+            event.owner,
+            event.seq,
+            event.status,
+            event.evidence_summary_json ?? null,
+            event.proposal_json ?? null,
+            event.kernel_decision_json ?? null,
+            event.decision_digest ?? null,
+            event.reason_code ?? null,
+            event.cost_tokens ?? 0,
+            event.created_at,
+          ]
+        ),
+      ])
+      return {
+        runChanged: Number(results?.[0]?.meta?.changes || 0) > 0,
+        eventInserted: Number(results?.[1]?.meta?.changes || 0) === 1,
+      }
+    },
   }
 }

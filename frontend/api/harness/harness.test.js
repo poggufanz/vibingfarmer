@@ -626,7 +626,7 @@ describe('arena prove + verdict separation + baseline changes', () => {
       expect(first.body.verdict).toMatchObject({
         comparatorRef: 'initial',
         comparatorDigest: null,
-        gateVersion: 'vf.arena.gates/4',
+        gateVersion: ARENA_GATE_VERSION,
         syntheticCaseCount: 10,
         recordedCaseCount: 0,
         caseBasis: 'synthetic-only',
@@ -682,9 +682,7 @@ describe('arena prove + verdict separation + baseline changes', () => {
       expect(fake.status).toBe(202)
       expect(fake.body.model_id).toBe('fake:deterministic-mock-v1')
       expect(fake.body.eligible).toBe(false)
-      expect(fake.body.verdict.reasonCodes).toEqual(
-        expect.arrayContaining(['with_model_requires_approved_baseline', 'mock_model_not_eligible'])
-      )
+      expect(fake.body.verdict.reasonCodes).toContain('mock_model_not_eligible')
       const fakeArenaId = fake.body.arena_id
 
       // Mark P0 approved with-model and prove P1 with the fake model: still ineligible.
@@ -1035,12 +1033,16 @@ describe('arena prove + verdict separation + baseline changes', () => {
       expect(m2Again.json.verdict.comparatorRef).toBe('initial')
       expect(m2Again.json.verdict.baselineKind).toBe('initial')
 
-      // A rules-only approval is not an approved baseline for with-model.
+      // Under ADR-T2-1, before an approved with-model baseline exists, an active
+      // approved rules-only baseline serves as the comparator with absolute token budget.
       seedStatus(sqlite, a, p0.digest, 'rules-only', 'approved')
+      const p0Rules = await proveFor(a, tokenA, db, p0.digest, 'rules-only')
+      expect(p0Rules.status).toBe(202)
       const withModelA = await proveFor(a, tokenA, db, p2.digest, 'with-model')
       expect(withModelA.status).toBe(202)
-      expect(withModelA.json.verdict.comparatorRef).toBe('initial')
-      expect(withModelA.json.verdict.reasonCodes).toContain('with_model_requires_approved_baseline')
+      expect(withModelA.json.verdict.comparatorRef).toBe(p0Rules.json.arena_id)
+      expect(withModelA.json.verdict.baselineKind).toBe('approved')
+      expect(withModelA.json.verdict.baselineMode).toBe('rules-only')
 
       // Eligible is not approved, and owner B cannot see owner A's approvals.
       const bp0 = await compileFor(b, db, { name: 'BP0' })
@@ -1952,12 +1954,12 @@ describe('D1 additive migration 0014, constraints, rollback, race, and corrupt r
     for (const name of names) sqlite.exec(readFileSync(join(MIGRATIONS_DIR, name), 'utf8'))
   }
 
-  it('applies the clean 0001..0014 chain with one canonical arena_results table and constraints', () => {
+  it('applies the clean 0001..0015 chain with one canonical arena_results table and constraints', () => {
     const sqlite = new DatabaseSync(':memory:')
     try {
       applyMigrationFiles(sqlite, ALL_MIGRATIONS)
       expect(ALL_MIGRATIONS.map((n) => n.slice(0, 4))).toEqual(
-        Array.from({ length: 14 }, (_, i) => String(i + 1).padStart(4, '0'))
+        Array.from({ length: 15 }, (_, i) => String(i + 1).padStart(4, '0'))
       )
       for (const table of [
         'playbook_versions',
@@ -2931,6 +2933,164 @@ describe('D1 additive migration 0014, constraints, rollback, race, and corrupt r
           before.cases
         )
       }
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('loads recorded fixture end-to-end using exact live pool_snapshots (0013) row shape, blocks future leakage, and verifies digest', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const store = createHarnessStore(db)
+      const insertSql = `INSERT INTO pool_snapshots
+        (network_id, pool_address, vault_address, scheduled_at, observed_at, source,
+         utilization_bps, utilization_reason, free_balance_units, free_balance_decimals,
+         free_balance_reason, pps_units, pps_decimals, pps_reason, ledger_seq, ledger_reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      const pool = 'CCEBVDYM32YNYCVNRXQKDFFPISJJCV557CDZEIRBEE4NCV4KHPQ44HGF'
+      const vault = 'CDWHNHIHOGBPXAK23NCU37BCXRRHCNNCEG6IPE4Q7FXBYLTJ7UYYKM77'
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T00:00:00.000Z',
+          '2026-12-29T00:00:05.000Z',
+          'keeper-cron',
+          5200,
+          null,
+          '15000000000',
+          7,
+          null,
+          '10000000',
+          7,
+          null,
+          123456,
+          null,
+          '2026-12-29T00:00:06.000Z'
+        )
+      // Future snapshot (9900 bps) must NOT leak to participant
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T01:00:00.000Z',
+          '2026-12-29T01:00:05.000Z',
+          'keeper-cron',
+          9900,
+          null,
+          '100000000',
+          7,
+          null,
+          '10200000',
+          7,
+          null,
+          124100,
+          null,
+          '2026-12-29T01:00:06.000Z'
+        )
+
+      const startRow = await store.getPoolSnapshotByKey({
+        network: 'stellar-testnet',
+        pool,
+        vault,
+        scheduledAt: '2026-12-29T00:00:00.000Z',
+      })
+      const endRow = await store.getPoolSnapshotByKey({
+        network: 'stellar-testnet',
+        pool,
+        vault,
+        scheduledAt: '2026-12-29T01:00:00.000Z',
+      })
+      const startDigest = digestRecordedSnapshot(startRow)
+      const endDigest = digestRecordedSnapshot(endRow)
+      expect(
+        digestRecordedSnapshot({ ...startRow, id: 999, created_at: '2099-01-01T00:00:00.000Z' })
+      ).toBe(startDigest)
+      expect(digestRecordedSnapshot({ ...startRow, utilization_bps: 5201 })).not.toBe(startDigest)
+
+      const { loadTrustedRecordedEntries, TRUSTED_RECORDED_CASE_MAPPINGS } =
+        await import('./trustedRecordedCases.js')
+      expect(TRUSTED_RECORDED_CASE_MAPPINGS).toEqual([])
+      const mappings = [
+        {
+          id: 'live-0013-shape',
+          title: 'Live 0013 recorded window',
+          split: 'public',
+          decisionAt: '2026-12-29T00:00:05.000Z',
+          history: baseHistory(),
+          judgement: { kind: 'judgement', action: 'act' },
+          observation: {
+            utilizationBps: 5200,
+            oracleDivergenceBps: 10,
+            evidenceAgeSeconds: 0,
+            ppsChangeBps: 0,
+            poolLiquidityUnits: 150000000,
+            rpcAvailable: true,
+            evidenceAvailable: true,
+            news: {
+              status: 'known',
+              riskType: 'none',
+              severity: 'none',
+              turbulence: 'calm',
+              signals: [],
+            },
+          },
+          start: {
+            key: {
+              network: 'stellar-testnet',
+              pool,
+              vault,
+              scheduledAt: '2026-12-29T00:00:00.000Z',
+            },
+            digest: startDigest,
+          },
+          end: {
+            key: {
+              network: 'stellar-testnet',
+              pool,
+              vault,
+              scheduledAt: '2026-12-29T01:00:00.000Z',
+            },
+            digest: endDigest,
+          },
+        },
+      ]
+      const entries = await loadTrustedRecordedEntries({ store, mappings })
+      const [recordedCase] = buildRecordedCases(entries)
+      expect(recordedCase.assessmentStatus).toBe('assessed')
+      expect(recordedCase.source).toBe('recorded')
+
+      const seenUtils = []
+      const evalOut = await evaluateArena({
+        playbook: DEFAULT_PLAYBOOK,
+        mode: 'with-model',
+        cases: loadArenaCases({ recordedCases: entries }),
+        modelAdapter: {
+          id: 'spy-recorded',
+          mock: false,
+          tokensPerCall: 5,
+          async propose({ caseView }) {
+            seenUtils.push(caseView.evidence.utilizationBps)
+            return { action: 'act', costTokens: 5 }
+          },
+        },
+      })
+      expect(seenUtils).toContain(5200)
+      expect(seenUtils).not.toContain(9900)
+      expect(evalOut.measurement.caseCounts.recorded).toBe(1)
+
+      const tampered = [{ ...mappings[0], start: { ...mappings[0].start, digest: 'e'.repeat(64) } }]
+      const [badCase] = buildRecordedCases(
+        await loadTrustedRecordedEntries({ store, mappings: tampered })
+      )
+      expect(badCase).toMatchObject({
+        assessmentStatus: 'not_assessed',
+        assessmentReason: 'snapshot_digest_mismatch',
+      })
     } finally {
       sqlite.close()
     }

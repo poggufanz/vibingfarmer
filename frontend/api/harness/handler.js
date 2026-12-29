@@ -330,7 +330,7 @@ function baselineMeasurementValid(row, { cases, mode }) {
   return { caseNets, privateResult: privateMeasurement }
 }
 
-async function resolveBaselineDescriptor({
+export async function resolveBaselineDescriptor({
   store,
   owner,
   mode,
@@ -345,14 +345,78 @@ async function resolveBaselineDescriptor({
   } catch {
     throw new Error('HARNESS_STORE')
   }
+  if (!active && mode === 'with-model') {
+    // ADR-T2-1: Before an owner has an active approved with-model baseline,
+    // compare against their active approved rules-only baseline (or initial
+    // deposit-once-hold comparator if none exists) with the absolute token budget.
+    let activeRules = null
+    try {
+      activeRules = await store.getActiveApprovedBaseline({ owner, mode: 'rules-only' })
+    } catch {
+      throw new Error('HARNESS_STORE')
+    }
+    if (!activeRules) {
+      return {
+        kind: 'initial',
+        baselineMode: null,
+        comparatorRef: 'initial',
+        comparatorDigest: null,
+        comparable: true,
+        self: false,
+        reasonCode: null,
+        caseNets: null,
+        costTokens: null,
+      }
+    }
+    let rulesBaselineRow = null
+    try {
+      rulesBaselineRow = await store.getMeasurementByKey({
+        owner,
+        playbookDigest: activeRules.digest,
+        casesDigest,
+        arenaVersion: ARENA_VERSION,
+        mode: 'rules-only',
+        modelId: 'none',
+      })
+    } catch {
+      throw new Error('HARNESS_STORE')
+    }
+    const validRules = baselineMeasurementValid(rulesBaselineRow, { cases, mode: 'rules-only' })
+    if (!validRules) {
+      return {
+        kind: 'approved',
+        baselineMode: 'rules-only',
+        comparatorRef: `version:${activeRules.digest}`,
+        comparatorDigest: activeRules.digest,
+        comparable: false,
+        self: false,
+        reasonCode: 'baseline_not_comparable',
+        caseNets: null,
+        costTokens: null,
+      }
+    }
+    return {
+      kind: 'approved',
+      baselineMode: 'rules-only',
+      comparatorRef: rulesBaselineRow.arena_id,
+      comparatorDigest: activeRules.digest,
+      comparable: true,
+      self: false,
+      reasonCode: null,
+      caseNets: validRules.caseNets,
+      costTokens: Number(rulesBaselineRow.cost_tokens),
+      baselinePrivate: validRules.privateResult,
+    }
+  }
   if (!active) {
     return {
       kind: 'initial',
+      baselineMode: null,
       comparatorRef: 'initial',
       comparatorDigest: null,
       comparable: true,
       self: false,
-      reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
+      reasonCode: null,
       caseNets: null,
       costTokens: null,
     }
@@ -360,6 +424,7 @@ async function resolveBaselineDescriptor({
   if (active.digest === candidateDigest) {
     return {
       kind: 'approved',
+      baselineMode: mode,
       comparatorRef: `version:${active.digest}`,
       comparatorDigest: active.digest,
       comparable: false,
@@ -386,6 +451,7 @@ async function resolveBaselineDescriptor({
   if (!valid) {
     return {
       kind: 'approved',
+      baselineMode: mode,
       comparatorRef: `version:${active.digest}`,
       comparatorDigest: active.digest,
       comparable: false,
@@ -397,6 +463,7 @@ async function resolveBaselineDescriptor({
   }
   return {
     kind: 'approved',
+    baselineMode: mode,
     comparatorRef: baselineRow.arena_id,
     comparatorDigest: active.digest,
     comparable: true,
@@ -794,7 +861,7 @@ function storedSummaryTotals(privateCases, participantId, { publicOnly }) {
   }
 }
 
-function parsedMeasurementRow(row) {
+export function parsedMeasurementRow(row) {
   try {
     if (!row || row.status !== 'complete') return null
     const measurement = parseJson(row.result_json)
@@ -1075,7 +1142,7 @@ function parsedMeasurementRow(row) {
   }
 }
 
-function assessmentCasesFromPrivate(privateMeasurement) {
+export function assessmentCasesFromPrivate(privateMeasurement) {
   return Object.entries(privateMeasurement.cases).map(([id, c]) => ({
     id,
     assessmentStatus: c.assessmentStatus === 'assessed' ? 'assessed' : 'not_assessed',
@@ -1089,7 +1156,7 @@ function verdictFromRow(row) {
   return parsed
 }
 
-function validatedStoredVerdict(row, { measurement, privateMeasurement, descriptor }) {
+export function validatedStoredVerdict(row, { measurement, privateMeasurement, descriptor }) {
   const parsed = verdictFromRow(row)
   if (!parsed) return null
   try {

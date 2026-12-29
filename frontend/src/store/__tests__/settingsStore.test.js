@@ -7,6 +7,7 @@ import {
   SETTINGS_KEYS,
   clearAllSavedKeys,
   loadSettings,
+  onSettingsChange,
   saveSetting,
 } from '../settingsStore.js'
 
@@ -213,6 +214,25 @@ describe('opt-in BYOK key persistence (persistKeysOnDevice)', () => {
     } finally {
       if (origLocal) Object.defineProperty(globalThis, 'localStorage', origLocal)
       if (origSession) Object.defineProperty(globalThis, 'sessionStorage', origSession)
+    }
+  })
+
+  it('notifies subscribers when AI keys are updated or cleared', () => {
+    const events = []
+    const unsub = onSettingsChange((ev) => events.push(ev))
+    try {
+      saveSetting('deepseekApiKey', 'sk-test-1')
+      saveSetting('deepseekApiKey', '')
+      saveSetting('veniceApiKey', 'vk-test-1')
+      clearAllSavedKeys()
+      expect(events).toEqual([
+        { key: 'deepseekApiKey', value: 'sk-test-1' },
+        { key: 'deepseekApiKey', value: '' },
+        { key: 'veniceApiKey', value: 'vk-test-1' },
+        { cleared: true },
+      ])
+    } finally {
+      unsub()
     }
   })
 })

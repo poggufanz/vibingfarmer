@@ -42,9 +42,53 @@ export async function readArena(jwt, arenaId) {
   })
 }
 
+export async function createShadowSubscription(jwt, digest, mode) {
+  return jfetch(`${BASE}/shadow/subscriptions`, {
+    method: 'POST',
+    headers: authed(jwt),
+    body: JSON.stringify({ digest, mode }),
+  })
+}
+
+export async function listShadowSubscriptions(jwt) {
+  return jfetch(`${BASE}/shadow/subscriptions`, {
+    headers: { Authorization: `Bearer ${jwt}` },
+  })
+}
+
+export async function updateShadowSubscription(jwt, id, status) {
+  return jfetch(`${BASE}/shadow/subscriptions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authed(jwt),
+    body: JSON.stringify({ status }),
+  })
+}
+
+export async function listShadowRuns(jwt, { subscriptionId, digest, limit = 25, offset = 0 } = {}) {
+  const params = new URLSearchParams()
+  if (subscriptionId) params.set('subscription_id', subscriptionId)
+  if (digest) params.set('digest', digest)
+  params.set('limit', String(limit))
+  params.set('offset', String(offset))
+  return jfetch(`${BASE}/runs?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${jwt}` },
+  })
+}
+
+export async function readShadowRun(jwt, runId) {
+  return jfetch(`${BASE}/runs/${encodeURIComponent(runId)}`, {
+    headers: { Authorization: `Bearer ${jwt}` },
+  })
+}
+
 export const defaultProveApi = {
   signIn: signInForProve,
   compile: compileDraft,
   prove: provePlaybook,
   readArena,
+  createShadowSubscription,
+  listShadowSubscriptions,
+  updateShadowSubscription,
+  listShadowRuns,
+  readShadowRun,
 }

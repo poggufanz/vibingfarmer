@@ -28,9 +28,18 @@ self.onmessage = (e) => {
     case 'STOP':
       stopMonitoring()
       break
-    case 'UPDATE_CONFIG':
-      config = { ...config, ...payload }
+    case 'UPDATE_CONFIG': {
+      const next = { ...(config || {}), ...(payload || {}) }
+      if (
+        payload &&
+        Object.prototype.hasOwnProperty.call(payload, 'riskClassifierProvider') &&
+        payload.riskClassifierProvider == null
+      ) {
+        delete next.riskClassifierProvider
+      }
+      config = next
       break
+    }
   }
 }
 

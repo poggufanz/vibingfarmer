@@ -19,14 +19,14 @@ const INDONESIAN_RESIDUE =
 const LEGACY_COPY_RESIDUE =
   /(Wallet boundary|request body|Isolated deterministic mock model;|marked initial comparator|our judgement|sourced, labeled|Sourced and labeled|repetitions match|Disturbance|case\(s\)|Mock model \(deterministic\) \(mock, isolated\)|Heldout: summary only)/i
 
-function initialBaseline(mode) {
+function initialBaseline() {
   return {
     kind: 'initial',
     comparatorRef: 'initial',
     comparatorDigest: null,
     comparable: true,
     self: false,
-    reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
+    reasonCode: null,
     caseNets: null,
     costTokens: null,
   }
@@ -248,9 +248,18 @@ describe('ProvePage (Prove)', () => {
     expect(screen.getAllByText('Mode cost').length).toBeGreaterThan(0)
     expect(screen.getAllByText('0 tokens in rules-only mode').length).toBeGreaterThan(0)
     expect(screen.getAllByText('504 tokens in with-model mode').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('No approved baseline for with-model yet').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('No approved baseline to compare cost').length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('Initial baseline · first with-model evaluation').length
+    ).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText('Within initial token budget (504/5000 tokens)').length
+    ).toBeGreaterThan(0)
     expect(screen.getAllByText('With-model vs rules').length).toBeGreaterThan(0)
+    expect(
+      screen.getByText(
+        'Shadow mode — simulated decisions on live testnet data, no funds moved, no signing keys held'
+      )
+    ).toBeTruthy()
     expect(
       screen.getAllByText('With-model did not beat rules-only on public cases').length
     ).toBeGreaterThan(0)
@@ -688,6 +697,81 @@ describe('ProvePage (Prove)', () => {
     expect(screen.getByText(/Arena arena-new-wallet/)).toBeTruthy()
     expect(screen.queryByText(/Arena arena-old-wallet/)).toBeNull()
     expect(screen.queryByText(/GOWNER\.\.\.RONE/)).toBeNull()
+  })
+
+  it('renders Shadow runs subscriptions, run history, status trail, and actions', async () => {
+    const api = {
+      signIn: vi.fn(async () => 'jwt-shadow'),
+      compile: vi.fn(async () => ({ ok: true, digest: 'a'.repeat(64) })),
+      prove: vi.fn(async (_jwt, _digest, mode) =>
+        apiResponseFor(mode, mode === 'rules-only' ? 'arena-r' : 'arena-m')
+      ),
+      readArena: vi.fn(),
+      listShadowSubscriptions: vi.fn(async () => ({
+        subscriptions: [
+          {
+            id: 'ssub-1',
+            playbook_digest: 'a'.repeat(64),
+            mode: 'rules-only',
+            status: 'active',
+            arena_comparison: { eligible: true, cost_tokens: 0 },
+          },
+        ],
+      })),
+      listShadowRuns: vi.fn(async () => ({
+        runs: [
+          {
+            run_id: 'srun-abc',
+            subscription_id: 'ssub-1',
+            mode: 'rules-only',
+            tick_kind: 'entry',
+            status: 'HELD',
+            action: 'hold',
+            reason_code: 'quota_exhausted',
+            cost_tokens: 0,
+            arena_comparison: { eligible: true, gate_version: 'vf.arena.gates/5' },
+          },
+        ],
+      })),
+      readShadowRun: vi.fn(async () => ({
+        run: { run_id: 'srun-abc', decision_digest: 'd'.repeat(64) },
+        events: [
+          {
+            run_id: 'srun-abc',
+            seq: 1,
+            status: 'OBSERVING',
+            reason_code: 'observing',
+            cost_tokens: 0,
+            created_at: '2026-12-29T10:00:00.000Z',
+          },
+          {
+            run_id: 'srun-abc',
+            seq: 2,
+            status: 'HELD',
+            reason_code: 'quota_exhausted',
+            cost_tokens: 0,
+            created_at: '2026-12-29T10:00:01.000Z',
+          },
+        ],
+      })),
+      createShadowSubscription: vi.fn(async () => ({})),
+      updateShadowSubscription: vi.fn(async () => ({})),
+    }
+    const wallet = {
+      connect: vi.fn(async () => ({ address: 'GOWNER123', signChallenge: async (x) => x })),
+    }
+    render(<ProvePage wallet={wallet} api={api} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
+    await waitFor(() => expect(screen.getByText('srun-abc')).toBeTruthy())
+    expect(screen.getByText(/Shadow mode — simulated decisions/)).toBeTruthy()
+    expect(screen.getByText('Quota exhausted')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'srun-abc' }))
+    await waitFor(() => expect(screen.getByText(/Status trail · srun-abc/)).toBeTruthy())
+    expect(screen.getByText('#2 HELD')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    await waitFor(() =>
+      expect(api.updateShadowSubscription).toHaveBeenCalledWith('jwt-shadow', 'ssub-1', 'paused')
+    )
   })
 
   it('rejects invalid playbook JSON locally', async () => {
