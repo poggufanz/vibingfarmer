@@ -1620,6 +1620,184 @@ describe('assertRelayableTransaction — funding_router grant_v3/pull_v3 (Task 4
   })
 })
 
+describe('assertRelayableTransaction — funding_router Playbook Stage 3 harness functions', () => {
+  const b32 = (byte) => Buffer.alloc(32, byte)
+  const validHarness = (overrides = {}) => ({
+    playbook: b32(1),
+    guard: 'CGUARD',
+    guardian: 'GGUARDIAN',
+    max_tranche: 200_000_000n,
+    min_tranche: 10_000_000n,
+    min_interval_s: 3_600n,
+    max_util_bps: 8_500,
+    ladder: [
+      { cap_bps: 1_000, min_runs: 0, min_age_s: 0n },
+      { cap_bps: 4_000, min_runs: 3, min_age_s: 259_200n },
+    ],
+    ...overrides,
+  })
+  const validAgentInit = (overrides = {}) => ({
+    signer: b32(2),
+    exit_signer: b32(3),
+    salt: b32(4),
+    cap: 100_000_000n,
+    token: 'CTOKEN',
+    target: 'CVAULT',
+    kind: 0,
+    mint_recipient: b32(0),
+    destination_domain: 0,
+    period_duration: 86_400n,
+    expiry: 2_000_000n,
+    ...overrides,
+  })
+  const grantHArgs = [
+    { __addr: 'GOWNER' },
+    { __addr: 'CTOKEN' },
+    { __amount: 1_000_000_000n },
+    { __u32: 10_000 },
+    validHarness(),
+    { __vec: [validAgentInit()] },
+  ]
+  const enterArgs = [
+    { __bytes: b32(10) },
+    { __bytes: b32(11) },
+    { __u32: 0 },
+    { __bytes: b32(12) },
+    { __addr: 'CAGENT' },
+    { __amount: 50_000_000n },
+  ]
+  const setPlaybookArgs = [{ __bytes: b32(10) }, validHarness()]
+  const lowerArgs = [{ __bytes: b32(10) }, { __u32: 0 }, { __addr: 'GGUARDIAN' }]
+  const pauseArgs = [{ __bytes: b32(10) }, { __addr: 'GGUARDIAN' }]
+  const unpauseArgs = [{ __bytes: b32(10) }]
+  const revokeHArgs = [{ __bytes: b32(10) }]
+  const opts = { sdk: sdkAddr, routerAddrs: [ROUTER] }
+
+  it.each([
+    ['grant_h', grantHArgs],
+    ['enter', enterArgs],
+    ['set_playbook', setPlaybookArgs],
+    ['lower', lowerArgs],
+    ['pause', pauseArgs],
+    ['unpause', unpauseArgs],
+    ['revoke_h', revokeHArgs],
+  ])('allows well-formed router.%s on an allowlisted router', async (fn, args) => {
+    await expect(
+      assertRelayableTransaction(depositTx(ROUTER, fn, args), opts)
+    ).resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['grant_h', grantHArgs],
+    ['enter', enterArgs],
+    ['set_playbook', setPlaybookArgs],
+    ['lower', lowerArgs],
+    ['pause', pauseArgs],
+    ['unpause', unpauseArgs],
+    ['revoke_h', revokeHArgs],
+  ])(
+    'rejects router.%s on a non-allowlisted contract or when router list is empty',
+    async (fn, args) => {
+      await expect(assertRelayableTransaction(depositTx('COTHER', fn, args), opts)).rejects.toThrow(
+        RelayError
+      )
+      await expect(
+        assertRelayableTransaction(depositTx(ROUTER, fn, args), { sdk: sdkAddr })
+      ).rejects.toThrow(RelayError)
+    }
+  )
+
+  it('rejects malformed grant_h schemas', async () => {
+    await expect(
+      assertRelayableTransaction(depositTx(ROUTER, 'grant_h', grantHArgs.slice(0, 5)), opts)
+    ).rejects.toThrow(RelayError)
+    // max_util_bps > 10_000
+    await expect(
+      assertRelayableTransaction(
+        depositTx(ROUTER, 'grant_h', [
+          ...grantHArgs.slice(0, 4),
+          validHarness({ max_util_bps: 10_001 }),
+          grantHArgs[5],
+        ]),
+        opts
+      )
+    ).rejects.toThrow(RelayError)
+    // empty ladder / >4 rungs / extra key
+    for (const badHarness of [
+      validHarness({ ladder: [] }),
+      validHarness({
+        ladder: [1, 2, 3, 4, 5].map((i) => ({
+          cap_bps: i * 1000,
+          min_runs: i,
+          min_age_s: BigInt(i),
+        })),
+      }),
+      { ...validHarness(), extra: 1 },
+      validHarness({ min_interval_s: 3600 }), // number instead of u64 bigint
+    ]) {
+      await expect(
+        assertRelayableTransaction(
+          depositTx(ROUTER, 'grant_h', [...grantHArgs.slice(0, 4), badHarness, grantHArgs[5]]),
+          opts
+        )
+      ).rejects.toThrow(RelayError)
+    }
+    // empty agents / bad agent init
+    await expect(
+      assertRelayableTransaction(
+        depositTx(ROUTER, 'grant_h', [...grantHArgs.slice(0, 5), { __vec: [] }]),
+        opts
+      )
+    ).rejects.toThrow(RelayError)
+    await expect(
+      assertRelayableTransaction(
+        depositTx(ROUTER, 'grant_h', [
+          ...grantHArgs.slice(0, 5),
+          { __vec: [validAgentInit({ exit_signer: 'not-bytes32' })] },
+        ]),
+        opts
+      )
+    ).rejects.toThrow(RelayError)
+  })
+
+  it('accepts grant_h with null exit_signer', async () => {
+    await expect(
+      assertRelayableTransaction(
+        depositTx(ROUTER, 'grant_h', [
+          ...grantHArgs.slice(0, 5),
+          { __vec: [validAgentInit({ exit_signer: null })] },
+        ]),
+        opts
+      )
+    ).resolves.toBeUndefined()
+  })
+
+  it('rejects malformed enter, set_playbook, lower, pause, unpause, and revoke_h schemas', async () => {
+    const cases = [
+      ['enter', enterArgs.slice(0, 5)],
+      ['enter', [{ __bytes: b32(10).subarray(0, 16) }, ...enterArgs.slice(1)]],
+      ['enter', [...enterArgs.slice(0, 2), { __u32: -1 }, ...enterArgs.slice(3)]],
+      ['enter', [...enterArgs.slice(0, 5), { __u32: 50 }]],
+      ['set_playbook', [{ __bytes: b32(10) }]],
+      ['set_playbook', [{ __bytes: b32(10) }, validHarness({ playbook: b32(1).subarray(0, 8) })]],
+      ['lower', lowerArgs.slice(0, 2)],
+      ['lower', [{ __bytes: b32(10) }, { __amount: 0n }, { __addr: 'GGUARDIAN' }]],
+      ['pause', [{ __bytes: b32(10) }]],
+      ['pause', [{ __bytes: b32(10) }, { __u32: 1 }]],
+      ['unpause', []],
+      ['unpause', [{ __bytes: b32(10) }, { __u32: 1 }]],
+      ['unpause', [{ __bytes: 'a'.repeat(32) }]],
+      ['revoke_h', []],
+      ['revoke_h', [{ __addr: 'GOWNER' }]],
+    ]
+    for (const [fn, args] of cases) {
+      await expect(assertRelayableTransaction(depositTx(ROUTER, fn, args), opts)).rejects.toThrow(
+        RelayError
+      )
+    }
+  })
+})
+
 describe('assertRelayableTransaction — exit_router sweep (one-popup full exit)', () => {
   const sweepArgs = (to) => [
     { __addr: 'GOWNER' },

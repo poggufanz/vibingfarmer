@@ -62,6 +62,62 @@ export class RelaySubmissionUnknownError extends RelayError {
 const RELAY_RESULT_STATUSES = new Set(['SUCCESS', 'FAILED', 'PENDING', 'NOT_FOUND', 'ERROR'])
 const isCanonicalRelayHash = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
 const isBytes32 = (value) => value instanceof Uint8Array && value.byteLength === 32
+const isU32 = (value) =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff
+const isU64 = (value) => typeof value === 'bigint' && value >= 0n && value <= 0xffffffffffffffffn
+const isI128 = (value) => typeof value === 'bigint'
+const isPlainObject = (value) =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+function isValidHarnessLadderStep(step) {
+  return (
+    isPlainObject(step) &&
+    Object.keys(step).length === 3 &&
+    isU32(step.cap_bps) &&
+    step.cap_bps > 0 &&
+    step.cap_bps <= 10_000 &&
+    isU32(step.min_runs) &&
+    isU64(step.min_age_s)
+  )
+}
+
+function isValidHarnessStruct(harness) {
+  if (!isPlainObject(harness) || Object.keys(harness).length !== 8) return false
+  if (
+    !isBytes32(harness.playbook) ||
+    typeof harness.guard !== 'string' ||
+    typeof harness.guardian !== 'string' ||
+    !isI128(harness.max_tranche) ||
+    !isI128(harness.min_tranche) ||
+    !isU64(harness.min_interval_s) ||
+    !isU32(harness.max_util_bps) ||
+    harness.max_util_bps > 10_000 ||
+    !Array.isArray(harness.ladder) ||
+    harness.ladder.length < 1 ||
+    harness.ladder.length > 4
+  ) {
+    return false
+  }
+  return harness.ladder.every(isValidHarnessLadderStep)
+}
+
+function isValidHarnessAgentInit(init) {
+  return (
+    isPlainObject(init) &&
+    Object.keys(init).length === 11 &&
+    isBytes32(init.signer) &&
+    (init.exit_signer === null || init.exit_signer === undefined || isBytes32(init.exit_signer)) &&
+    isBytes32(init.salt) &&
+    isI128(init.cap) &&
+    typeof init.token === 'string' &&
+    typeof init.target === 'string' &&
+    isU32(init.kind) &&
+    isBytes32(init.mint_recipient) &&
+    isU32(init.destination_domain) &&
+    isU64(init.period_duration) &&
+    isU64(init.expiry)
+  )
+}
 
 function safeRelayResult(result) {
   if (!result || typeof result !== 'object') return {}
@@ -461,7 +517,67 @@ export async function assertRelayableTransaction(
       if (!ok) throw new RelayError('router.pull_v3: argument schema mismatch')
       return
     }
-    throw new RelayError('inner tx is not a router grant/pull/grant_v3/pull_v3')
+    // Playbook Stage 3 harness functions — strict argument-shape validation; business-rule depth
+    // (ladder monotonicity, cooldown, guard, authorization) stays inside funding_router.
+    if (fnName === 'grant_h') {
+      const ok =
+        native.length === 6 &&
+        typeof native[0] === 'string' && // owner
+        typeof native[1] === 'string' && // token
+        isI128(native[2]) && // mandate_ceiling
+        isU32(native[3]) && // live_until_ledger
+        isValidHarnessStruct(native[4]) && // harness
+        Array.isArray(native[5]) && // agents
+        native[5].length > 0 &&
+        native[5].every(isValidHarnessAgentInit)
+      if (!ok) throw new RelayError('router.grant_h: argument schema mismatch')
+      return
+    }
+    if (fnName === 'enter') {
+      const ok =
+        native.length === 6 &&
+        isBytes32(native[0]) && // permission_id
+        isBytes32(native[1]) && // run_id
+        isU32(native[2]) && // step
+        isBytes32(native[3]) && // decision_digest
+        typeof native[4] === 'string' && // agent
+        isI128(native[5]) // amount
+      if (!ok) throw new RelayError('router.enter: argument schema mismatch')
+      return
+    }
+    if (fnName === 'set_playbook') {
+      const ok = native.length === 2 && isBytes32(native[0]) && isValidHarnessStruct(native[1])
+      if (!ok) throw new RelayError('router.set_playbook: argument schema mismatch')
+      return
+    }
+    if (fnName === 'lower') {
+      const ok =
+        native.length === 3 &&
+        isBytes32(native[0]) && // permission_id
+        isU32(native[1]) && // max_level
+        typeof native[2] === 'string' // caller
+      if (!ok) throw new RelayError('router.lower: argument schema mismatch')
+      return
+    }
+    if (fnName === 'pause') {
+      const ok =
+        native.length === 2 &&
+        isBytes32(native[0]) && // permission_id
+        typeof native[1] === 'string' // caller
+      if (!ok) throw new RelayError('router.pause: argument schema mismatch')
+      return
+    }
+    if (fnName === 'unpause') {
+      const ok = native.length === 1 && isBytes32(native[0])
+      if (!ok) throw new RelayError('router.unpause: argument schema mismatch')
+      return
+    }
+    if (fnName === 'revoke_h') {
+      const ok = native.length === 1 && isBytes32(native[0])
+      if (!ok) throw new RelayError('router.revoke_h: argument schema mismatch')
+      return
+    }
+    throw new RelayError('inner tx is not a relayable router function')
   }
 
   // 3. exit_router sweep — to MUST equal owner; every agent MUST be wasm-pinned.
