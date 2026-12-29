@@ -1670,3 +1670,179 @@ fn scope_id_matches_pinned_cross_layer_vector() {
         ]
     );
 }
+
+// ─────────────── Playbook Stage 3: WASM-backed `grant_h` and `enter` tests ───────────────
+
+use crate::types::{Harness, HarnessAgentInit, LadderStep};
+use soroban_sdk::{contract, contractimpl, symbol_short};
+
+#[contract]
+struct MockHarnessGuard;
+
+#[contractimpl]
+impl MockHarnessGuard {
+    pub fn check(_env: Env, _token: Address, max_util_bps: u32) -> u32 {
+        max_util_bps.min(5_000)
+    }
+}
+
+#[contract]
+struct MockHarnessVault;
+
+#[contractimpl]
+impl MockHarnessVault {
+    pub fn init(env: Env, token: Address) {
+        env.storage().instance().set(&symbol_short!("tok"), &token);
+    }
+
+    pub fn price_per_share(_env: Env) -> i128 {
+        10_000_000
+    }
+
+    pub fn deposit(env: Env, from: Address, amount: i128) -> i128 {
+        from.require_auth();
+        let token: Address = env.storage().instance().get(&symbol_short!("tok")).unwrap();
+        let me = env.current_contract_address();
+        TokenClient::new(&env, &token).transfer_from(&me, &from, &me, &amount);
+        amount
+    }
+}
+
+fn harness_fixture(s: &Setup, guardian: &Address) -> (Address, Harness) {
+    let guard = s.env.register(MockHarnessGuard, ());
+    let vault = s.env.register(MockHarnessVault, ());
+    MockHarnessVaultClient::new(&s.env, &vault).init(&s.token);
+    let harness = Harness {
+        playbook: BytesN::from_array(&s.env, &[0x01u8; 32]),
+        guard,
+        guardian: guardian.clone(),
+        max_tranche: 200_000_000,
+        min_tranche: 10_000_000,
+        min_interval_s: 3_600,
+        max_util_bps: 8_500,
+        ladder: vec![
+            &s.env,
+            LadderStep {
+                cap_bps: 1_000,
+                min_runs: 0,
+                min_age_s: 0,
+            },
+            LadderStep {
+                cap_bps: 4_000,
+                min_runs: 3,
+                min_age_s: 259_200,
+            },
+        ],
+    };
+    (vault, harness)
+}
+
+#[test]
+fn grant_h_deploys_v5_wasm_with_exit_signer_and_enter_succeeds() {
+    let s = setup();
+    s.env.mock_all_auths();
+    let owner = Address::generate(&s.env);
+    let guardian = Address::generate(&s.env);
+    let mandate_ceiling: i128 = 1_000_000_000;
+    mint(&s, &owner, mandate_ceiling);
+    let (vault, harness) = harness_fixture(&s, &guardian);
+
+    let session_pk = BytesN::from_array(&s.env, &[0x11u8; 32]);
+    let exit_pk = BytesN::from_array(&s.env, &[0x22u8; 32]);
+    let init = HarnessAgentInit {
+        signer: session_pk,
+        exit_signer: Some(exit_pk.clone()),
+        salt: BytesN::from_array(&s.env, &[0x33u8; 32]),
+        cap: mandate_ceiling,
+        token: s.token.clone(),
+        target: vault.clone(),
+        kind: 0,
+        mint_recipient: BytesN::from_array(&s.env, &[0u8; 32]),
+        destination_domain: 0,
+        period_duration: 86_400,
+        expiry: s.env.ledger().timestamp() + 30 * 86_400,
+    };
+
+    let client = FundingRouterClient::new(&s.env, &s.router);
+    let (permission_id, agents) = client.grant_h(
+        &owner,
+        &s.token,
+        &mandate_ceiling,
+        &10_000,
+        &harness,
+        &vec![&s.env, init],
+    );
+    assert_eq!(agents.len(), 1);
+    let agent = agents.get(0).unwrap();
+
+    // Deployed REAL agent_account.wasm v5 carries exit_signer and router from grant_h.
+    let ac = agentwasm::Client::new(&s.env, &agent);
+    assert_eq!(ac.version(), 5);
+    assert_eq!(ac.exit_signer(), exit_pk);
+    assert_eq!(ac.router(), Some(s.router.clone()));
+
+    let run_id = BytesN::from_array(&s.env, &[0x55u8; 32]);
+    let decision_digest = BytesN::from_array(&s.env, &[0x66u8; 32]);
+    let amount: i128 = 50_000_000;
+    client.enter(
+        &permission_id,
+        &run_id,
+        &0,
+        &decision_digest,
+        &agent,
+        &amount,
+    );
+
+    assert!(client.step_used(&permission_id, &run_id, &0));
+    let t = TokenClient::new(&s.env, &s.token);
+    assert_eq!(t.balance(&vault), amount);
+    assert_eq!(t.balance(&agent), 0);
+    assert_eq!(t.balance(&s.router), 0);
+    let auth = client.authority(&permission_id);
+    assert_eq!(auth.level, 0);
+    assert_eq!(auth.remaining_in_level, 50_000_000);
+    assert_eq!(auth.remaining_in_mandate, mandate_ceiling - amount);
+}
+
+#[test]
+fn grant_h_rejects_same_session_and_exit_signer_without_side_effects() {
+    let s = setup();
+    s.env.mock_all_auths();
+    let owner = Address::generate(&s.env);
+    let guardian = Address::generate(&s.env);
+    let mandate_ceiling: i128 = 1_000_000_000;
+    mint(&s, &owner, mandate_ceiling);
+    let (vault, harness) = harness_fixture(&s, &guardian);
+
+    let same_pk = BytesN::from_array(&s.env, &[0x77u8; 32]);
+    let init = HarnessAgentInit {
+        signer: same_pk.clone(),
+        exit_signer: Some(same_pk),
+        salt: BytesN::from_array(&s.env, &[0x88u8; 32]),
+        cap: mandate_ceiling,
+        token: s.token.clone(),
+        target: vault,
+        kind: 0,
+        mint_recipient: BytesN::from_array(&s.env, &[0u8; 32]),
+        destination_domain: 0,
+        period_duration: 86_400,
+        expiry: s.env.ledger().timestamp() + 30 * 86_400,
+    };
+
+    let client = FundingRouterClient::new(&s.env, &s.router);
+    assert_eq!(
+        client.try_grant_h(
+            &owner,
+            &s.token,
+            &mandate_ceiling,
+            &10_000,
+            &harness,
+            &vec![&s.env, init],
+        ),
+        Err(Ok(Error::from(RouterError::SameSignerH)))
+    );
+    assert_eq!(
+        TokenClient::new(&s.env, &s.token).allowance(&owner, &s.router),
+        0
+    );
+}

@@ -277,4 +277,6 @@ pub enum RouterError {
     InvalidLevelH = 32,
     /// Reading vault `price_per_share` failed or returned a non-positive value.
     VaultReadFailedH = 33,
+    /// `HarnessAgentInit.exit_signer` must differ from `signer` for role separation.
+    SameSignerH = 34,
 }

@@ -747,6 +747,9 @@ impl FundingRouter {
             if init.expiry <= now {
                 panic_with_error!(&env, RouterError::InvalidExpiry);
             }
+            if init.exit_signer.as_ref() == Some(&init.signer) {
+                panic_with_error!(&env, RouterError::SameSignerH);
+            }
             let this_scope_id = derive_scope_id(
                 &env,
                 &init.target,

@@ -514,6 +514,26 @@ fn grant_h_rejects_invalid_harness_and_ladder_before_deploy() {
         ),
         Err(Ok(Error::from(RouterError::InvalidLadder)))
     );
+
+    // exit_signer == Some(signer) rejected before approve / deploy_v2 (atomic, no state change)
+    let allowance_before = TokenClient::new(&f.env, &f.token).allowance(&f.owner, &f.router);
+    let mut same_signer_init = agents.get(0).unwrap();
+    same_signer_init.exit_signer = Some(same_signer_init.signer.clone());
+    assert_eq!(
+        client.try_grant_h(
+            &f.owner,
+            &f.token,
+            &f.mandate_ceiling,
+            &10_000,
+            &f.harness,
+            &vec![&f.env, same_signer_init]
+        ),
+        Err(Ok(Error::from(RouterError::SameSignerH)))
+    );
+    assert_eq!(
+        TokenClient::new(&f.env, &f.token).allowance(&f.owner, &f.router),
+        allowance_before
+    );
 }
 
 #[test]
@@ -581,6 +601,48 @@ fn criteria_d_rejections_rollback_atomically() {
     // Confirm zero state mutation from all rejected calls.
     assert!(!client.step_used(&f.permission_id, &run2, &0));
     assert_eq!(client.permission_harness(&f.permission_id).unwrap(), snap);
+    assert_eq!(
+        TokenClient::new(&f.env, &f.token).balance(&f.owner),
+        owner_bal
+    );
+    assert_eq!(
+        TokenClient::new(&f.env, &f.token).balance(&f.vault),
+        vault_bal
+    );
+}
+
+#[test]
+fn enter_rejects_scope_drift_atomically() {
+    let f = setup();
+    let client = FundingRouterClient::new(&f.env, &f.router);
+    let dig = rid(&f.env, 8);
+    let run = rid(&f.env, 9);
+    let snap = client.permission_harness(&f.permission_id).unwrap();
+    let owner_bal = TokenClient::new(&f.env, &f.token).balance(&f.owner);
+    let vault_bal = TokenClient::new(&f.env, &f.token).balance(&f.vault);
+
+    // Simulate drift between recorded scope_id and the agent's live scope_of().
+    f.env.as_contract(&f.router, || {
+        let key = DataKey::PermissionH(f.permission_id.clone());
+        let mut rec: PermissionRecordH = f.env.storage().persistent().get(&key).unwrap();
+        rec.scope_id = BytesN::from_array(&f.env, &[0xEEu8; 32]);
+        f.env.storage().persistent().set(&key, &rec);
+    });
+    let drifted_snap = client.permission_harness(&f.permission_id).unwrap();
+    assert_ne!(drifted_snap.scope_id, snap.scope_id);
+
+    f.env.mock_all_auths();
+    assert_eq!(
+        client.try_enter(&f.permission_id, &run, &0, &dig, &f.agent, &50_000_000),
+        Err(Ok(Error::from(RouterError::ScopeMismatchV3)))
+    );
+
+    // Zero state or balance changes on rejection.
+    assert!(!client.step_used(&f.permission_id, &run, &0));
+    assert_eq!(
+        client.permission_harness(&f.permission_id).unwrap(),
+        drifted_snap
+    );
     assert_eq!(
         TokenClient::new(&f.env, &f.token).balance(&f.owner),
         owner_bal
