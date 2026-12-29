@@ -51,6 +51,12 @@ const Icon = ({ name, size = 16, className = '' }) => {
         <path d="M2 12l10 5 10-5" />
       </>
     ),
+    book: (
+      <>
+        <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
+        <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+      </>
+    ),
     settings: (
       <>
         <circle cx="12" cy="12" r="3" />
@@ -394,7 +400,7 @@ const Sidebar = ({
             rel="noreferrer noopener"
             onClick={() => setMoreOpen(false)}
           >
-            <Icon name="layers" /> Docs
+            <Icon name="book" /> Docs
           </a>
           <button type="button" onClick={() => go('/prove')}>
             <Icon name="layers" /> Prove
@@ -485,6 +491,7 @@ function QuickActions({
     ...(!resetDisabled && onReset ? [{ label: 'New plan', icon: 'plus', run: onReset }] : []),
     ...(!connected ? [{ label: 'Connect wallet', icon: 'wallet', run: onConnect }] : []),
     { label: 'Settings', icon: 'settings', run: onOpenSettings || (() => navigate('/settings')) },
+    { label: 'Prove', icon: 'layers', run: () => navigate('/prove') },
     { label: 'Risks', icon: 'shield', run: () => navigate('/risks') },
     {
       label: 'Docs',

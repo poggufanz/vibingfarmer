@@ -223,13 +223,16 @@ export default function UsageSection({ session, developersRead, usageRead, read,
             <p className="annot faint">Requests per shared daily budget.</p>
           </div>
           <div>
+            <span className="developers-money-label">
+              {keyFilter === 'all' ? 'Active keys' : 'Requests/minute limit'}
+            </span>
             <span className="figure-md mono tnum">
               {keyFilter === 'all'
                 ? displayedKeys.filter((k) => k.enabled).length
                 : (displayedKeys.find((k) => k.id === keyFilter)?.rate_limit ?? 60)}
             </span>
             <p className="annot faint">
-              {keyFilter === 'all' ? 'Active keys' : 'Requests/minute limit'}
+              {keyFilter === 'all' ? 'Enabled secret keys.' : 'Enforced per key.'}
             </p>
           </div>
         </div>

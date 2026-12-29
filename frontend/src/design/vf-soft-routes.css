@@ -330,6 +330,10 @@
   gap: 0;
 }
 
+:root [data-pocket-shell] .pc-crew-persona {
+  overflow: visible;
+}
+
 :root [data-pocket-shell] .pc-crew-persona[data-lit] {
   box-shadow: 0 0 0 2px var(--pc-ink);
 }
@@ -410,8 +414,15 @@
 :root
   [data-pocket-shell]
   :is(.pc-crew-persona-state, .pc-crew-child-state)[data-tone='live']::before,
-:root [data-pocket-shell] .pc-crew-guard-state::before {
+:root [data-pocket-shell] .pc-crew-guard[data-guard-phase='armed'] .pc-crew-guard-state::before {
   background: var(--vf-live);
+}
+
+:root
+  [data-pocket-shell]
+  .pc-crew-guard:is([data-guard-phase='engaged'], [data-guard-phase='lapsed'])
+  .pc-crew-guard-state::before {
+  background: var(--pc-warning);
 }
 
 :root [data-pocket-shell] :is(.pc-crew-persona-state, .pc-crew-child-state)[data-tone='warn'] {
@@ -563,10 +574,50 @@
 }
 
 :root [data-pocket-shell] .pc-crew-child-details > summary {
-  min-height: 32px;
-  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 40px;
+  margin-inline: -10px;
+  padding: 0 10px;
+  border-radius: var(--vf-r-control);
   color: var(--pc-muted);
   font: 500 13.5px/1.3 var(--vf-font);
+  transition:
+    background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease),
+    color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .pc-crew-child-details > summary::before {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-child-details > summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-right: 1.5px solid currentcolor;
+  border-bottom: 1.5px solid currentcolor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--motion-slide, 250ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .pc-crew-child-details[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+:root [data-pocket-shell] .pc-crew-child-details > summary:hover {
+  background: var(--vf-hover);
+  color: var(--pc-ink);
+}
+
+:root [data-pocket-shell] .pc-crew-child-details > summary:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 :root [data-pocket-shell] .pc-crew-persona-empty {
@@ -608,7 +659,52 @@
 }
 
 :root [data-pocket-shell] .pc-crew-guard-clock {
-  font-size: 22px;
+  font-size: 18px;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-renew-note details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  margin-inline: -8px;
+  padding: 0 8px;
+  border-radius: var(--vf-r-control);
+  color: var(--pc-muted);
+  font: 500 13.5px/1.3 var(--vf-font);
+  cursor: pointer;
+  list-style: none;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-renew-note details > summary::-webkit-details-marker {
+  display: none;
+}
+
+:root [data-pocket-shell] .pc-crew-guard-renew-note details > summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentcolor;
+  border-bottom: 1.5px solid currentcolor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--motion-slide, 250ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .pc-crew-guard-renew-note details[open] > summary::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+:root [data-pocket-shell] .pc-crew-guard-renew-note details > summary:hover {
+  background: var(--vf-hover);
+  color: var(--pc-ink);
+}
+
+:root [data-pocket-shell] .pc-crew-guard-renew-note details > summary:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 :root [data-pocket-shell] .pc-crew-guard-line {
@@ -676,23 +772,127 @@
 }
 
 :root [data-pocket-shell] .vf-automation {
-  padding: 0 24px;
+  padding: 6px 24px;
   border-radius: var(--vf-r-card);
   background: var(--vf-surface);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--pc-line) 55%, transparent);
 }
 
+/* OpenUI Accordion disclosure: clean full-row flex trigger, rotating chevron, rounded focus ring. */
 :root [data-pocket-shell] .vf-automation > summary {
-  min-height: 56px;
-  align-content: center;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  margin-inline: -12px;
+  padding: 0 12px;
+  border-radius: var(--vf-r-control);
   color: var(--pc-ink);
-  font-weight: 550;
+  font: 550 15.5px/1.3 var(--vf-font);
   cursor: pointer;
+  list-style: none;
+  transition: background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .vf-automation > summary::-webkit-details-marker {
+  display: none;
+}
+
+:root [data-pocket-shell] .vf-automation > summary::after {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 4px;
+  border-right: 1.75px solid var(--pc-muted);
+  border-bottom: 1.75px solid var(--pc-muted);
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--motion-slide, 250ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .vf-automation[open] > summary::after {
+  border-color: var(--pc-ink);
+  transform: translateY(2px) rotate(225deg);
+}
+
+:root [data-pocket-shell] .vf-automation > summary:hover {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-shell] .vf-automation > summary:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 :root [data-pocket-shell] .vf-automation .pc-money-section {
-  padding: 4px 0 22px;
+  padding: 12px 0 18px;
+  border-top: 1px solid var(--pc-line);
+  border-radius: 0;
   background: none;
+  box-shadow: none;
+}
+
+/* HowMoneyWorks mounts here (outside .pc-my-money-route), so provide the container query
+   context for its 2x2 evidence board and the flat Soft Shell lamp tones so status dots are
+   always visible and never leave ghost blank indentation. */
+:root [data-pocket-shell] .vf-automation .pc-money-section > .pc-money-panel {
+  container-type: inline-size;
+}
+
+:root [data-pocket-shell] .vf-automation [data-tone='live'] {
+  --pc-lamp: var(--vf-live);
+}
+
+:root [data-pocket-shell] .vf-automation [data-tone='warn'] {
+  --pc-lamp: var(--pc-warning);
+}
+
+:root [data-pocket-shell] .vf-automation [data-tone='danger'] {
+  --pc-lamp: var(--pc-danger);
+}
+
+:root [data-pocket-shell] .vf-automation [data-tone='idle'] {
+  --pc-lamp: var(--pc-line-strong);
+}
+
+/* Overview Technical details drawers: align drawer titles flush with the section heading and
+   quiet the peek status pills so normal states don't wear glowing halos. */
+:root [data-pocket-shell] .pc-my-money-route .pc-money-section > .pc-tech-drawers {
+  padding: 0;
+}
+
+:root [data-pocket-shell] .pc-tech-drawers .pc-technical-details-summary {
+  margin-inline: -12px;
+  padding: 14px 12px;
+  border-radius: var(--vf-r-control);
+  transition: background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .pc-tech-drawers .pc-technical-details-summary:hover {
+  background-color: var(--vf-hover);
+}
+
+:root [data-pocket-shell] .pc-tech-drawers .pc-technical-details-summary:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-tech-drawers .pc-technical-details-summary::before {
+  border-color: transparent;
+  background-color: var(--vf-well);
+}
+
+:root [data-pocket-shell] .pc-tech-drawer-peek {
+  border-color: transparent;
+  background-color: var(--vf-well);
+  color: var(--pc-muted);
+  font-weight: 500;
+}
+
+:root [data-pocket-shell] .pc-tech-drawer-peek .pc-lamp {
   box-shadow: none;
 }
 
@@ -1098,8 +1298,79 @@
 }
 
 :root [data-pocket-shell] .pc-technical-details {
-  padding: 12px 0 0;
+  padding: 10px 0 0;
   border-top: 1px solid var(--pc-line);
+}
+
+/* OpenUI Accordion disclosure for all standard TechnicalDetails (excluding .pc-tech-drawers
+   which renders its own multi-line summary grid with a circular dial). */
+:root
+  [data-pocket-shell]
+  .pc-technical-details-summary:not(.pc-tech-drawers .pc-technical-details-summary) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 44px;
+  margin-inline: -10px;
+  padding: 0 10px;
+  border-radius: var(--vf-r-control);
+  color: var(--pc-muted);
+  font: 500 14px/1.3 var(--vf-font);
+  list-style: none;
+  transition:
+    background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease),
+    color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
+}
+
+:root
+  [data-pocket-shell]
+  .pc-technical-details-summary:not(
+    .pc-tech-drawers .pc-technical-details-summary
+  )::-webkit-details-marker {
+  display: none;
+}
+
+:root
+  [data-pocket-shell]
+  .pc-technical-details-summary:not(.pc-tech-drawers .pc-technical-details-summary)::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-right: 1.5px solid currentcolor;
+  border-bottom: 1.5px solid currentcolor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--motion-slide, 250ms) var(--motion-ease, ease);
+}
+
+:root
+  [data-pocket-shell]
+  .pc-technical-details[open]
+  > .pc-technical-details-summary:not(.pc-tech-drawers .pc-technical-details-summary)::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+:root
+  [data-pocket-shell]
+  .pc-technical-details-summary:not(.pc-tech-drawers .pc-technical-details-summary):hover {
+  background: var(--vf-hover);
+  color: var(--pc-ink);
+}
+
+:root
+  [data-pocket-shell]
+  .pc-technical-details-summary:not(.pc-tech-drawers .pc-technical-details-summary):focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .pc-fact-dot,
+:root [data-pocket-shell] .pc-vault-advisor-status > span {
+  box-shadow: none;
+  outline: none;
 }
 
 :root [data-pocket-shell] :is(.pc-tech-ledger, .pc-tech-agent, .pc-technical-details dl) {
@@ -1275,11 +1546,18 @@
   padding: 0 20px;
   border: 0;
   border-radius: 999px;
-  background: var(--vf-well);
+  background: var(--vf-btn-secondary);
   background-image: none;
   box-shadow: none;
   color: var(--pc-ink);
   font: 600 14.5px/1 var(--vf-font);
+  cursor: pointer;
+}
+
+:root
+  [data-pocket-shell]
+  :is(.history-action, .history-page-btn, .history-clear):hover:not(:disabled) {
+  background: var(--vf-btn-secondary-hover);
 }
 
 :root [data-pocket-shell] .history-empty-action .history-action {
@@ -1287,17 +1565,51 @@
   color: var(--pc-harvest-ink);
 }
 
+:root [data-pocket-shell] .history-empty-action .history-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pc-harvest) 88%, var(--pc-ink));
+}
+
 :root [data-pocket-shell] .history-source {
   border-top: 1px solid var(--pc-line);
+  background: none;
 }
 
 :root [data-pocket-shell] .history-source-summary {
   min-height: 52px;
   padding: 0 24px;
   border: 0;
+  border-radius: 0;
   background: none;
   background-image: none;
   box-shadow: none;
+  transition: background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .history-source-summary:hover {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-shell] .history-source-summary:focus-visible {
+  border-radius: var(--vf-r-control);
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -3px;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .history-source-body {
+  margin: 0;
+  padding: 4px 24px 22px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .history-source .network-route-facts > span {
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--vf-well);
 }
 
 :root [data-pocket-shell] :is(.tx-row, .hist-card) {
@@ -1387,12 +1699,9 @@
   text-underline-offset: 3px;
 }
 
-:root [data-pocket-shell] :is(.pc-crew-tx, .pc-technical-details-summary) {
+:root [data-pocket-shell] .pc-crew-tx {
   min-height: 24px;
   align-content: center;
-}
-
-:root [data-pocket-shell] .pc-crew-tx {
   display: inline-block;
 }
 

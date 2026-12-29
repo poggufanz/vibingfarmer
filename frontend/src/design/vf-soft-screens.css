@@ -230,9 +230,10 @@
 }
 
 .vf-commands [role='listbox'] {
-  max-height: min(420px, 56vh);
-  padding: 10px;
+  max-height: min(580px, 72vh);
+  padding: 10px 10px 14px;
   overflow: auto;
+  scroll-padding-bottom: 14px;
 }
 
 .vf-commands [role='option'] {
@@ -245,6 +246,7 @@
   color: var(--pc-ink);
   font-size: 15.5px;
   cursor: pointer;
+  transition: background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
 }
 
 .vf-commands [role='option'] svg {
@@ -401,20 +403,25 @@
   padding: 0 20px;
   border: 0;
   border-radius: 999px;
-  background: var(--vf-well);
+  background: var(--vf-btn-secondary);
   background-image: none;
   box-shadow: none;
   color: var(--pc-ink);
   font: 600 14.5px/1 var(--vf-font);
+  cursor: pointer;
 }
 
 :root[data-theme] .pc-settings-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--vf-well) 90%, var(--pc-ink));
+  background: var(--vf-btn-secondary-hover);
 }
 
 :root[data-theme] .pc-settings-button--danger {
   background: var(--vf-danger-soft);
   color: var(--pc-danger);
+}
+
+:root[data-theme] .pc-settings-button--danger:hover:not(:disabled) {
+  background: var(--vf-btn-danger-hover);
 }
 
 :root[data-theme] .pc-settings-dials > .pc-settings-row {
@@ -425,6 +432,15 @@
   box-shadow: none;
 }
 
+:root[data-theme] .pc-settings-dials .pc-settings-number-group {
+  padding: 0 12px 0 4px;
+}
+
+:root[data-theme] .pc-settings-dials .pc-settings-number {
+  padding: 0 6px 0 10px;
+  text-align: left;
+}
+
 :root[data-theme] :is(.pc-settings-number-group, .pc-settings-api-input, .pc-settings-text-input) {
   border: 0;
   border-radius: var(--vf-r-control);
@@ -432,17 +448,61 @@
   box-shadow: none;
 }
 
-:root[data-theme] .pc-settings :is(.pc-settings-radio, .pc-settings-check) {
+:root[data-theme] .pc-settings-note {
+  padding: 12px 14px;
+  border: 0;
+  border-radius: var(--vf-r-control);
+  background: var(--vf-inner);
+  box-shadow: none;
+}
+
+:root[data-theme] .pc-settings .pc-settings-radio {
   border: 0;
   border-radius: var(--vf-r-control);
   background: var(--vf-inner);
   background-image: none;
   box-shadow: none;
+  cursor: pointer;
+}
+
+:root[data-theme] .pc-settings .pc-settings-radio:hover:not(.sel) {
+  background: var(--vf-well);
 }
 
 :root[data-theme] .pc-settings .pc-settings-radio.sel {
   background: var(--vf-lime-soft);
   box-shadow: inset 0 0 0 2px var(--vf-live);
+}
+
+/* Alert severity checks: clean divider-separated rows inside the card — no stacked rounded
+   slabs with colliding corners or zero left padding. */
+:root[data-theme] .pc-settings .pc-settings-check {
+  width: calc(100% + 20px);
+  min-height: 44px;
+  margin-inline: -10px;
+  padding: 10px;
+  border: 0;
+  border-radius: var(--vf-r-control);
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+:root[data-theme] .pc-settings .pc-settings-check + .pc-settings-check {
+  border-top: 1px solid var(--pc-line);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+:root[data-theme] .pc-settings .pc-settings-check:hover {
+  background: var(--vf-hover);
+}
+
+:root[data-theme] .pc-settings .pc-settings-check:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 :root[data-theme] .pc-settings-chip {
@@ -492,7 +552,7 @@
   font: 550 15px/1.4 var(--vf-font);
 }
 
-:root[data-theme] :is(.pc-risks-guard, .pc-risks-scope-list li, .pc-risks-audit-body) {
+:root[data-theme] :is(.pc-risks-guard, .pc-risks-scope-list li) {
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -506,12 +566,28 @@
   border-radius: var(--vf-r-control);
   background: var(--vf-inner);
   box-shadow: none;
+  cursor: pointer;
+}
+
+:root[data-theme] .pc-risks-ack:hover {
+  background: var(--vf-well);
 }
 
 :root[data-theme] :is(.pc-risks-tag, .pc-risks-chip, .pc-risks-index) {
   border: 0;
   background-image: none;
   box-shadow: none;
+}
+
+:root[data-theme] .pc-risks-chip {
+  padding: 4px 12px;
+  background: var(--vf-danger-soft);
+  color: var(--pc-danger);
+}
+
+:root[data-theme] .pc-risks-chip .pc-risks-lamp {
+  box-shadow: none;
+  outline: none;
 }
 
 :root[data-theme] .pc-risks-scope {
@@ -526,8 +602,24 @@
   gap: 4px 18px;
 }
 
+:root[data-theme] .pc-risks-plate-head {
+  padding: 22px 24px 16px;
+}
+
+:root[data-theme] .pc-risks-row {
+  padding: 20px 24px;
+}
+
+:root[data-theme] .pc-risks-gate .pc-risks-row {
+  padding: 16px 0;
+}
+
 :root[data-theme] .pc-risks-audit-body {
-  padding: 18px 24px 22px;
+  padding: 20px 24px 24px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }
 
 :root[data-theme] .pc-risks-index {
@@ -648,17 +740,59 @@
   padding: 0 20px;
   border: 0;
   border-radius: 999px;
-  background: var(--vf-well);
+  background: var(--vf-btn-secondary);
   background-image: none;
   box-shadow: none;
   color: var(--pc-ink);
   font: 600 15px/1 var(--vf-font);
   text-decoration: none;
+  cursor: pointer;
+}
+
+:root [data-pocket-shell] .portal .btn-ghost:hover:not(:disabled) {
+  background: var(--vf-btn-secondary-hover);
 }
 
 :root [data-pocket-shell] .portal .btn-primary {
   background: var(--pc-harvest);
   color: var(--pc-harvest-ink);
+}
+
+:root [data-pocket-shell] .portal .btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--pc-harvest) 88%, var(--pc-ink));
+}
+
+:root [data-pocket-shell] .portal :is(.btn-primary, .btn-ghost):disabled {
+  background: var(--vf-well);
+  color: var(--pc-faint);
+  cursor: not-allowed;
+}
+
+:root [data-pocket-shell] .portal .docs-scope-name,
+:root [data-pocket-shell] .portal .docs-method.is-post {
+  color: var(--vf-lime-text);
+}
+
+:root [data-pocket-shell] .portal .docs-endpoint-sum {
+  border-radius: var(--vf-r-control);
+  cursor: pointer;
+  transition: background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
+}
+
+:root [data-pocket-shell] .portal .docs-endpoint-sum:hover {
+  background: var(--vf-hover);
+}
+
+:root [data-pocket-shell] .portal .docs-endpoint-sum:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+:root [data-pocket-shell] .portal pre {
+  border: 0 !important;
+  border-radius: var(--vf-r-control) !important;
+  background: var(--vf-inner) !important;
 }
 
 :root [data-pocket-shell] .portal .action-row {
@@ -839,7 +973,9 @@
 :root [data-pocket-shell].sb-minimized [data-pocket-sidebar] .sb-item {
   align-self: center;
   justify-content: center;
-  width: 48px;
+  width: 44px;
+  height: 44px;
+  min-height: 44px;
   padding: 0;
 }
 
@@ -1257,6 +1393,31 @@
 
   :root [data-pocket-shell] .pc-settings-row {
     gap: 12px 16px;
+  }
+
+  :root [data-pocket-shell] .pc-settings-toggle-option,
+  :root [data-pocket-shell] .vf-theme button,
+  :root
+    [data-pocket-topbar]
+    .header-wallet-menu
+    .header-wallet-actions:not(.header-wallet-nav)
+    .header-wallet-action,
+  :root [data-pocket-shell] .pc-crew-child-details > summary {
+    min-height: 44px;
+  }
+
+  :root [data-pocket-shell] .pc-crew-rail-legend {
+    margin-left: 0;
+  }
+
+  :root [data-pocket-shell] :is(.pc-risks-plate-head, .pc-risks-row, .pc-risks-audit-body) {
+    padding-inline: 18px;
+  }
+
+  :root
+    [data-pocket-shell]
+    :is(.history-ledger-head, .history-body, .history-source-summary, .history-source-body) {
+    padding-inline: 18px;
   }
 
   :root[data-theme] .pc-dialog,

@@ -300,11 +300,50 @@
 }
 
 .ui-details > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   min-height: 48px;
-  align-content: center;
+  margin-inline: -10px;
+  padding: 0 10px;
+  border-radius: var(--vf-r-control);
   color: var(--pc-ink);
   font: 500 14.5px/1.4 var(--vf-font);
   cursor: pointer;
+  list-style: none;
+  transition: background-color var(--motion-hover-out, 200ms) var(--motion-ease, ease);
+}
+
+.ui-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ui-details > summary::after {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 3px;
+  border-right: 1.75px solid var(--pc-muted);
+  border-bottom: 1.75px solid var(--pc-muted);
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform var(--motion-slide, 250ms) var(--motion-ease, ease);
+}
+
+.ui-details[open] > summary::after {
+  border-color: var(--pc-ink);
+  transform: translateY(2px) rotate(225deg);
+}
+
+.ui-details > summary:hover {
+  background: var(--vf-hover);
+}
+
+.ui-details > summary:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 .ui-details > p {
