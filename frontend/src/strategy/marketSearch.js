@@ -1,13 +1,11 @@
 // marketSearch.js
-// Fetches real-time DeFi market context via Tavily before strategy generation.
-// Output is injected into Venice AI system prompt as live market intelligence.
-
+// Fetches live DeFi market context via Tavily before strategy generation and
+// converts it at the boundary into a TYPED record (newsSignal.js). Raw web prose
+// never leaves this module; failures return status 'unknown' (never calm/no-op
+// null), and the cache stores typed records only.
 import { loadSettings } from '../store/settingsStore.js'
+import { typedNewsFromSearchData, unknownNewsRecord } from './newsSignal.js'
 
-// BYOK-first: when the user pastes a Tavily key in Settings we call Tavily
-// directly from the browser with their key. Otherwise we hit the host proxy,
-// whose key lives only in the deploy env (api/search.js) — unset on a lockdown
-// deploy → 503 → null → static knowledge only (no stranger spends the host key).
 const TAVILY_DIRECT_URL = 'https://api.tavily.com/search'
 const SEARCH_PROXY_URL = '/api/search'
 const TAVILY_TIMEOUT_MS = 8000
@@ -24,7 +22,6 @@ function keyDigest(value) {
   return (hash >>> 0).toString(16)
 }
 
-// Useful for callers that need a fresh session context (and for isolated tests).
 export function clearMarketContextCache() {
   cacheGeneration += 1
   marketContextCache.clear()
@@ -32,11 +29,10 @@ export function clearMarketContextCache() {
 
 /**
  * Fetches current DeFi market context relevant to stablecoin yield farming.
- * Returns a concise summary string ready to inject into Venice AI prompt.
- * Never throws — on any failure returns null (caller uses static fallback).
- *
- * @param {'low'|'medium'|'high'} riskLevel - user's risk preference
- * @returns {Promise<string|null>} market context summary or null
+ * Returns a typed news record (or null never: failure is status 'unknown').
+ * Never throws.
+ * @param {'low'|'medium'|'high'} riskLevel
+ * @returns {Promise<object>}
  */
 export async function fetchMarketContext(riskLevel) {
   const queries = {
@@ -69,11 +65,7 @@ export async function fetchMarketContext(riskLevel) {
   if (cacheGeneration !== generation || marketContextCache.get(cacheKey) !== entry) {
     return result
   }
-  if (result === null) {
-    marketContextCache.delete(cacheKey)
-  } else {
-    marketContextCache.set(cacheKey, { value: result, timestamp: Date.now() })
-  }
+  marketContextCache.set(cacheKey, { value: result, timestamp: Date.now() })
   return result
 }
 
@@ -81,14 +73,12 @@ async function fetchMarketContextUncached(query, userKey) {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), TAVILY_TIMEOUT_MS)
 
-  // Direct Tavily takes the api_key in the JSON body; the host proxy injects its
-  // own server-side key and ignores any client-supplied one.
   const url = userKey ? TAVILY_DIRECT_URL : SEARCH_PROXY_URL
   const payload = {
     query,
-    search_depth: 'basic', // basic = faster, cheaper
-    max_results: 3, // 3 sources cukup untuk context
-    include_answer: true, // Tavily AI summary — inject langsung
+    search_depth: 'basic',
+    max_results: 3,
+    include_answer: true,
   }
   if (userKey) payload.api_key = userKey
 
@@ -104,50 +94,21 @@ async function fetchMarketContextUncached(query, userKey) {
 
     if (!res.ok) {
       console.warn('[MarketSearch] search proxy error:', res.status)
-      return null
+      return unknownNewsRecord({ now: Date.now(), reason: `http-${res.status}` })
     }
 
     const data = await res.json()
-
-    // Prefer Tavily's AI-generated answer (concise, LLM-ready)
-    // Fall back to concatenated snippets from top results
-    if (data.answer && data.answer.length > 20) {
-      return formatMarketContext(data.answer, data.results)
-    }
-
-    if (data.results?.length > 0) {
-      const snippets = data.results
-        .slice(0, 3)
-        .map((r) => `- ${r.title}: ${r.content?.slice(0, 150)}`)
-        .join('\n')
-      return formatMarketContext(snippets, data.results)
-    }
-
-    return null
+    return typedNewsFromSearchData(data, { now: Date.now(), source: 'tavily' })
   } catch (err) {
     clearTimeout(timeoutId)
     if (err.name === 'AbortError') {
-      console.warn('[MarketSearch] Tavily timeout after 8s - using static context')
+      console.warn('[MarketSearch] Tavily timeout after 8s - using unknown context')
     } else {
       console.warn('[MarketSearch] Tavily fetch failed:', err.message)
     }
-    return null
+    return unknownNewsRecord({
+      now: Date.now(),
+      reason: err.name === 'AbortError' ? 'timeout' : 'network-error',
+    })
   }
-}
-
-/**
- * Formats raw Tavily output into a clean, token-efficient context block
- * ready to inject into Venice AI system prompt.
- */
-function formatMarketContext(summary, results = []) {
-  const sources = results
-    .slice(0, 3)
-    .map((r) => r.url)
-    .filter(Boolean)
-    .join(', ')
-
-  return `## LIVE MARKET CONTEXT (fetched ${new Date().toUTCString()})
-${summary}
-${sources ? `Sources: ${sources}` : ''}
----`
 }

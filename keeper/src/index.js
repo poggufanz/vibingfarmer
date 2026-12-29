@@ -6,6 +6,7 @@
 import { readState, submit } from './chain.js';
 import { decide } from './decide.js';
 import { syncAgentIndex } from './agentIndex.js';
+import { recordPoolSnapshot } from './poolSnapshot.js';
 
 // Defaults match docs/superpowers/specs/2026-07-03-vf-autofarm-design.md §5.2/§7 and the
 // on-chain vault's own `set_limits` defaults (86400s cooldown) — all overridable via env vars
@@ -58,6 +59,14 @@ export default {
     ctx.waitUntil(
       syncAgentIndex(env).catch((err) =>
         console.log(JSON.stringify({ tick: 'agent-index-uncaught', error: String(err?.message || err) })),
+      ),
+    );
+
+    // Stage 0 pool observation recorder — same independent waitUntil discipline:
+    // its read-only RPC calls and POST failure can never affect money decisions.
+    ctx.waitUntil(
+      recordPoolSnapshot(env, { scheduledAt: controller?.scheduledTime }).catch((err) =>
+        console.log(JSON.stringify({ tick: 'pool-snapshot-uncaught', error: String(err?.message || err) })),
       ),
     );
 

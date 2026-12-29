@@ -17,6 +17,13 @@ import { loadVaultSkill } from '../skills/skillLoader.js'
 import { toBaseUnits } from '../stellar/format.js'
 import { fetchMarketContext } from './marketSearch.js'
 import { runStrategyFetchDag } from './fetchDag.js'
+import {
+  coerceTypedNews,
+  formatTypedNewsPrompt,
+  sanitizeTurbulence,
+  unknownNewsRecord,
+} from './newsSignal.js'
+import { classifyRiskAlert } from './riskAlertClassifier.js'
 import { saveStrategy, saveReasoning } from '../history/history.js'
 import { loadSettings } from '../store/settingsStore.js'
 import { hashStrategy } from './attestation.js'
@@ -234,7 +241,7 @@ export function resolveProvider({
  * user's keys instead of silently hitting the host proxy.
  * @param {{devApiKey?:string|null}} [over]
  */
-function resolveProviderFromSettings({ devApiKey = null } = {}) {
+export function resolveProviderFromSettings({ devApiKey = null } = {}) {
   const s = loadSettings()
   return resolveProvider({
     veniceApiKey: s.veniceApiKey || null,
@@ -309,9 +316,12 @@ export async function generateStrategy({
       '[ai] Strategy DAG failed/timed out - continuing with static catalog:',
       err?.message || err
     )
+    const timedOut = /exceeded/i.test(String(err?.message || ''))
     dag = {
       skill: await fallbackSkill(),
-      marketContext: null,
+      marketContext: marketContextEnabled
+        ? unknownNewsRecord({ reason: timedOut ? 'dag-timeout' : 'dag-failed' })
+        : null,
       pools: null,
       gas: null,
       positions: null,
@@ -323,7 +333,11 @@ export async function generateStrategy({
     if (dagTimer) clearTimeout(dagTimer)
   }
   const skill = dag.skill
-  const marketContext = dag.marketContext
+  const marketContext = coerceTypedNews(
+    marketContextEnabled && dag.marketContext == null
+      ? unknownNewsRecord({ reason: 'news-unavailable' })
+      : dag.marketContext
+  )
   const liveVaults = dag.pools
   console.log(
     `[Venice] strategy DAG, wall ${Math.round(dag.wallMs)}ms, nodes ${JSON.stringify(dag.timings)}`
@@ -362,9 +376,10 @@ export async function generateStrategy({
     systemPrompt +=
       '\nEntries with "chain":"base" ("venueKind":"base-custody-proxy") live on Base (bridged via CCTP, higher latency, one extra user signature). They are custody-only: no protocol yield exists behind them yet, so their `proxyTarget` name (e.g. "aave-v3") is a planned mainnet integration only, never a live position or its APY -- report expected_apy: null for them.'
   }
-  if (marketContext) {
-    systemPrompt = systemPrompt + '\n\n' + marketContext
-    console.log('[Venice] Market context injected from Tavily')
+  const typedNewsPrompt = formatTypedNewsPrompt(marketContext)
+  if (typedNewsPrompt) {
+    systemPrompt = systemPrompt + '\n\n' + typedNewsPrompt
+    console.log('[Venice] Typed market context injected')
   } else {
     console.log('[Venice] No market context - using static knowledge only')
   }
@@ -770,54 +785,17 @@ export function validateStrategyResponse(response, vaultData = VAULT_CATALOG) {
 }
 
 /**
- * Classify whether a security search result is a real threat to deposited funds.
- * Uses the default server-side AI proxy (no auth) so the background agent needs no keys.
- * Fail-safe: returns 'none' on any error — never alarms the user on a classification failure.
- * @param {string} searchAnswer - Tavily answer/summary text
- * @param {string} protocol - protocol name (e.g. 'morpho-blue')
- * @returns {Promise<'high'|'medium'|'low'|'none'>}
+ * Isolated risk-alert classifier. Raw web text may be passed as untrusted data
+ * to this dedicated classifier only (never to the planner, council, storage,
+ * or UI); the returned closed enum is high|medium|low|none|unknown. Model
+ * failure or invalid output is always 'unknown'.
+ * @param {string|object} input raw search sentence or Tavily-shaped response
+ * @param {string} protocol
+ * @returns {Promise<'high'|'medium'|'low'|'none'|'unknown'>}
  */
-export async function classifyRisk(searchAnswer, protocol) {
-  if (!searchAnswer || searchAnswer.length < 20) return 'none'
-
-  const provider = resolveProviderFromSettings() // BYOK key if set, else host proxy → fallback
-  const messages = [
-    {
-      role: 'system',
-      content:
-        'You are a DeFi security analyst. Respond ONLY with JSON: {"severity":"high|medium|low|none"}.',
-    },
-    {
-      role: 'user',
-      content: `Search result about ${protocol}:
-"${searchAnswer}"
-
-Classify the threat level for a user with funds deposited in ${protocol}:
-- high: active exploit, hack, or depeg happening now
-- medium: vulnerability disclosed, governance concern, unusual activity
-- low: minor concern, old news, speculation
-- none: no real threat, positive news, or irrelevant`,
-    },
-  ]
-
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), VENICE_TIMEOUT_MS)
-  try {
-    const content = await callChatCompletions(
-      provider.url,
-      provider.model,
-      provider.headers,
-      messages,
-      provider.isVenice,
-      controller.signal
-    )
-    const word = String(JSON.parse(content).severity || '').toLowerCase()
-    return ['high', 'medium', 'low', 'none'].includes(word) ? word : 'none'
-  } catch {
-    return 'none'
-  } finally {
-    clearTimeout(timeout)
-  }
+export async function classifyRisk(input, protocol) {
+  const provider = resolveProviderFromSettings()
+  return classifyRiskAlert({ input, protocol, provider, fetchImpl: fetch })
 }
 
 /**
@@ -838,7 +816,7 @@ export async function resolveCouncilConflict(verdicts, market) {
     },
     {
       role: 'user',
-      content: `Market regime: ${market?.turbulence || 'unknown'}.
+      content: `Market regime: ${market?.turbulence ? sanitizeTurbulence(market.turbulence) : 'unknown'}.
 Specialist verdicts:
 ${verdicts.map((v) => `- ${v.role}: ${v.signal} (conf ${v.confidence}) concerns: ${(v.concerns || []).join('; ') || 'none'}`).join('\n')}
 

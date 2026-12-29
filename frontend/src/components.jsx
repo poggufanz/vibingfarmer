@@ -328,6 +328,17 @@ const Sidebar = ({
         <button
           type="button"
           className="sb-item sb-secondary"
+          data-tip="Prove"
+          aria-label="Prove"
+          aria-current={activePath === '/prove' ? 'page' : undefined}
+          onClick={() => go('/prove')}
+        >
+          <SolidIcon name="receipt" size={18} />
+          <span className="sb-label">Prove</span>
+        </button>
+        <button
+          type="button"
+          className="sb-item sb-secondary"
           data-tip="Risks"
           aria-label="Risks"
           aria-current={activePath === '/risks' ? 'page' : undefined}
@@ -385,6 +396,9 @@ const Sidebar = ({
           >
             <Icon name="layers" /> Docs
           </a>
+          <button type="button" onClick={() => go('/prove')}>
+            <Icon name="layers" /> Prove
+          </button>
           <button type="button" onClick={() => go('/risks')}>
             <Icon name="shield" /> Risks
           </button>

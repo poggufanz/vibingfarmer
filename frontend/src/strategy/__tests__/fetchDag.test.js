@@ -128,10 +128,23 @@ describe('runFetchDag', () => {
   })
 })
 
+const typedNews = {
+  schema: 'vf.news/1',
+  status: 'known',
+  source: 'tavily',
+  fetchedAt: '2026-01-01T00:00:00.000Z',
+  riskType: 'volatility',
+  severity: 'low',
+  turbulence: 'elevated',
+  signals: ['volatil'],
+  sourceCount: 1,
+  sources: [],
+}
+
 describe('runStrategyFetchDag', () => {
   const deps = {
     loadVaultSkill: async () => ({ content: 'SKILL', source: 'default' }),
-    fetchMarketContext: async () => 'yields stable',
+    fetchMarketContext: async () => typedNews,
   }
 
   it('gathers all nodes and derives signals from market + gas', async () => {
@@ -145,9 +158,10 @@ describe('runStrategyFetchDag', () => {
     expect(out.pools).toEqual([{ address: '0xV', apy: 5 }])
     expect(out.gas.level).toBe('high')
     expect(out.positions).toEqual({ '0xV': { balance: '1000000' } })
-    expect(out.marketContext).toBe('yields stable')
-    // signals = deriveSignals('yields stable', { level:'high' }) -> elevated + gas-spike
+    expect(out.marketContext).toBe(typedNews)
+    // signals = deriveSignals(typedNews, { level:'high' }) -> elevated + gas-spike
     expect(out.signals.turbulence).toBe('elevated')
+    expect(out.signals.signals).toEqual(['volatil', 'gas-spike'])
     expect(out.signals.signals).toContain('gas-spike')
     expect(typeof out.wallMs).toBe('number')
   })
@@ -163,5 +177,41 @@ describe('runStrategyFetchDag', () => {
     expect(out.pools).toBeNull()
     expect(out.positions).toBeNull()
     expect(out.marketContext).toBeNull()
+  })
+
+  it('keeps enabled market failure as unknown typed news and unknown signals (never calm)', async () => {
+    const out = await runStrategyFetchDag({
+      riskLevel: 'low',
+      address: null,
+      useStaticVaults: true,
+      marketContextEnabled: true,
+      loadVaultSkill: async () => ({ content: 'SKILL', source: 'default' }),
+      fetchMarketContext: async () => {
+        throw new Error('market timeout')
+      },
+    })
+    expect(out.marketContext).toMatchObject({
+      schema: 'vf.news/1',
+      status: 'unknown',
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    })
+    expect(out.signals.turbulence).toBe('unknown')
+    expect(out.signals.signals).toContain('news-unavailable')
+  })
+
+  it('keeps disabled market context null and calm-only gas signals', async () => {
+    const out = await runStrategyFetchDag({
+      riskLevel: 'low',
+      address: null,
+      useStaticVaults: true,
+      marketContextEnabled: false,
+      loadVaultSkill: async () => ({ content: 'SKILL', source: 'default' }),
+      fetchMarketContext: async () => {
+        throw new Error('must not be called')
+      },
+    })
+    expect(out.marketContext).toBeNull()
+    expect(out.signals.turbulence).toBe('elevated') // mocked gas is high; no invented calm news veto
   })
 })

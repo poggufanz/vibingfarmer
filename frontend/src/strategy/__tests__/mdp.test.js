@@ -1,6 +1,34 @@
 import { describe, it, expect } from 'vitest'
 import { normalizeRisk, deriveTurbulence, deriveSignals, buildStrategyState } from '../mdp.js'
 
+const typedNews = (over = {}) => ({
+  schema: 'vf.news/1',
+  status: 'known',
+  source: 'tavily',
+  fetchedAt: '2026-01-01T00:00:00.000Z',
+  riskType: 'none',
+  severity: 'none',
+  turbulence: 'calm',
+  signals: [],
+  sourceCount: 1,
+  sources: [],
+  ...over,
+})
+const newsTurbulent = typedNews({
+  riskType: 'exploit',
+  severity: 'high',
+  turbulence: 'turbulent',
+  signals: ['exploit', 'drain'],
+})
+const newsElevated = typedNews({
+  riskType: 'volatility',
+  severity: 'low',
+  turbulence: 'elevated',
+  signals: ['volatil'],
+})
+const newsCalm = typedNews()
+const rawNews = 'yields stable'
+
 describe('normalizeRisk', () => {
   it('maps the app-internal "med" to "medium"', () => {
     expect(normalizeRisk('med')).toBe('medium')
@@ -16,17 +44,32 @@ describe('normalizeRisk', () => {
 })
 
 describe('deriveTurbulence (FinRL turbulence-index analog)', () => {
-  it('returns calm for empty/benign context', () => {
+  it('returns calm only when news is disabled, and unknown for legacy raw text', () => {
     expect(deriveTurbulence(null).turbulence).toBe('calm')
-    expect(deriveTurbulence('yields stable and healthy').turbulence).toBe('calm')
+    expect(deriveTurbulence(newsCalm).turbulence).toBe('calm')
+    expect(deriveTurbulence(rawNews)).toEqual({
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    })
   })
-  it('flags turbulent on exploit/hack/depeg keywords', () => {
-    const r = deriveTurbulence('A major exploit drained the pool today')
+  it('flags turbulent from typed risk fields/signals', () => {
+    const r = deriveTurbulence(newsTurbulent)
     expect(r.turbulence).toBe('turbulent')
-    expect(r.signals).toContain('exploit')
+    expect(r.signals).toEqual(['exploit', 'drain'])
   })
-  it('flags elevated on volatility/caution keywords', () => {
-    expect(deriveTurbulence('markets are volatile, yields compressing').turbulence).toBe('elevated')
+  it('flags elevated from a typed record', () => {
+    expect(deriveTurbulence(newsElevated).turbulence).toBe('elevated')
+  })
+  it('treats unreadable/failed news as unknown, never calm', () => {
+    const failed = typedNews({
+      status: 'unknown',
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    })
+    expect(deriveTurbulence(failed)).toEqual({
+      turbulence: 'unknown',
+      signals: ['news-unavailable'],
+    })
   })
 })
 
@@ -57,7 +100,7 @@ describe('buildStrategyState', () => {
       riskLevel: 'med',
       numVaults: 2,
       vaultData,
-      marketContext: 'volatile markets',
+      marketContext: newsElevated,
     })
     expect(s.capital.amountUsdc).toBe(5000)
     expect(s.profile.riskLevel).toBe('medium')
@@ -122,10 +165,10 @@ describe('riskCeiling', () => {
     expect(riskCeiling(stateWith('low', null))).toBe('low')
   })
   it('a turbulent market forces the ceiling down to low', () => {
-    expect(riskCeiling(stateWith('high', 'exploit drained the pool'))).toBe('low')
+    expect(riskCeiling(stateWith('high', newsTurbulent))).toBe('low')
   })
   it('an elevated market caps a high-risk profile at medium', () => {
-    expect(riskCeiling(stateWith('high', 'volatile, yields compressing'))).toBe('medium')
+    expect(riskCeiling(stateWith('high', newsElevated))).toBe('medium')
   })
 })
 
@@ -233,7 +276,7 @@ describe('scoreReward (projected reward)', () => {
       riskLevel: 'high',
       numVaults: 1,
       vaultData: UNIVERSE,
-      marketContext: 'exploit drained pool',
+      marketContext: newsTurbulent,
     })
     const alloc = [
       { address: '0xCCC', allocation: 1, expected_apy: 9.4, risk_tier: 'high', drawdown: -6.5 },
@@ -323,28 +366,34 @@ describe('realizedReward (closes the RL loop from memory)', () => {
   })
 })
 
-describe('deriveSignals (market context + on-chain gas)', () => {
-  it('returns calm with no signals when market is benign and gas normal', () => {
-    const r = deriveSignals('yields stable', { level: 'normal', gwei: 10 })
+describe('deriveSignals (typed market context + on-chain gas)', () => {
+  it('returns calm with no signals when typed news is calm and gas normal', () => {
+    const r = deriveSignals(newsCalm, { level: 'normal', gwei: 10 })
     expect(r.turbulence).toBe('calm')
     expect(r.signals).toEqual([])
   })
 
   it('adds a gas-spike signal and bumps calm -> elevated on high gas', () => {
-    const r = deriveSignals('yields stable', { level: 'high', gwei: 95 })
+    const r = deriveSignals(newsCalm, { level: 'high', gwei: 95 })
     expect(r.turbulence).toBe('elevated')
     expect(r.signals).toContain('gas-spike')
   })
 
-  it('keeps turbulent from market context even when gas is high', () => {
-    const r = deriveSignals('exploit drained the pool', { level: 'high', gwei: 95 })
+  it('keeps turbulent from typed market context even when gas is high', () => {
+    const r = deriveSignals(newsTurbulent, { level: 'high', gwei: 95 })
     expect(r.turbulence).toBe('turbulent')
     expect(r.signals).toContain('exploit')
     expect(r.signals).toContain('gas-spike')
   })
 
+  it('keeps unknown dominant and never lets high gas turn unknown into calm', () => {
+    const r = deriveSignals(rawNews, { level: 'high', gwei: 95 })
+    expect(r.turbulence).toBe('unknown')
+    expect(r.signals).toEqual(['news-unavailable', 'gas-spike'])
+  })
+
   it('tolerates a null gas snapshot (chain read failed)', () => {
-    const r = deriveSignals('markets volatile', null)
+    const r = deriveSignals(newsElevated, null)
     expect(r.turbulence).toBe('elevated')
     expect(r.signals).not.toContain('gas-spike')
   })
@@ -357,7 +406,7 @@ describe('buildStrategyState gas awareness', () => {
       riskLevel: 'high',
       numVaults: 2,
       vaultData: [],
-      marketContext: 'markets calm',
+      marketContext: newsCalm,
       positions: {},
       gas: { level: 'high', gwei: 120 },
     })
@@ -369,7 +418,7 @@ describe('buildStrategyState gas awareness', () => {
       riskLevel: 'high',
       numVaults: 2,
       vaultData: [],
-      marketContext: 'markets calm',
+      marketContext: newsCalm,
       positions: {},
     })
     expect(state.market.signals).not.toContain('gas-spike')

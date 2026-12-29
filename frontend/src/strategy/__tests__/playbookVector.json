@@ -1,0 +1,58 @@
+{
+  "playbook": {
+    "schema": "vf.playbook/1",
+    "name": "Enter slowly, exit quickly",
+    "goal": "USDC lending yield with liquidity kept safe",
+    "limits": {
+      "maxTrancheBps": 1000,
+      "minIntervalSeconds": 86400,
+      "maxPoolUtilizationBps": 8500,
+      "maxEvidenceAgeSeconds": 900
+    },
+    "ladder": [
+      {
+        "capBps": 1000,
+        "minRuns": 0,
+        "minAgeSeconds": 0
+      },
+      {
+        "capBps": 4000,
+        "minRuns": 3,
+        "minAgeSeconds": 259200
+      },
+      {
+        "capBps": 10000,
+        "minRuns": 10,
+        "minAgeSeconds": 1209600
+      }
+    ],
+    "exitRules": [
+      {
+        "id": "pool-crowded",
+        "when": {
+          "field": "utilizationBps",
+          "op": ">=",
+          "value": 9500
+        },
+        "action": "exit_all"
+      },
+      {
+        "id": "oracle-diverged",
+        "when": {
+          "field": "oracleDivergenceBps",
+          "op": ">=",
+          "value": 2500
+        },
+        "action": "exit_all"
+      }
+    ],
+    "guidance": "Delay entry if pool utilization rises on the last three readings.",
+    "failurePolicy": {
+      "missingEvidence": "hold",
+      "modelUnavailable": "hold"
+    }
+  },
+  "compilerVersion": "vf.playbook.compiler/1",
+  "canonical": "{\"compilerVersion\":\"vf.playbook.compiler/1\",\"playbook\":{\"exitRules\":[{\"action\":\"exit_all\",\"id\":\"pool-crowded\",\"when\":{\"field\":\"utilizationBps\",\"op\":\">=\",\"value\":9500}},{\"action\":\"exit_all\",\"id\":\"oracle-diverged\",\"when\":{\"field\":\"oracleDivergenceBps\",\"op\":\">=\",\"value\":2500}}],\"failurePolicy\":{\"missingEvidence\":\"hold\",\"modelUnavailable\":\"hold\"},\"goal\":\"USDC lending yield with liquidity kept safe\",\"guidance\":\"Delay entry if pool utilization rises on the last three readings.\",\"ladder\":[{\"capBps\":1000,\"minAgeSeconds\":0,\"minRuns\":0},{\"capBps\":4000,\"minAgeSeconds\":259200,\"minRuns\":3},{\"capBps\":10000,\"minAgeSeconds\":1209600,\"minRuns\":10}],\"limits\":{\"maxEvidenceAgeSeconds\":900,\"maxPoolUtilizationBps\":8500,\"maxTrancheBps\":1000,\"minIntervalSeconds\":86400},\"name\":\"Enter slowly, exit quickly\",\"schema\":\"vf.playbook/1\"}}",
+  "digest": "44b40d59077ee7621c820eacac88d2d02a35cb9b9bae2a0519b893d3899ad816"
+}

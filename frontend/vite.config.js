@@ -12,6 +12,7 @@ import onrampSessionProxy from './api/onramp-session.js'
 import vfCrossProxy from './api/vf-cross.js'
 import { withJsonBody } from './api/_viteAdapter.js'
 import agentIndexViteUnavailable from './api/agent-index-vite-unavailable.js'
+import harnessRoute from './api/harness.js'
 
 const vfCrossViteProxy = withJsonBody(vfCrossProxy)
 const vfViteProxy = withJsonBody(vfRouter)
@@ -20,6 +21,7 @@ const searchViteProxy = withJsonBody(searchProxy)
 const stellarRelayViteProxy = withJsonBody(stellarRelayProxy)
 const faucetViteProxy = withJsonBody(faucetProxy)
 const onrampSessionViteProxy = withJsonBody(onrampSessionProxy)
+const harnessViteProxy = withJsonBody(harnessRoute)
 
 // Connect strips the mounted `/api/agent-index` prefix before invoking this middleware. The
 // browser imports the pure recovery decision module at `/api/agent-index/recovery.js`, so allow
@@ -80,6 +82,7 @@ export default defineConfig(({ mode }) => {
   if (env.STELLAR_NETWORK_PASSPHRASE)
     process.env.STELLAR_NETWORK_PASSPHRASE = env.STELLAR_NETWORK_PASSPHRASE
   if (env.SOROBAN_VAULT_ADDRESS) process.env.SOROBAN_VAULT_ADDRESS = env.SOROBAN_VAULT_ADDRESS
+  if (env.SOROBAN_POOL_ADDRESSES) process.env.SOROBAN_POOL_ADDRESSES = env.SOROBAN_POOL_ADDRESSES
   if (env.VF_FAUCET_SECRET) process.env.VF_FAUCET_SECRET = env.VF_FAUCET_SECRET
   if (env.SOROBAN_TOKEN_ADDRESS) process.env.SOROBAN_TOKEN_ADDRESS = env.SOROBAN_TOKEN_ADDRESS
   if (env.SOROBAN_AGENT_ALLOWLIST) process.env.SOROBAN_AGENT_ALLOWLIST = env.SOROBAN_AGENT_ALLOWLIST
@@ -123,6 +126,7 @@ export default defineConfig(({ mode }) => {
       if (devApiTarget) return
       s.middlewares.use('/api/vf-cross', vfCrossViteProxy)
       s.middlewares.use('/api/agent-index', agentIndexViteUnavailableMiddleware)
+      s.middlewares.use('/api/harness', harnessViteProxy)
       s.middlewares.use('/api/vf', vfViteProxy)
       s.middlewares.use('/api/ai', aiViteProxy)
       s.middlewares.use('/api/search', searchViteProxy)
@@ -133,6 +137,7 @@ export default defineConfig(({ mode }) => {
     configurePreviewServer(s) {
       s.middlewares.use('/api/vf-cross', vfCrossViteProxy)
       s.middlewares.use('/api/agent-index', agentIndexViteUnavailableMiddleware)
+      s.middlewares.use('/api/harness', harnessViteProxy)
       s.middlewares.use('/api/vf', vfViteProxy)
       s.middlewares.use('/api/ai', aiViteProxy)
       s.middlewares.use('/api/search', searchViteProxy)

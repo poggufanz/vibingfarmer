@@ -6,6 +6,48 @@
 // All collaborators injected → pure orchestration, no React/network here.
 
 /**
+ * Normalize what execute() returned into an execution FACT. null/undefined,
+ * empty strings, explicit failures and non-executed results are never reported
+ * as success. A tx hash is only 'submitted', not proof of decision value.
+ */
+export function executionFromResult(result) {
+  if (result == null) return { status: 'not_executed', txHash: null }
+  if (typeof result === 'string') {
+    return result.trim()
+      ? { status: 'submitted', txHash: result }
+      : { status: 'not_executed', txHash: null }
+  }
+  if (typeof result !== 'object' || Array.isArray(result)) {
+    return { status: 'not_executed', txHash: null }
+  }
+  const txHash = typeof result.txHash === 'string' && result.txHash ? result.txHash : null
+  if (result.status === 'not_executed') return { status: 'not_executed', txHash: null }
+  const rawError = result.error
+  const errorText =
+    typeof rawError === 'string'
+      ? rawError.trim()
+      : typeof rawError?.message === 'string'
+        ? rawError.message.trim()
+        : ''
+  const hasError = rawError != null && rawError !== false && rawError !== ''
+  if (
+    result.status === 'failed' ||
+    result.success === false ||
+    result.ok === false ||
+    result.executed === false ||
+    hasError
+  ) {
+    const error = errorText || (typeof rawError === 'string' ? rawError : null)
+    return { status: 'failed', txHash, ...(error ? { error } : {}) }
+  }
+  if (result.status === 'confirmed' && txHash) return { status: 'confirmed', txHash }
+  if (result.status === 'submitted' || txHash || result.executed === true) {
+    return { status: 'submitted', txHash }
+  }
+  return { status: 'not_executed', txHash: null }
+}
+
+/**
  * @param {Object} deps
  * @param {() => Promise<Object>} deps.getState                                        // mdp StrategyState
  * @param {(proposed:Array, state:Object) => {allocations:Array, violations:string[]}} deps.runGates
@@ -140,53 +182,80 @@ export function createMonitorLoop({
         return
       }
 
-      // keep → execute, then reflect on the real outcome (ACE).
+      // keep → execute. Execution facts are stored separately from the decision
+      // verdict; reflect only ever reacts to a future measured decision value.
+      record({ cycle, idea, state, verdict: v })
+      let execution
       try {
-        record({ cycle, idea, state, verdict: v })
         phase('execute')
-        const txHash = await execute(idea, allocations)
-        phase('reflect')
-        reflect({ verdict: 'keep', citedRules: v.citedRules, outcome: 'success' })
-        journal.saveCycle({
-          cycle,
-          phase: 'execute',
-          verdict: 'keep',
-          score:
-            projectedReward.projection?.state === 'unavailable'
-              ? null
-              : projectedReward.riskAdjustedScore,
-          confidence: v.confidence,
-          citedRules: v.citedRules,
-          txHash,
-          turbulence: state.market.turbulence,
-        })
-        if (v.resolvedBy === 'ai-conflict')
-          grow({
-            role: v.citedRules[0]?.split('-')[0] || 'yield',
-            outcome: 'success',
-            resolvedBy: v.resolvedBy,
-            citedRules: v.citedRules,
-            reason: v.reason,
-            turbulence: state.market.turbulence,
-          })
+        const rawResult = await execute(idea, allocations)
+        execution = executionFromResult(rawResult)
       } catch (execErr) {
-        reflect({ verdict: 'keep', citedRules: v.citedRules, outcome: 'failure' })
+        execution = {
+          status: 'failed',
+          txHash: null,
+          error: execErr?.message || String(execErr),
+        }
+        try {
+          reflect({ verdict: 'keep', citedRules: v.citedRules, execution })
+        } catch {
+          /* reflector is best-effort; execution fact stands */
+        }
         journal.saveCycle({
           cycle,
           phase: 'crash',
           verdict: 'crash',
-          error: execErr?.message || String(execErr),
+          error: execution.error,
+          execution,
           citedRules: v.citedRules,
         })
         grow({
           role: v.citedRules[0]?.split('-')[0] || 'yield',
           outcome: 'failure',
+          executionStatus: 'failed',
           resolvedBy: v.resolvedBy,
           citedRules: v.citedRules,
-          reason: execErr?.message || String(execErr),
+          reason: execution.error,
           turbulence: state.market.turbulence,
         })
+        return
       }
+      // A failure while recording/reflecting must not rewrite what execute did.
+      phase('reflect')
+      try {
+        reflect({ verdict: 'keep', citedRules: v.citedRules, execution })
+      } catch {
+        /* reflector is best-effort; execution fact stands */
+      }
+      journal.saveCycle({
+        cycle,
+        phase: 'execute',
+        verdict: 'keep',
+        score:
+          projectedReward.projection?.state === 'unavailable'
+            ? null
+            : projectedReward.riskAdjustedScore,
+        confidence: v.confidence,
+        citedRules: v.citedRules,
+        txHash: execution.txHash,
+        execution,
+        turbulence: state.market.turbulence,
+      })
+      if (v.resolvedBy === 'ai-conflict')
+        grow({
+          role: v.citedRules[0]?.split('-')[0] || 'yield',
+          outcome:
+            execution.status === 'failed'
+              ? 'failure'
+              : execution.status === 'not_executed'
+                ? 'not_executed'
+                : 'executed',
+          executionStatus: execution.status,
+          resolvedBy: v.resolvedBy,
+          citedRules: v.citedRules,
+          reason: v.reason,
+          turbulence: state.market.turbulence,
+        })
     } catch (err) {
       // Crash recovery — autoresearch logs the crash and moves on. The loop lives.
       journal.saveCycle({

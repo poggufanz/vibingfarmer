@@ -306,15 +306,136 @@ describe('backgroundAgent.worker', () => {
     expect(scans).toHaveLength(1)
     expect(scans[0].payload).toMatchObject({
       protocol: 'aave-v3',
-      searchAnswer: 'reported exploit exposure needs review',
       source: 'tavily',
+      news: {
+        schema: 'vf.news/1',
+        status: 'known',
+        riskType: 'exploit',
+        severity: 'high',
+        turbulence: 'turbulent',
+      },
     })
+    expect(JSON.stringify(scans[0].payload)).not.toContain('reported exploit exposure')
+    expect(scans[0].payload).not.toHaveProperty('searchAnswer')
     expect(
       posted.some((m) => m.type === 'RISK_SCAN_RESULT' && m.payload.protocol === 'blend-usdc')
     ).toBe(false)
     expect(posted.some((m) => m.type === 'MONITOR_ERROR' && m.payload.monitor === 'risk')).toBe(
       true
     )
+  })
+
+  it('calls the isolated classifier with untrusted raw text only in its user message and never leaks canary to payload/URLs/logs', async () => {
+    const CANARY = 'CANARY_RAW_SEARCH_7f2a9'
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('yields.llama.fi'))
+        return { ok: true, json: async () => ({ data: [] }) }
+      if (String(url).includes('/api/search')) {
+        return {
+          ok: true,
+          json: async () => ({
+            answer: `No exploit or hack of Blend has been reported. ${CANARY}`,
+            results: [
+              {
+                title: `Title ${CANARY}`,
+                content: `Body ${CANARY}`,
+                url: 'https://example.test/news',
+              },
+            ],
+          }),
+        }
+      }
+      if (String(url).includes('/api/ai')) {
+        return {
+          ok: true,
+          json: async () => ({ choices: [{ message: { content: '{"severity":"none"}' } }] }),
+        }
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    })
+    const { fakeSelf, posted } = await loadWorker()
+    fakeSelf.onmessage({
+      data: {
+        type: 'INIT',
+        payload: {
+          userAddress: 'GOWNER',
+          activeVaults: [{ name: 'Autofarm', address: 'CVAULT', protocol: 'blend-usdc' }],
+          thresholds: {},
+        },
+      },
+    })
+    for (let i = 0; i < 6; i += 1) await flush()
+    fakeSelf.onmessage({ data: { type: 'STOP' } })
+
+    const calls = global.fetch.mock.calls
+    const searchCall = calls.find(([url]) => String(url).includes('/api/search'))
+    const classifierCall = calls.find(([url]) => String(url).includes('/api/ai'))
+    expect(searchCall).toBeTruthy()
+    expect(classifierCall).toBeTruthy()
+    expect(String(searchCall[0])).not.toContain(CANARY)
+    expect(JSON.stringify(searchCall[1])).not.toContain(CANARY)
+    expect(String(classifierCall[0])).not.toContain(CANARY)
+    const body = JSON.parse(classifierCall[1].body)
+    expect(body).not.toHaveProperty('tools')
+    expect(body).not.toHaveProperty('tool_choice')
+    expect(body.messages[0].role).toBe('system')
+    expect(body.messages[0].content).not.toContain(CANARY)
+    expect(body.messages[1].role).toBe('user')
+    expect(body.messages[1].content).toMatch(/untrusted/i)
+    expect(body.messages[1].content).toContain(CANARY)
+    const scans = posted.filter((m) => m.type === 'RISK_SCAN_RESULT')
+    expect(scans).toHaveLength(1)
+    expect(scans[0].payload.classification).toBe('none')
+    expect(JSON.stringify(posted)).not.toContain(CANARY)
+    expect(JSON.stringify(logSpy.mock.calls)).not.toContain(CANARY)
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain(CANARY)
+    expect(JSON.stringify(errorSpy.mock.calls)).not.toContain(CANARY)
+  })
+
+  it.each([
+    [
+      'invalid enum',
+      async () => ({
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: '{"severity":"critical"}' } }] }),
+      }),
+    ],
+    [
+      'model failure',
+      async () => {
+        throw new Error('classifier unavailable')
+      },
+    ],
+  ])('marks risk scan classification unknown on %s', async (_label, classifierResponse) => {
+    global.fetch = vi.fn(async (url) => {
+      if (String(url).includes('yields.llama.fi'))
+        return { ok: true, json: async () => ({ data: [] }) }
+      if (String(url).includes('/api/search')) {
+        return { ok: true, json: async () => ({ answer: 'Blend exploit warning', results: [] }) }
+      }
+      if (String(url).includes('/api/ai')) return classifierResponse()
+      throw new Error(`unexpected fetch ${url}`)
+    })
+    const { fakeSelf, posted } = await loadWorker()
+    fakeSelf.onmessage({
+      data: {
+        type: 'INIT',
+        payload: {
+          userAddress: 'GOWNER',
+          activeVaults: [{ name: 'Autofarm', address: 'CVAULT', protocol: 'blend-usdc' }],
+          thresholds: {},
+        },
+      },
+    })
+    for (let i = 0; i < 6; i += 1) await flush()
+    fakeSelf.onmessage({ data: { type: 'STOP' } })
+    const scan = posted.find((m) => m.type === 'RISK_SCAN_RESULT')
+    expect(scan).toBeTruthy()
+    expect(scan.payload.classification).toBe('unknown')
+    expect(scan.payload.scanStatus).toBe('unavailable')
   })
 
   it('STOP clears every interval that INIT started', async () => {

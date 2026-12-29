@@ -45,7 +45,7 @@ describe('ruleStore - records & CRUD', () => {
     expect(getRules({ status: 'active' }).every((r) => r.status === 'active')).toBe(true)
   })
 
-  it('addRule appends a grown rule with zeroed counters', () => {
+  it('addRule appends a grown rule as a candidate with zeroed counters', () => {
     addRule({
       id: 'grown-1',
       role: 'market',
@@ -57,7 +57,7 @@ describe('ruleStore - records & CRUD', () => {
     expect(r).toMatchObject({
       id: 'grown-1',
       origin: 'grown',
-      status: 'active',
+      status: 'candidate',
       helpful: 0,
       harmful: 0,
       evals: 0,
@@ -71,12 +71,18 @@ describe('ruleStore - records & CRUD', () => {
     expect(getRules().filter((r) => r.id === 'dup').length).toBe(1)
   })
 
-  it('retireRule sets status retired; deleteRule removes', () => {
+  it('retireRule only retires seeds; deleteRule removes candidates and never seeds', () => {
+    upsertSeeds()
     addRule({ id: 'g', role: 'risk', text: 'x', origin: 'grown' })
     retireRule('g')
-    expect(getRules().find((r) => r.id === 'g').status).toBe('retired')
+    expect(getRules().find((r) => r.id === 'g').status).toBe('candidate')
     deleteRule('g')
     expect(getRules().find((r) => r.id === 'g')).toBeUndefined()
+
+    retireRule('yield-uplift')
+    expect(getRules().find((r) => r.id === 'yield-uplift').status).toBe('retired')
+    deleteRule('yield-uplift')
+    expect(getRules().find((r) => r.id === 'yield-uplift').status).toBe('retired')
   })
 
   it('replaceAll overwrites the collection atomically', () => {
@@ -105,7 +111,7 @@ describe('ruleStore - records & CRUD', () => {
     expect(getRules()).toEqual([])
   })
 
-  it('leaves legacy counters unfoldable-safe after corrupt legacy JSON so repaired data still folds', () => {
+  it('archives legacy transaction counters without letting them raise seed weight', () => {
     localStorage.setItem('yv_playbook', '{corrupt')
     upsertSeeds()
     const firstDoc = JSON.parse(localStorage.getItem('yv_playbook_v2'))
@@ -117,7 +123,14 @@ describe('ruleStore - records & CRUD', () => {
     )
     upsertSeeds()
     const folded = getRules().find((rule) => rule.id === 'yield-uplift')
-    expect(folded).toMatchObject({ helpful: 3, harmful: 1, evals: 4 })
+    expect(folded).toMatchObject({ helpful: 0, harmful: 0, evals: 0 })
+    expect(folded.legacyEvidence).toContainEqual({
+      helpful: 3,
+      harmful: 1,
+      evals: 4,
+      status: 'legacy-counter',
+    })
+    expect(weight('yield-uplift')).toBe(1.0)
   })
 
   it('never throws on corrupt storage', () => {

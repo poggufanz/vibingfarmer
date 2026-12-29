@@ -6,6 +6,7 @@
 
 import { VAULT_CATALOG } from '../config.js'
 import { toDisplay } from '../stellar/format.js'
+import { coerceTypedNews, typedNewsSignals, typedNewsTurbulence } from './newsSignal.js'
 
 /** Risk ordering used by the action-space ceiling. Lower = safer. */
 export const RISK_RANK = { low: 0, medium: 1, high: 2 }
@@ -18,42 +19,34 @@ export function normalizeRisk(risk) {
   return 'medium'
 }
 
-const TURBULENT_KEYWORDS = ['exploit', 'hack', 'depeg', 'collapse', 'insolven', 'drain', 'attack']
-const ELEVATED_KEYWORDS = [
-  'volatil',
-  'uncertain',
-  'compress',
-  'caution',
-  'outflow',
-  'liquidat',
-  'downturn',
-]
-
 /**
- * FinRL turbulence-index analog: classify the market regime from the live
- * market-context string. Deterministic keyword scan — no AI call.
- * @param {string|null} marketContext
- * @returns {{ turbulence:'calm'|'elevated'|'turbulent', signals:string[] }}
+ * FinRL turbulence-index analog: read the market regime from the typed news
+ * record (never raw web prose). A failed/unparsed/legacy read is 'unknown',
+ * never 'calm'; null/false means the news feature is disabled.
+ * @param {object|null} marketContext typed news record (see newsSignal.js)
+ * @returns {{ turbulence:'calm'|'elevated'|'turbulent'|'unknown', signals:string[] }}
  */
 export function deriveTurbulence(marketContext) {
-  const text = String(marketContext || '').toLowerCase()
-  if (!text) return { turbulence: 'calm', signals: [] }
-  const hit = (kws) => kws.filter((k) => text.includes(k))
-  const turbulent = hit(TURBULENT_KEYWORDS)
-  if (turbulent.length) return { turbulence: 'turbulent', signals: turbulent }
-  const elevated = hit(ELEVATED_KEYWORDS)
-  if (elevated.length) return { turbulence: 'elevated', signals: elevated }
-  return { turbulence: 'calm', signals: [] }
+  if (marketContext == null || marketContext === false) {
+    return { turbulence: 'calm', signals: [] }
+  }
+  const news = coerceTypedNews(marketContext)
+  if (!news || news.status !== 'known') {
+    return { turbulence: 'unknown', signals: ['news-unavailable'] }
+  }
+  return {
+    turbulence: typedNewsTurbulence(news),
+    signals: typedNewsSignals(news),
+  }
 }
 
 /**
- * Combined on-chain signal: market-context turbulence augmented by live gas.
+ * Combined on-chain signal: typed-news turbulence augmented by live gas.
  * A high gas snapshot adds a 'gas-spike' signal and lifts an otherwise-calm
- * regime to 'elevated' (network congestion ~ execution risk). Market-context
- * turbulence always dominates. Pure — no network, no storage.
- * @param {string|null} marketContext
+ * regime to 'elevated'. Typed turbulent/unknown always dominates.
+ * @param {object|null} marketContext typed news record
  * @param {{ level:'normal'|'elevated'|'high', gwei:number }|null} gas
- * @returns {{ turbulence:'calm'|'elevated'|'turbulent', signals:string[] }}
+ * @returns {{ turbulence:'calm'|'elevated'|'turbulent'|'unknown', signals:string[] }}
  */
 export function deriveSignals(marketContext, gas) {
   const base = deriveTurbulence(marketContext)
@@ -129,7 +122,7 @@ export const ACTION_SPACE = {
 }
 
 /** Turbulence regime -> the highest risk tier any allocated vault may hold. */
-const TURBULENCE_CEILING = { calm: 'high', elevated: 'medium', turbulent: 'low' }
+const TURBULENCE_CEILING = { calm: 'high', elevated: 'medium', turbulent: 'low', unknown: 'low' }
 
 const RANK_TO_TIER = ['low', 'medium', 'high']
 

@@ -5,6 +5,7 @@
 import { useState } from 'react'
 import { t } from '../store/settingsStore.js'
 import { Icon } from '../components.jsx'
+import { sanitizeHttpsUrl } from '../strategy/newsSignal.js'
 
 const ALERT_META = {
   harvest_ready: { tone: 'ok', title: 'Harvest ready' },
@@ -13,6 +14,7 @@ const ALERT_META = {
   rebalance_proposal: { tone: 'info', title: 'Rebalance opportunity' },
   apy_drift: { tone: 'warn', title: 'APY drop' },
   risk_alert: { tone: 'danger', title: 'Risk detected' },
+  risk_scan_unavailable: { tone: 'warn', title: 'Risk scan unavailable' },
   // vf-autofarm keeper feed: keeper Worker compound/rebalance calls, surfaced
   // read-only. These are facts the keeper already acted on, not proposals awaiting a decision.
   compound_executed: { tone: 'ok', title: 'Compounded' },
@@ -34,6 +36,14 @@ const displayLabel = (value) =>
     .replace(/_/g, ' ')
     .replace(/^./, (c) => c.toUpperCase())
 
+function safeSourceLink(src) {
+  const raw = typeof src === 'string' ? src : src?.url
+  const url = sanitizeHttpsUrl(raw)
+  if (!url) return null
+  const title = typeof src?.title === 'string' && src.title.trim() ? src.title.trim() : null
+  return { url, label: title || url }
+}
+
 const alertLine = (a) => {
   switch (a.kind) {
     case 'harvest_ready':
@@ -48,6 +58,8 @@ const alertLine = (a) => {
       return `${a.vaultName}, ${a.baselineApy}% to ${a.currentApy}% (${a.driftPct}%)`
     case 'risk_alert':
       return `${a.vaultName}, security signal detected`
+    case 'risk_scan_unavailable':
+      return `${a.vaultName}, risk scan unavailable (pemindaian risiko tidak tersedia)`
     case 'compound_executed':
       return `${a.vaultName}, ${a.totalGainUsdc} USDC gained, price/share ${a.pricePerShare}`
     case 'rebalance_executed':
@@ -71,8 +83,14 @@ const whyText = (a) => {
       return `APY compressed ${a.driftPct}% since deposit (${a.baselineApy}% to ${a.currentApy}%). Consider rebalancing if the drop persists into the next monitoring cycle.`
     case 'rebalance_proposal':
       return `${a.toProtocol} currently offers ${a.toApy}% vs your ${a.fromVault} position at ${a.fromApy}%, a ${a.apyGain}% gap. Rebalancing would capture that extra yield (break-even after gas: ~2 days).`
-    case 'risk_alert':
-      return `Severity ${a.severity}, classified by Venice AI. ${(a.searchAnswer || '').slice(0, 180)}`
+    case 'risk_alert': {
+      const news = a.news
+      return news && news.status === 'known'
+        ? `Severity ${a.severity}. Typed news: ${news.riskType}, ${news.severity}, ${news.turbulence}.`
+        : `Severity ${a.severity}. Typed news is unavailable; treat the market as unknown.`
+    }
+    case 'risk_scan_unavailable':
+      return 'Pemindaian risiko tidak tersedia: model gagal atau mengembalikan hasil yang tidak valid. Tidak ada push notification yang dikirim; perlakukan pemindaian sebagai tidak diketahui.'
     case 'harvest_ready':
       return `${a.rewardsUsdc} USDC of yield has accrued and is ready to claim. Claiming resets the accrual clock.`
     case 'compound_executed':
@@ -116,7 +134,7 @@ export function AlertCard({
     title: displayLabel(alert.kind),
   }
   const tone = resolveTone(alert, meta)
-  const src = alert.sources && alert.sources[0]
+  const src = safeSourceLink(alert.sources && alert.sources[0])
   const needsAction =
     alert.kind === 'harvest_ready' ||
     alert.kind === 'rebalance_proposal' ||
@@ -196,7 +214,7 @@ export function AlertCard({
             <div className="alert-card-source mono">
               Source:{' '}
               <a href={src.url} target="_blank" rel="noopener noreferrer">
-                {(src.title || src.url).slice(0, 48)}
+                {src.label.slice(0, 48)}
               </a>
             </div>
           )}

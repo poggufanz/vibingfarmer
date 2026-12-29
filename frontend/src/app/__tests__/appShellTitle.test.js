@@ -66,5 +66,13 @@ describe('resolveDocumentTitle', () => {
         onboarded: true,
       })
     ).toBe('Crew · Vibing Farmer')
+    expect(
+      resolveDocumentTitle({
+        pathname: '/prove',
+        skipLanding: true,
+        realAddress: 'GADDRESS',
+        onboarded: true,
+      })
+    ).toBe('Prove · Vibing Farmer')
   })
 })

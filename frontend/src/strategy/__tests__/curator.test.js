@@ -40,7 +40,7 @@ describe('proposeRule', () => {
     expect(added).toBeTruthy()
     expect(added.role).toBe('market')
     expect(added.category).toBe('gas')
-    expect(added.status).toBe('active')
+    expect(added.status).toBe('candidate')
   })
 
   it('no-ops when Venice returns bad JSON / null', async () => {
@@ -59,29 +59,29 @@ describe('proposeRule', () => {
     expect(store._rules().length).toBe(0)
   })
 
-  it('a proposed near-duplicate is merged, not double-added', async () => {
-    const store = fakeStore([
-      {
-        id: 'mkt-gas-affordable',
-        role: 'market',
-        category: 'gas',
-        text: 'Entry gas cost is small relative to expected yield.',
-        helpful: 2,
-        harmful: 0,
-        evals: 2,
-        status: 'active',
-        origin: 'seed',
-        createdAt: 1,
-      },
-    ])
+  it('a proposed near-duplicate of a seed stays a separate candidate and never alters the seed', async () => {
+    const seed = {
+      id: 'mkt-gas-affordable',
+      role: 'market',
+      category: 'gas',
+      text: 'Entry gas cost is small relative to expected yield.',
+      helpful: 2,
+      harmful: 0,
+      evals: 2,
+      status: 'active',
+      origin: 'seed',
+      createdAt: 1,
+    }
+    const store = fakeStore([seed])
     const ask = vi.fn(async () => ({
       role: 'market',
       text: 'Entry gas cost is small relative to the expected yield.',
     }))
     await proposeRule(ctx, { ask, store })
     const market = store._rules().filter((r) => r.role === 'market')
-    expect(market.length).toBe(1)
-    expect(market[0].origin).toBe('seed') // seed survives the merge
+    expect(market.length).toBe(2)
+    expect(market.find((r) => r.id === 'mkt-gas-affordable')).toEqual(seed)
+    expect(market.find((r) => r.origin === 'grown').status).toBe('candidate')
   })
 
   it('ignores a delta whose role is missing or invalid', async () => {

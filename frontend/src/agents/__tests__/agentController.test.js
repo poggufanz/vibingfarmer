@@ -85,6 +85,123 @@ describe('background agent worker routing', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('shapes typed RISK_SCAN_RESULT sources as validated https objects for AlertCard', async () => {
+    const instances = []
+    class FakeWorker {
+      constructor() {
+        this.onmessage = null
+        instances.push(this)
+      }
+      postMessage() {}
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', FakeWorker)
+    try {
+      const { startBackgroundAgent, stopBackgroundAgent, onAgentEvent } =
+        await import('../agentController.js')
+      const events = []
+      const off = onAgentEvent((event) => events.push(event))
+      startBackgroundAgent({ userAddress: USER, activeVaults: [], thresholds: {} })
+      const worker = instances.at(-1)
+      const payload = {
+        vaultName: 'Autofarm',
+        vaultAddress: 'CVAULT',
+        protocol: 'blend-usdc',
+        source: 'tavily',
+        checkedAt: 123,
+        timestamp: 456,
+        classification: 'high',
+        news: {
+          schema: 'vf.news/1',
+          status: 'known',
+          source: 'tavily',
+          fetchedAt: '2026-01-01T00:00:00.000Z',
+          riskType: 'exploit',
+          severity: 'high',
+          turbulence: 'turbulent',
+          signals: ['exploit'],
+          sourceCount: 3,
+          sources: [
+            'https://example.test/source',
+            'http://insecure.test/drop',
+            'javascript:alert(1)',
+          ],
+        },
+      }
+      await worker.onmessage({ data: { type: 'RISK_SCAN_RESULT', payload } })
+      const alert = events.find((e) => e.kind === 'risk_alert')
+      expect(alert).toBeTruthy()
+      expect(alert.sources).toEqual([{ url: 'https://example.test/source' }])
+      expect(alert.news.sources).toEqual(['https://example.test/source'])
+      off()
+      stopBackgroundAgent()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('emits a non-push risk_scan_unavailable status for unknown classification and nothing for none', async () => {
+    const instances = []
+    class FakeWorker {
+      constructor() {
+        this.onmessage = null
+        instances.push(this)
+      }
+      postMessage() {}
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', FakeWorker)
+    try {
+      const { startBackgroundAgent, stopBackgroundAgent, onAgentEvent } =
+        await import('../agentController.js')
+      const events = []
+      const off = onAgentEvent((event) => events.push(event))
+      startBackgroundAgent({ userAddress: USER, activeVaults: [], thresholds: {} })
+      const worker = instances.at(-1)
+      const base = {
+        vaultName: 'Autofarm',
+        vaultAddress: 'CVAULT',
+        protocol: 'blend-usdc',
+        source: 'tavily',
+        checkedAt: 123,
+        timestamp: 456,
+      }
+      await worker.onmessage({
+        data: { type: 'RISK_SCAN_RESULT', payload: { ...base, classification: 'none' } },
+      })
+      expect(events).toEqual([])
+      await worker.onmessage({
+        data: {
+          type: 'RISK_SCAN_RESULT',
+          payload: {
+            ...base,
+            classification: 'unknown',
+            news: {
+              status: 'known',
+              riskType: 'exploit',
+              severity: 'high',
+              turbulence: 'turbulent',
+            },
+          },
+        },
+      })
+      expect(events).toHaveLength(1)
+      expect(events[0]).toMatchObject({
+        kind: 'risk_scan_unavailable',
+        severity: 'unknown',
+        scanStatus: 'unavailable',
+        vaultName: 'Autofarm',
+        vaultAddress: 'CVAULT',
+        protocol: 'blend-usdc',
+      })
+      expect(events.some((event) => event.kind === 'risk_alert')).toBe(false)
+      off()
+      stopBackgroundAgent()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe('withdrawFromVault', () => {

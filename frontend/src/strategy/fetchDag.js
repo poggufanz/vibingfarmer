@@ -15,6 +15,7 @@ import { fetchDeFiLlamaVaults } from './defiLlama.js'
 import { reconcilePositionsFromChain } from '../store/positionsStore.js'
 import { fetchGasSnapshot } from './gasSnapshot.js'
 import { deriveSignals } from './mdp.js'
+import { unknownNewsRecord } from './newsSignal.js'
 
 /**
  * @typedef {Object} FetchNode
@@ -135,13 +136,20 @@ export async function runStrategyFetchDag({
   ]
 
   const { results, timings, wallMs } = await runFetchDag(nodes, {}, onEvent)
+  const marketContext = marketContextEnabled
+    ? (results.market ?? unknownNewsRecord({ reason: 'market-fetch-failed' }))
+    : null
+  const signals =
+    marketContextEnabled && results.market == null
+      ? deriveSignals(marketContext, results.gas)
+      : results.signals
   return {
     skill: results.skill,
     pools: results.pools,
     gas: results.gas,
     positions: results.positions,
-    marketContext: results.market,
-    signals: results.signals,
+    marketContext,
+    signals,
     timings,
     wallMs,
   }

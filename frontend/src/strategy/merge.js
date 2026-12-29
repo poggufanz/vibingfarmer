@@ -4,10 +4,20 @@
 // the text, computed WITHIN A ROLE ONLY (cross-role merge would corrupt the
 // council partition). A cluster collapses to the OLDEST id (lowest createdAt,
 // usually a seed), with distinct text concatenated and helpful/harmful/evals
-// SUMMED. A seed+grown collision keeps the seed origin so the council's cited id
-// survives. No embeddings, no network — demo-safe and deterministic.
+// SUMMED. Candidate (AI-grown) rules form a separate partition: a candidate can
+// never merge into a seed, alter its text/counters, or become active. No
+// embeddings, no network — demo-safe and deterministic.
 
 export const MERGE_CFG = { THRESHOLD: 0.8 }
+
+function isSeed(r) {
+  return r?.origin === 'seed'
+}
+
+function asCandidate(r) {
+  if (isSeed(r)) return r
+  return r.status === 'candidate' ? r : { ...r, status: 'candidate' }
+}
 
 function trigrams(text) {
   const s = `  ${String(text).toLowerCase().replace(/\s+/g, ' ').trim()}  `
@@ -29,44 +39,83 @@ export function trigramCosine(a, b) {
   return denom === 0 ? 0 : dot / denom
 }
 
+function stableValueKey(value) {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stableValueKey).join(',')}]`
+  const keys = Object.keys(value).sort()
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableValueKey(value[k])}`).join(',')}}`
+}
+
+function collectLegacyEvidence(ordered) {
+  const evidence = []
+  const seen = new Set()
+  for (const rule of ordered) {
+    if (!Array.isArray(rule.legacyEvidence)) continue
+    for (const snapshot of rule.legacyEvidence) {
+      const key = stableValueKey(snapshot)
+      if (seen.has(key)) continue
+      seen.add(key)
+      evidence.push(snapshot)
+    }
+  }
+  return evidence
+}
+
 function combine(cluster) {
   const ordered = [...cluster].sort((x, y) => x.createdAt - y.createdAt)
   const base = ordered[0]
   const seed = ordered.find((r) => r.origin === 'seed')
   const texts = [...new Set(ordered.map((r) => r.text))]
   const sum = (k) => ordered.reduce((s, r) => s + (r[k] || 0), 0)
-  return {
-    ...base,
+  const evidence = collectLegacyEvidence(ordered)
+  const { legacyEvidence: _baseLegacy, ...baseWithoutLegacy } = base
+  const combined = {
+    ...baseWithoutLegacy,
     id: (seed || base).id,
     origin: seed ? 'seed' : base.origin,
+    status: seed ? base.status : 'candidate',
     text: texts.join(' '),
     helpful: sum('helpful'),
     harmful: sum('harmful'),
     evals: sum('helpful') + sum('harmful'),
   }
+  if (evidence.length) combined.legacyEvidence = evidence
+  return combined
+}
+
+function mergePartition(items, cfg) {
+  const used = new Array(items.length).fill(false)
+  const out = []
+  for (let i = 0; i < items.length; i++) {
+    if (used[i]) continue
+    const cluster = [items[i].rule]
+    used[i] = true
+    for (let j = i + 1; j < items.length; j++) {
+      if (used[j]) continue
+      if (
+        items[j].rule.role === items[i].rule.role &&
+        trigramCosine(items[i].rule.text, items[j].rule.text) >= cfg.THRESHOLD
+      ) {
+        cluster.push(items[j].rule)
+        used[j] = true
+      }
+    }
+    out.push({
+      index: items[i].index,
+      rule: cluster.length === 1 ? items[i].rule : combine(cluster),
+    })
+  }
+  return out
 }
 
 export function mergePass(rules, cfg = MERGE_CFG) {
-  const byRole = {}
-  for (const r of rules) (byRole[r.role] ||= []).push(r)
-
-  const out = []
-  for (const role of Object.keys(byRole)) {
-    const items = byRole[role]
-    const used = new Array(items.length).fill(false)
-    for (let i = 0; i < items.length; i++) {
-      if (used[i]) continue
-      const cluster = [items[i]]
-      used[i] = true
-      for (let j = i + 1; j < items.length; j++) {
-        if (used[j]) continue
-        if (trigramCosine(items[i].text, items[j].text) >= cfg.THRESHOLD) {
-          cluster.push(items[j])
-          used[j] = true
-        }
-      }
-      out.push(cluster.length === 1 ? cluster[0] : combine(cluster))
-    }
-  }
-  return out
+  const active = []
+  const candidates = []
+  rules.forEach((r, index) => {
+    if (isSeed(r)) active.push({ rule: r, index })
+    else candidates.push({ rule: asCandidate(r), index })
+  })
+  const merged = [...mergePartition(active, cfg), ...mergePartition(candidates, cfg)]
+  merged.sort((a, b) => a.index - b.index)
+  return merged.map((entry) => entry.rule)
 }

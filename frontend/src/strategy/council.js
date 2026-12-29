@@ -77,13 +77,17 @@ function yieldSpecialist({ action, currentReward, projectedReward }, weight) {
 /** Risk Analyst — turbulent regime or gate violation ⇒ WITHDRAW (hard veto). */
 function riskSpecialist({ action, state }, weight) {
   const violations = action.violations || []
-  if (state.market.turbulence === 'turbulent') {
+  if (state.market.turbulence === 'turbulent' || state.market.turbulence === 'unknown') {
     return {
       role: 'risk',
       signal: 'WITHDRAW',
       confidence: clampConf(0.9 * weight('risk-turbulent-veto')),
       citedRules: ['risk-turbulent-veto'],
-      concerns: ['The market is turbulent.'],
+      concerns: [
+        state.market.turbulence === 'unknown'
+          ? 'Market news is unavailable; the regime is unknown, not calm.'
+          : 'The market is turbulent.',
+      ],
     }
   }
   if (violations.length > 0) {

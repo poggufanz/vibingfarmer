@@ -6,7 +6,12 @@
 
 import { ownerWithdraw, sweepAgents } from '../stellar/exit.js'
 import { SOROBAN_EXIT_ROUTER_ADDRESS } from '../stellar/config.js'
-import { classifyRisk } from '../strategy/strategist.js'
+import {
+  newsSourcesForDisplay,
+  sanitizeNewsSignals,
+  sanitizeTurbulence,
+} from '../strategy/newsSignal.js'
+import { normalizeRiskAlertSeverity } from '../strategy/riskAlertClassifier.js'
 import { assertActiveAccountBoundary, assertActiveOwner } from '../stellar/activeAccount.js'
 import { getActiveAccount } from '../stellar/walletKit.js'
 
@@ -76,9 +81,62 @@ async function handleWorkerMessage(e) {
       emit({ kind: 'risk_fact', ...payload })
       break
     case 'RISK_SCAN_RESULT': {
-      const severity = await classifyRisk(payload.searchAnswer, payload.protocol)
-      if (severity === 'high' || severity === 'medium')
-        emit({ kind: 'risk_alert', severity, ...payload })
+      const news = payload.news && typeof payload.news === 'object' ? payload.news : null
+      const severity = normalizeRiskAlertSeverity(payload.classification)
+      if (severity === 'high' || severity === 'medium') {
+        const urls = newsSourcesForDisplay(news)
+        const allowedRisk = new Set([
+          'none',
+          'exploit',
+          'depeg',
+          'governance',
+          'volatility',
+          'market',
+          'unknown',
+        ])
+        const allowedSeverity = new Set(['none', 'low', 'medium', 'high', 'unknown'])
+        const safeNews = news
+          ? {
+              schema: 'vf.news/1',
+              status: news.status === 'known' ? 'known' : 'unknown',
+              source: typeof news.source === 'string' ? news.source.slice(0, 40) : 'tavily',
+              fetchedAt:
+                typeof news.fetchedAt === 'string'
+                  ? news.fetchedAt
+                  : new Date(payload.checkedAt || Date.now()).toISOString(),
+              riskType: allowedRisk.has(news.riskType) ? news.riskType : 'unknown',
+              severity: allowedSeverity.has(news.severity) ? news.severity : 'unknown',
+              turbulence: sanitizeTurbulence(news.turbulence),
+              signals: sanitizeNewsSignals(news.signals).slice(0, 8),
+              sourceCount: Number.isSafeInteger(news.sourceCount) ? news.sourceCount : urls.length,
+              sources: urls,
+            }
+          : null
+        emit({
+          kind: 'risk_alert',
+          severity,
+          vaultName: payload.vaultName,
+          vaultAddress: payload.vaultAddress,
+          protocol: payload.protocol,
+          source: payload.source,
+          checkedAt: payload.checkedAt,
+          timestamp: payload.timestamp,
+          news: safeNews,
+          sources: urls.map((url) => ({ url })),
+        })
+      } else if (severity === 'unknown') {
+        emit({
+          kind: 'risk_scan_unavailable',
+          severity: 'unknown',
+          scanStatus: 'unavailable',
+          vaultName: payload.vaultName,
+          vaultAddress: payload.vaultAddress,
+          protocol: payload.protocol,
+          source: payload.source,
+          checkedAt: payload.checkedAt,
+          timestamp: payload.timestamp,
+        })
+      }
       break
     }
     case 'MONITOR_ERROR':

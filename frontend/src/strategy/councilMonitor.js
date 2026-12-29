@@ -1,5 +1,6 @@
 import { riskComplianceVerdict, validatorVerdict } from './strategist.js'
 import { buildDebateInput, DEBATE_SYSTEM, summarizeToSentence } from './councilReview.js'
+import { sanitizeTurbulence } from './newsSignal.js'
 
 const STORAGE_KEY = 'yv_council_snapshot'
 const MAX_HISTORY = 20
@@ -206,6 +207,7 @@ export async function fastReeval(strategy, input, currentData, deps = {}) {
   const maxDrawdown =
     currentData.maxDrawdown != null ? `${currentData.maxDrawdown}%` : 'not available'
   const riskTier = debateInput.riskTier ?? 'not available'
+  const safeTurbulence = sanitizeTurbulence(currentData.turbulence)
 
   const riskCompRules = ROLE_RULES['risk-compliance'] || []
   const riskCompAllowedIds = riskCompRules.map((r) => r.id)
@@ -213,7 +215,7 @@ export async function fastReeval(strategy, input, currentData, deps = {}) {
   const riskCompResult = await riskComplianceVerdict({
     systemPrompt: DEBATE_SYSTEM['risk-compliance'],
     userPrompt: `Proposed deposit: ${proposedDeposit}
-Market regime: ${currentData.turbulence || 'not available'}
+Market regime: ${safeTurbulence}
 Max drawdown: ${maxDrawdown}
 Profile risk: ${riskTier}
 

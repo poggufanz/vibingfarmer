@@ -370,6 +370,47 @@ describe('App Settings composition seam', () => {
     }
   })
 
+  it('shows risk_scan_unavailable without sending Discord or Telegram push notifications', async () => {
+    localStorage.setItem(
+      `yv_positions_${ACCOUNT_A.toLowerCase()}`,
+      JSON.stringify({
+        [SOROBAN_ACTIVE_VAULT_ADDRESS]: { vaultName: 'V', balance: '1' },
+      })
+    )
+    localStorage.setItem(
+      'yv_agent_settings',
+      JSON.stringify({
+        discordWebhookUrl: 'https://discord.example/hook',
+        telegramToken: 'telegram-token',
+        telegramChatId: 'chat-id',
+      })
+    )
+    const fetchSpy = vi.fn(async () => ({ ok: true, json: async () => ({}) }))
+    vi.stubGlobal('fetch', fetchSpy)
+    try {
+      renderApp('/home')
+      await waitFor(() => expect(harness.agentListener).toBeTypeOf('function'))
+      await act(async () => {
+        await harness.agentListener({
+          kind: 'risk_scan_unavailable',
+          severity: 'unknown',
+          scanStatus: 'unavailable',
+          vaultName: 'V',
+          vaultAddress: SOROBAN_ACTIVE_VAULT_ADDRESS,
+          protocol: 'blend-usdc',
+          timestamp: 333,
+        })
+      })
+      expect(
+        fetchSpy.mock.calls.filter(([url]) =>
+          /discord\.example|api\.telegram\.org/.test(String(url))
+        )
+      ).toHaveLength(0)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('passes the app-owned Base view/status values and guarded refresh to Settings', async () => {
     renderApp('/settings')
 

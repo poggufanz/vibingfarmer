@@ -59,14 +59,15 @@ describe('mergePass', () => {
     expect(out.length).toBe(2)
   })
 
-  it('a seed+grown collision keeps the seed origin', () => {
+  it('a seed+grown collision keeps the seed untouched and the grown rule as a separate candidate', () => {
+    const seed = rule({
+      id: 'seed-1',
+      origin: 'seed',
+      text: 'Gas cost is small relative to yield',
+      createdAt: 1,
+    })
     const out = mergePass([
-      rule({
-        id: 'seed-1',
-        origin: 'seed',
-        text: 'Gas cost is small relative to yield',
-        createdAt: 1,
-      }),
+      seed,
       rule({
         id: 'grown-1',
         origin: 'grown',
@@ -74,9 +75,12 @@ describe('mergePass', () => {
         createdAt: 9,
       }),
     ])
-    expect(out.length).toBe(1)
-    expect(out[0].origin).toBe('seed')
-    expect(out[0].id).toBe('seed-1')
+    expect(out.length).toBe(2)
+    expect(out.find((r) => r.id === 'seed-1')).toEqual(seed)
+    expect(out.find((r) => r.id === 'grown-1')).toMatchObject({
+      origin: 'grown',
+      status: 'candidate',
+    })
   })
 
   it('leaves dissimilar rules untouched', () => {
@@ -89,5 +93,70 @@ describe('mergePass', () => {
 
   it('exposes default config', () => {
     expect(MERGE_CFG.THRESHOLD).toBe(0.8)
+  })
+})
+
+describe('mergePass legacy evidence history', () => {
+  it('combines and deduplicates legacyEvidence from every merged candidate', () => {
+    const a = rule({
+      id: 'older',
+      origin: 'grown',
+      status: 'candidate',
+      text: 'Avoid deposits when gas is very high',
+      helpful: 0,
+      harmful: 0,
+      evals: 0,
+      createdAt: 1,
+      legacyEvidence: [{ helpful: 2, harmful: 1, evals: 3, status: 'active', evidenceEpoch: 1 }],
+    })
+    const b = rule({
+      id: 'newer',
+      origin: 'grown',
+      status: 'candidate',
+      text: 'Avoid deposits when gas is very high now',
+      helpful: 0,
+      harmful: 0,
+      evals: 0,
+      createdAt: 9,
+      legacyEvidence: [
+        { helpful: 2, harmful: 1, evals: 3, status: 'active', evidenceEpoch: 1 },
+        { helpful: 0, harmful: 6, evals: 6, status: 'retired', evidenceEpoch: 1 },
+      ],
+    })
+    const out = mergePass([a, b])
+    expect(out).toHaveLength(1)
+    expect(out[0].legacyEvidence).toEqual([
+      { helpful: 2, harmful: 1, evals: 3, status: 'active', evidenceEpoch: 1 },
+      { helpful: 0, harmful: 6, evals: 6, status: 'retired', evidenceEpoch: 1 },
+    ])
+    // Re-merging/reloading must keep the same snapshots without duplicating them.
+    const again = mergePass([...out, { ...a, legacyEvidence: a.legacyEvidence }])
+    expect(again).toHaveLength(1)
+    expect(again[0].legacyEvidence).toHaveLength(2)
+  })
+
+  it('preserves legacyEvidence from all seed members of a merged seed cluster', () => {
+    const seedA = rule({
+      id: 'seed-a',
+      origin: 'seed',
+      status: 'active',
+      text: 'Gas cost is small relative to yield',
+      createdAt: 1,
+      legacyEvidence: [{ helpful: 4, harmful: 1, evals: 5, status: 'active', evidenceEpoch: 1 }],
+    })
+    const seedB = rule({
+      id: 'seed-b',
+      origin: 'seed',
+      status: 'active',
+      text: 'Gas cost is small relative to the yield',
+      createdAt: 2,
+      legacyEvidence: [{ helpful: 3, harmful: 2, evals: 5, status: 'active', evidenceEpoch: 1 }],
+    })
+    const out = mergePass([seedA, seedB])
+    expect(out).toHaveLength(1)
+    expect(out[0].legacyEvidence).toHaveLength(2)
+    expect(out[0].legacyEvidence).toEqual(
+      expect.arrayContaining(seedA.legacyEvidence.concat(seedB.legacyEvidence))
+    )
   })
 })

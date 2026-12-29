@@ -20,14 +20,17 @@ const MIN_DEPLOY_USDC = 1
 
 const isOffensive = (idea) => OFFENSIVE_KINDS.includes(idea && idea.kind)
 
-/** FinRL Turbulence Index: a turbulent regime blocks every offensive action. */
+/** FinRL Turbulence Index: turbulent OR unknown regime blocks every offensive action. */
 export function turbulenceGate(state, idea) {
-  const turbulent = state && state.market && state.market.turbulence === 'turbulent'
-  if (turbulent && isOffensive(idea)) {
+  const regime = state?.market?.turbulence
+  if ((regime === 'turbulent' || regime === 'unknown') && isOffensive(idea)) {
     return {
       id: 'turbulence',
       passed: false,
-      reason: `The market is turbulent. ${idea.kind} is paused; only defensive actions are allowed.`,
+      reason:
+        regime === 'unknown'
+          ? `Market news is unavailable. ${idea.kind} is paused until evidence is readable.`
+          : `The market is turbulent. ${idea.kind} is paused; only defensive actions are allowed.`,
     }
   }
   return { id: 'turbulence', passed: true }

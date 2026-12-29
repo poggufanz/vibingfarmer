@@ -32,6 +32,7 @@ import {
 import { AgentIndexUnavailableError, AgentIndexValidationError } from './agent-index/models.js'
 import { ingestVaultPositionEventsPage, scanRpcEventsPage } from './agent-index/indexer.js'
 import { createOwnerReadCursorCodec } from './agent-index/readCursor.js'
+import { createPoolSnapshotStore, handlePoolSnapshot } from './agent-index/poolSnapshots.js'
 import { rateLimit } from './_guard.js'
 import { durableRateLimit, resolveAgentIndexCrossLimit } from './durableRateLimit.js'
 import { requireJwt } from './vf/_vfauth.js'
@@ -140,6 +141,16 @@ function configuredVaultAddresses(req) {
     .filter(Boolean)
   if (plural.length > 0) return [...new Set(plural)]
   const singular = String(setting(req, 'SOROBAN_VAULT_ADDRESS') || '').trim()
+  return singular ? [singular] : []
+}
+
+function configuredPoolAddresses(req) {
+  const plural = String(setting(req, 'SOROBAN_POOL_ADDRESSES') || '')
+    .split(',')
+    .map((address) => address.trim())
+    .filter(Boolean)
+  if (plural.length > 0) return [...new Set(plural)]
+  const singular = String(setting(req, 'SOROBAN_POOL_ADDRESS', setting(req, 'POOL_1', ''))).trim()
   return singular ? [singular] : []
 }
 
@@ -503,6 +514,20 @@ export default async function handler(req, res, { rateLimitImpl = durableRateLim
   // any D1 business-store work. Unknown actions remain outside this policy and return 404 below.
   const crossPolicy = resolveAgentIndexCrossLimit({ method: req.method, action })
   if (crossPolicy && !(await rateLimitImpl(req, res, crossPolicy))) return
+
+  if (req.method === 'POST' && action === 'pool-snapshot') {
+    const store = req.env?.VF_DB ? createPoolSnapshotStore(req.env.VF_DB) : null
+    const out = await handlePoolSnapshot({
+      body: req.body,
+      secret: INGEST_SECRET(req),
+      providedSecret: bearer(req),
+      store,
+      configuredNetworkId: configuredNetwork(req)?.networkId || null,
+      knownPools: configuredPoolAddresses(req),
+      knownVaults: configuredVaultAddresses(req),
+    })
+    return json(res, out.status, out.body)
+  }
 
   if (req.method === 'GET' && action === 'pnl') {
     res.setHeader('Access-Control-Allow-Origin', '*')

@@ -18,9 +18,12 @@ export async function connectWallet() {
   // smart account (C… contractId) can never sign one. Fail with a real explanation instead of
   // an opaque server error.
   if (address?.startsWith('C')) {
-    throw new Error(
+    const err = new Error(
       'Portal sign-in needs a classic wallet (G... address). Passkey smart accounts cannot sign the SEP-10 challenge. Connect Freighter, xBull, Albedo, or a standard VF wallet.'
     )
+    err.code = 'C_ACCOUNT_UNSUPPORTED'
+    err.address = address
+    throw err
   }
   return { address, signChallenge: signTxXdr }
 }

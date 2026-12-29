@@ -1962,7 +1962,7 @@ describe('active account application state', () => {
     })
   })
 
-  it('uses the settled dispatch results for fallback positions and council outcome before React commits events', async () => {
+  it('uses settled dispatch results for fallback positions without raising rule value from tx success', async () => {
     localStorage.setItem(
       'yv_playbook_v2',
       JSON.stringify({
@@ -2066,7 +2066,7 @@ describe('active account application state', () => {
     ])
     const playbook = JSON.parse(localStorage.getItem('yv_playbook_v2') || '{}')
     const rule = playbook.rules.find((entry) => entry.id === 'r-test')
-    expect(rule).toMatchObject({ helpful: 1, harmful: 0 })
+    expect(rule).toMatchObject({ helpful: 0, harmful: 0, evals: 0, status: 'candidate' })
   })
 
   it('testnet plan generation reads pool state fresh and rejects with the exact gate message on read failure', async () => {

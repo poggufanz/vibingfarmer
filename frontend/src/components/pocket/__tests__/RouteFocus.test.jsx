@@ -18,6 +18,7 @@ describe('routeLabel / routeTitle', () => {
     expect(routeLabel('/onboarding')).toBe('Get started')
     expect(routeLabel('/history')).toBe('History')
     expect(routeLabel('/settings')).toBe('Settings')
+    expect(routeLabel('/prove')).toBe('Prove')
     expect(routeLabel('/risks')).toBe('Risks')
     expect(routeLabel('/explorer')).toBe('Explorer')
     expect(routeLabel('/ecosystem')).toBe('Ecosystem')
@@ -34,6 +35,7 @@ describe('routeLabel / routeTitle', () => {
 
   it('builds a single-middle-dot title, brand-only when there is no page name', () => {
     expect(routeTitle('/agent')).toBe('Crew · Vibing Farmer')
+    expect(routeTitle('/prove')).toBe('Prove · Vibing Farmer')
     expect(routeTitle('/farm')).toBe('Vibing Farmer')
     // exactly one middle dot, never an em/en dash
     expect(routeTitle('/agent').match(/·/g)).toHaveLength(1)

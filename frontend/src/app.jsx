@@ -62,7 +62,7 @@ import {
   revokeAgentOnChain,
   subscribeAgentRevoked,
 } from './stellar/index.js'
-import { generateStrategy } from './strategy/strategist.js'
+import { generateStrategy, resolveProviderFromSettings } from './strategy/strategist.js'
 import { toDisplay, toBaseUnits } from './stellar/format.js'
 import {
   queryAgentsByOwner,
@@ -215,6 +215,7 @@ const StrategyRoute = lazy(() =>
 const RisksPage = lazy(() =>
   import('./components/strategy/RisksPage.jsx').then((m) => ({ default: m.RisksPage }))
 )
+const ProvePage = lazy(() => import('./components/prove/ProvePage.jsx'))
 const CrewRoute = lazy(() =>
   import('./components/crew/CrewRoute.jsx').then((m) => ({ default: m.CrewRoute }))
 )
@@ -229,7 +230,12 @@ import { clearUserSkill } from './skills/skillLoader.js'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
 
 import { toSummary as scopeSummary } from './strategy/permissionScope.js'
-import { buildStrategyState, enforceActionSpace, scoreReward } from './strategy/mdp.js'
+import {
+  buildStrategyState,
+  deriveTurbulence,
+  enforceActionSpace,
+  scoreReward,
+} from './strategy/mdp.js'
 import { runSimulation, allocationsFromStrategy } from './strategy/simulation.js'
 import { evaluateGates } from './strategy/gates.js'
 import { createMonitorLoop } from './strategy/monitorLoop.js'
@@ -319,7 +325,11 @@ const sendPushNotification = async (ev, passedSettings) => {
     detail = `Venice AI flagged ${ev.toProtocol} at ${ev.toApy}% vs your current ${ev.fromVault} at ${ev.fromApy}% (potential gain: +${ev.apyGain}%).`
   } else if (ev.kind === 'risk_alert') {
     title = `Risk alert: ${ev.severity}`
-    detail = `Signal on ${ev.vaultName}: ${ev.searchAnswer || 'Security concern detected.'}`
+    const news = ev.news
+    detail =
+      news && news.status === 'known'
+        ? `Typed signal on ${ev.vaultName}: ${news.riskType}, ${news.severity}, ${news.turbulence}.`
+        : `Typed news on ${ev.vaultName} is unavailable. Treat the market as unknown.`
   } else if (ev.kind === 'apy_drift') {
     title = 'APY drop detected'
     detail = `APY on ${ev.vaultName} dropped from ${ev.baselineApy}% to ${ev.currentApy}% (${ev.driftPct}%).`
@@ -2056,19 +2066,21 @@ const App = () => {
       ev.kind === 'rebalance_proposal'
         ? `Venice AI flagged ${ev.toProtocol} at ${ev.toApy}% vs your ${ev.fromVault} at ${ev.fromApy}%, capture +${ev.apyGain}% by rebalancing.`
         : ev.kind === 'risk_alert'
-          ? `Severity ${ev.severity}, classified by Venice AI. Signal on ${ev.vaultName}. Action: alert surfaced, awaiting your decision.`
-          : ev.kind === 'apy_drift'
-            ? `APY on ${ev.vaultName} dropped to ${ev.currentApy}% (from ${ev.baselineApy}%, ${ev.driftPct}%).`
-            : ev.kind === 'harvest_ready'
-              ? `${ev.rewardsUsdc} USDC accrued on ${ev.vaultName}, ready to claim.`
-              : ev.kind === 'compound_executed'
-                ? `Keeper compounded ${ev.vaultName}, +${ev.totalGainUsdc} USDC, price/share ${ev.pricePerShare}.`
-                : ev.kind === 'rebalance_executed'
-                  ? `Keeper rebalanced ${ev.vaultName}, ${ev.fromLabel} to ${ev.toLabel}, ${ev.amountUsdc} USDC moved.`
-                  : ''
+          ? `Severity ${ev.severity}, classified by isolated risk classifier. Signal on ${ev.vaultName}. Action: alert surfaced, awaiting your decision.`
+          : ev.kind === 'risk_scan_unavailable'
+            ? `Pemindaian risiko tidak tersedia untuk ${ev.vaultName}.`
+            : ev.kind === 'apy_drift'
+              ? `APY on ${ev.vaultName} dropped to ${ev.currentApy}% (from ${ev.baselineApy}%, ${ev.driftPct}%).`
+              : ev.kind === 'harvest_ready'
+                ? `${ev.rewardsUsdc} USDC accrued on ${ev.vaultName}, ready to claim.`
+                : ev.kind === 'compound_executed'
+                  ? `Keeper compounded ${ev.vaultName}, +${ev.totalGainUsdc} USDC, price/share ${ev.pricePerShare}.`
+                  : ev.kind === 'rebalance_executed'
+                    ? `Keeper rebalanced ${ev.vaultName}, ${ev.fromLabel} to ${ev.toLabel}, ${ev.amountUsdc} USDC moved.`
+                    : ''
     addLog({
       event:
-        ev.kind === 'risk_alert'
+        ev.kind === 'risk_alert' || ev.kind === 'risk_scan_unavailable'
           ? 'AgentFailed'
           : ev.kind === 'compound_executed'
             ? 'AgentCompleted'
@@ -2112,6 +2124,8 @@ const App = () => {
       activeVaults,
       // Tavily key no longer passed to client — risk scan routes through /api/search proxy.
       supportedProtocols: ['aave-v3', 'morpho-blue', 'spark', 'fluid'],
+      // BYOK/host provider snapshot for the isolated risk-alert classifier in the worker.
+      riskClassifierProvider: resolveProviderFromSettings(),
       thresholds: { ...agentSettings, autoHarvest: false },
     })
     const unsub = onAgentEvent((ev) => handleAgentEventRef.current?.(ev))
@@ -2562,10 +2576,13 @@ const App = () => {
     const currentPositions = agentDataRef.current.positions
     if (!currentStrategy?.agents?.length && Object.keys(currentPositions).length === 0) return
     const snapshot = loadLatestSnapshot()
+    const liveTurbulence =
+      marketLiveRef.current == null ? 'calm' : deriveTurbulence(marketLiveRef.current).turbulence
+    const combatTurbulence = currentStrategy?.mdpState?.turbulence
+    const allowedTurbulence = ['calm', 'elevated', 'turbulent', 'unknown']
     const currentData = {
       apyByVault,
-      turbulence:
-        currentStrategy?.mdpState?.turbulence || marketLiveRef.current?.turbulence || 'calm',
+      turbulence: allowedTurbulence.includes(combatTurbulence) ? combatTurbulence : liveTurbulence,
       gasGwei: latestGasRef.current?.gwei ?? null,
       estimatedVaR: snapshot?.result?.VaR ?? snapshot?.marketData?.VaR ?? null,
       estimatedCVaR: snapshot?.result?.CVaR ?? snapshot?.marketData?.CVaR ?? null,
@@ -4825,16 +4842,17 @@ const App = () => {
   const handleExecDone = async (assertCurrent = () => {}, settledExecMap = {}) => {
     assertCurrent()
     setStage('done')
-    // ACE loop: credit/debit the rules the council cited at review time, based on
-    // how the deposit actually went. Closes review → deposit → reflect end-to-end.
+    // ACE loop: record the execution FACT separately from rule value. A confirmed
+    // deposit is not evidence that a cited rule was helpful (or harmful); reflect
+    // only reacts to a future measured decision value.
     const { citedRules, verdict } = councilCitedRef.current
     if (verdict === 'keep' && citedRules.length) {
       assertCurrent()
-      const outcome = councilOutcome(settledExecMap, strategy?.agents || [])
-      reflect({ verdict, citedRules, outcome }, { increment: playbookIncrement })
+      const execution = councilOutcome(settledExecMap, strategy?.agents || [])
+      reflect({ verdict, citedRules, execution }, { increment: playbookIncrement })
       addLog({
         event: 'OrchestratorPlanned',
-        meta: `Council reflect, ${outcome}, ${citedRules.join(', ')}`,
+        meta: `Council execution, ${execution.status}, ${citedRules.join(', ')}`,
       })
     }
     // Allocation-based FALLBACK only — used when the chain read is unavailable (no RPC)
@@ -5415,6 +5433,16 @@ const App = () => {
               <div className="pc-route">
                 <LazyScreen resetKey={location.pathname}>
                   <RisksPage />
+                </LazyScreen>
+              </div>
+            }
+          />
+          <Route
+            path="/prove"
+            element={
+              <div className="pc-route">
+                <LazyScreen resetKey={location.pathname}>
+                  <ProvePage />
                 </LazyScreen>
               </div>
             }

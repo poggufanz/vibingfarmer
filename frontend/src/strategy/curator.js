@@ -1,10 +1,11 @@
 // frontend/src/strategy/curator.js
 // ACE Curator — the grow half. On a NOTABLE outcome (a failed cycle or an
 // AI-conflict resolution) it asks Venice for ONE new playbook rule that would
-// have prevented the failure or resolved the split, then ADDs it and runs the
-// merge + prune passes over the role's rules. AI is injected as `ask`; store ops
-// are injected so this stays pure and testable. Fire-and-forget by contract:
-// any failure is swallowed (no-op) so the never-stop monitor loop is never blocked.
+// have prevented the failure or resolved the split, then ADDs it as a CANDIDATE
+// and refines only the candidate pool (merge + prune). Active seed rules and
+// their weights/order are never touched. AI is injected as `ask`; store ops are
+// injected so this stays pure and testable. Fire-and-forget by contract: any
+// failure is swallowed (no-op) so the never-stop monitor loop is never blocked.
 import { roleToCategory } from './seeds.js'
 import { mergePass } from './merge.js'
 import { prunePass } from './prune.js'
@@ -18,6 +19,10 @@ function slug(text) {
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
   return `grown-${base || 'rule'}-${Date.now().toString(36)}`
+}
+
+function isCandidateRule(r) {
+  return r?.origin !== 'seed'
 }
 
 /**
@@ -40,15 +45,17 @@ export async function proposeRule(ctx, { ask, store }) {
       category: roleToCategory(role),
       text,
       origin: 'grown',
-      status: 'active',
+      status: 'candidate',
       helpful: 0,
       harmful: 0,
       evals: 0,
     })
 
-    // Refine: merge near-dups, then prune the role's rules. Write back atomically.
+    // Refine only candidates; active seed rules stay byte-for-byte unchanged.
     const all = store.getRules()
-    const refined = prunePass(mergePass(all))
+    const active = all.filter((r) => !isCandidateRule(r))
+    const candidates = all.filter(isCandidateRule)
+    const refined = [...active, ...prunePass(mergePass(candidates))]
     store.replaceAll(refined)
   } catch (err) {
     console.warn('[Curator] proposeRule skipped:', err.message)

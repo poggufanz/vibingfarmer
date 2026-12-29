@@ -22,9 +22,12 @@ describe('prunePass', () => {
     expect(out.length).toBe(1)
   })
 
-  it('hard-deletes a grown rule that is harmful >> helpful past MIN_EVALS', () => {
+  it('keeps a grown candidate harmful-heavy past MIN_EVALS as candidate history without deleting it', () => {
     const out = prunePass([rule({ helpful: 1, harmful: 6, evals: 7 })])
-    expect(out.length).toBe(0)
+    expect(out.length).toBe(1)
+    expect(out[0].status).toBe('candidate')
+    expect(out[0].helpful).toBe(1)
+    expect(out[0].harmful).toBe(6)
   })
 
   it('retires (not deletes) a seed rule that underperforms', () => {
@@ -33,9 +36,9 @@ describe('prunePass', () => {
     expect(out[0].status).toBe('retired')
   })
 
-  it('does not prune a healthy rule', () => {
+  it('a healthy grown rule remains a candidate, never promoted to active', () => {
     const out = prunePass([rule({ helpful: 8, harmful: 1, evals: 9 })])
-    expect(out[0].status).toBe('active')
+    expect(out[0].status).toBe('candidate')
     expect(out.length).toBe(1)
   })
 
@@ -46,16 +49,85 @@ describe('prunePass', () => {
     expect(out[0].status).toBe('active')
   })
 
-  it('respects custom config', () => {
-    const out = prunePass([rule({ helpful: 0, harmful: 3, evals: 3 })], {
+  it('respects custom config for seed retirement and preserves candidates', () => {
+    const seed = prunePass([rule({ origin: 'seed', helpful: 0, harmful: 3, evals: 3 })], {
       MIN_EVALS: 2,
       HARM_RATIO: 2,
     })
-    expect(out.length).toBe(0)
+    expect(seed[0].status).toBe('retired')
+    const candidate = prunePass([rule({ helpful: 0, harmful: 3, evals: 3 })], {
+      MIN_EVALS: 2,
+      HARM_RATIO: 2,
+    })
+    expect(candidate).toHaveLength(1)
+    expect(candidate[0].status).toBe('candidate')
   })
 
   it('exposes default config constants', () => {
     expect(PRUNE_CFG.MIN_EVALS).toBe(5)
     expect(PRUNE_CFG.HARM_RATIO).toBe(2)
+  })
+})
+
+describe('prunePass retirement safety', () => {
+  it('never reactivates a retired seed with zero evidence and keeps weight influence off', () => {
+    const out = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        helpful: 0,
+        harmful: 0,
+        evals: 0,
+        retirementReason: 'manual',
+      }),
+    ])
+    expect(out[0].status).toBe('retired')
+    expect(out[0].retirementReason).toBe('manual')
+  })
+
+  it('retiring a seed records the underperform reason', () => {
+    const out = prunePass([rule({ origin: 'seed', helpful: 1, harmful: 6, evals: 7 })])
+    expect(out[0]).toMatchObject({ status: 'retired', retirementReason: 'underperform' })
+  })
+
+  it('never reactivates or overwrites a manual-retired seed with nonzero or harmful counters', () => {
+    const recovered = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        retirementReason: 'manual',
+        helpful: 2,
+        harmful: 0,
+        evals: 2,
+      }),
+    ])
+    expect(recovered[0]).toMatchObject({
+      status: 'retired',
+      retirementReason: 'manual',
+      helpful: 2,
+      harmful: 0,
+    })
+    const alias = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        retiredReason: 'manual',
+        helpful: 5,
+        harmful: 1,
+        evals: 6,
+      }),
+    ])
+    expect(alias[0]).toMatchObject({ status: 'retired', retiredReason: 'manual' })
+    const heavy = prunePass([
+      rule({
+        origin: 'seed',
+        status: 'retired',
+        retirementReason: 'manual',
+        helpful: 0,
+        harmful: 10,
+        evals: 10,
+      }),
+    ])
+    expect(heavy[0]).toMatchObject({ status: 'retired', retirementReason: 'manual' })
   })
 })

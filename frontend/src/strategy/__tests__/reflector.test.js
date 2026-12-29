@@ -1,41 +1,60 @@
-// frontend/src/strategy/reflector.test.js
 import { describe, it, expect, vi } from 'vitest'
 import { reflect } from '../reflector.js'
 
+function untouchablePlaybook() {
+  let touched = false
+  const playbook = new Proxy(
+    {},
+    {
+      get() {
+        touched = true
+        throw new Error('playbook must not be touched')
+      },
+      ownKeys() {
+        touched = true
+        throw new Error('playbook must not be touched')
+      },
+    }
+  )
+  return { playbook, touched: () => touched }
+}
+
 describe('reflect (ACE counter update)', () => {
-  it('marks cited rules helpful on successful execution', () => {
+  it('never marks cited rules helpful or harmful from execution outcomes', () => {
     const inc = vi.fn()
-    reflect(
-      { verdict: 'keep', citedRules: ['yield-uplift', 'market-gas-positive'], outcome: 'success' },
-      { increment: inc }
-    )
-    expect(inc).toHaveBeenCalledWith('yield-uplift', 'helpful')
-    expect(inc).toHaveBeenCalledWith('market-gas-positive', 'helpful')
-    expect(inc).toHaveBeenCalledTimes(2)
-  })
-
-  it('marks cited rules harmful on failed execution', () => {
-    const inc = vi.fn()
-    reflect(
-      { verdict: 'keep', citedRules: ['yield-uplift'], outcome: 'failure' },
-      { increment: inc }
-    )
-    expect(inc).toHaveBeenCalledWith('yield-uplift', 'harmful')
-  })
-
-  it('no-ops for discards or empty cited rules', () => {
-    const inc = vi.fn()
-    reflect({ verdict: 'discard', citedRules: ['x'], outcome: 'success' }, { increment: inc })
-    reflect({ verdict: 'keep', citedRules: [], outcome: 'success' }, { increment: inc })
+    for (const outcome of ['success', 'failure', 'submitted', 'confirmed', 'not_executed']) {
+      reflect(
+        {
+          verdict: 'keep',
+          citedRules: ['yield-uplift', 'market-gas-positive'],
+          outcome,
+          txHash: '0xok',
+          execution: { status: outcome },
+        },
+        { increment: inc }
+      )
+    }
     expect(inc).not.toHaveBeenCalled()
   })
 
-  it('never throws if playbook increment throws', () => {
-    const inc = vi.fn(() => {
-      throw new Error('storage')
-    })
+  it('does not even read the injected playbook for keep/discard/empty cycles', () => {
+    const { playbook, touched } = untouchablePlaybook()
     expect(() =>
-      reflect({ verdict: 'keep', citedRules: ['x'], outcome: 'success' }, { increment: inc })
+      reflect({ verdict: 'keep', citedRules: ['yield-uplift'], outcome: 'success' }, playbook)
     ).not.toThrow()
+    expect(() =>
+      reflect({ verdict: 'discard', citedRules: ['x'], outcome: 'success' }, playbook)
+    ).not.toThrow()
+    expect(() =>
+      reflect({ verdict: 'keep', citedRules: [], outcome: 'success' }, playbook)
+    ).not.toThrow()
+    expect(touched()).toBe(false)
+  })
+
+  it('handles malformed cycles without touching the playbook', () => {
+    const { playbook, touched } = untouchablePlaybook()
+    expect(() => reflect(null, playbook)).not.toThrow()
+    expect(() => reflect(undefined, playbook)).not.toThrow()
+    expect(touched()).toBe(false)
   })
 })
