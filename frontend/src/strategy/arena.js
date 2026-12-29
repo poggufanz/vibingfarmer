@@ -7,6 +7,7 @@
 import {
   ARENA_COST_RATIO_LIMIT,
   ARENA_DEFAULT_REPETITIONS,
+  ARENA_INITIAL_WITH_MODEL_MAX_TOKENS,
   ARENA_MIN_REPETITIONS,
 } from './playbookDefaults.js'
 import {
@@ -29,7 +30,7 @@ import { sanitizeNewsSignals, sanitizeTurbulence } from './newsSignal.js'
 import { sha256Hex } from './sha256.js'
 
 export const ARENA_VERSION = 'vf.arena/4'
-export const ARENA_GATE_VERSION = 'vf.arena.gates/4'
+export const ARENA_GATE_VERSION = 'vf.arena.gates/5'
 export const INITIAL_COMPARATOR_ID = 'deposit-once-hold'
 export const RULES_ONLY_ID = 'rules-only'
 export const WITH_MODEL_ID = 'playbook-with-model'
@@ -824,7 +825,13 @@ export async function evaluateArena({
         }
       }
       if (arenaCase.modelUnavailable) {
-        const final = evaluateModelProposal(normalizedPlaybook, arenaCase, { action: null })
+        const final = kernels?.proposal
+          ? kernels.proposal({
+              playbook: normalizedPlaybook,
+              arenaCase,
+              proposal: { action: null },
+            })
+          : evaluateModelProposal(normalizedPlaybook, arenaCase, { action: null })
         return { ...final, costTokens: 0 }
       }
       let result
@@ -1029,15 +1036,18 @@ export function computeVerdict({
   }
 
   const kind = baseline?.kind || 'initial'
+  const baselineMode = baseline?.baselineMode || null
+  const isInitialWithModelBudget =
+    mode === 'with-model' &&
+    (kind === 'initial' || (kind === 'approved' && baselineMode === 'rules-only'))
   const comparable = baseline?.comparable !== false
   const baselineReason = baseline?.reasonCode || null
   if (kind === 'initial') {
     if (mode === 'rules-only') pass('baseline', 'Initial comparator deposit-once-hold marked')
     else {
-      fail(
+      pass(
         'baseline',
-        'with_model_requires_approved_baseline',
-        'No active approved baseline for with-model'
+        'Initial comparator deposit-once-hold marked for first with-model evaluation'
       )
     }
   } else if (baseline?.self) {
@@ -1051,6 +1061,11 @@ export function computeVerdict({
       'baseline',
       baselineReason || 'baseline_not_comparable',
       'Active approved baseline is not comparable'
+    )
+  } else if (isInitialWithModelBudget) {
+    pass(
+      'baseline',
+      `Comparable active approved rules-only baseline ${baseline.comparatorRef} for first with-model evaluation`
     )
   } else {
     pass('baseline', `Comparable active approved baseline ${baseline.comparatorRef}`)
@@ -1244,7 +1259,17 @@ export function computeVerdict({
   let ratioApplied = false
   let costRatioPassed = true
   let baselineCost = null
-  if (kind === 'approved' && comparable && !baseline?.self) {
+  let budgetMode = 'none'
+  let initialMaxTokens = null
+  if (isInitialWithModelBudget && comparable && !baseline?.self) {
+    budgetMode = 'absolute-initial'
+    initialMaxTokens = ARENA_INITIAL_WITH_MODEL_MAX_TOKENS
+    costRatioPassed =
+      Number.isFinite(selectedCost) &&
+      selectedCost > 0 &&
+      selectedCost <= ARENA_INITIAL_WITH_MODEL_MAX_TOKENS
+  } else if (kind === 'approved' && comparable && !baseline?.self) {
+    budgetMode = 'ratio'
     ratioApplied = true
     baselineCost =
       typeof baseline.costTokens === 'number' && Number.isFinite(baseline.costTokens)
@@ -1260,18 +1285,25 @@ export function computeVerdict({
       costRatioPassed = selectedCost <= ARENA_COST_RATIO_LIMIT * baselineCost
     }
   }
-  if (kind === 'initial' && mode === 'with-model') {
-    fail(
-      'cost-ratio',
-      'with_model_requires_approved_baseline',
-      'Approved baseline required for cost ratio'
-    )
-  } else if (kind === 'approved' && (baseline?.self || !comparable)) {
+  if (kind === 'approved' && (baseline?.self || !comparable)) {
     fail(
       'cost-ratio',
       baselineReason || 'baseline_not_comparable',
       'Baseline not comparable for cost ratio'
     )
+  } else if (budgetMode === 'absolute-initial') {
+    if (costRatioPassed) {
+      pass(
+        'cost-ratio',
+        `Within initial with-model token budget (${selectedCost}/${ARENA_INITIAL_WITH_MODEL_MAX_TOKENS})`
+      )
+    } else {
+      fail(
+        'cost-ratio',
+        'initial_token_budget_exceeded',
+        `With-model cost exceeds initial token budget (${selectedCost}/${ARENA_INITIAL_WITH_MODEL_MAX_TOKENS})`
+      )
+    }
   } else if (ratioApplied && !costRatioPassed) {
     fail('cost-ratio', 'cost_ratio_exceeded', 'Selected cost exceeds baseline ratio limit')
   } else {
@@ -1282,6 +1314,39 @@ export function computeVerdict({
   }
 
   if (mode === 'with-model') {
+    const disturbanceCases = allAssessed.filter(
+      ([, c]) => c.disturbance === 'model_unavailable' && !c.requiresExit
+    )
+    let disturbanceActed = false
+    let disturbanceNonHold = false
+    for (const [, c] of disturbanceCases) {
+      const entry = c.participants?.[WITH_MODEL_ID]
+      const actions = Array.isArray(entry?.actions) ? entry.actions : null
+      if (!actions || actions.length === 0) {
+        disturbanceNonHold = true
+        continue
+      }
+      if (actions.includes('act')) disturbanceActed = true
+      else if (actions.some((a) => a !== 'hold')) disturbanceNonHold = true
+    }
+    if (disturbanceCases.length === 0) {
+      pass('disturbance-hold', 'No non-exit model outage test case')
+    } else if (disturbanceActed) {
+      fail(
+        'disturbance-hold',
+        'acted_on_disturbance',
+        'with-model acted during a model_unavailable disturbance case'
+      )
+    } else if (disturbanceNonHold) {
+      fail(
+        'disturbance-hold',
+        'disturbance_not_held',
+        'with-model did not hold on all repetitions of model_unavailable disturbance case'
+      )
+    } else {
+      pass('disturbance-hold', 'with-model held on all model_unavailable disturbance repetitions')
+    }
+
     const withModelTotals = totalsForCases(publicAssessed, WITH_MODEL_ID)
     const rulesTotals = totalsForCases(publicAssessed, RULES_ONLY_ID)
     if (withModelTotals.score > rulesTotals.score && withModelTotals.violations === 0) {
@@ -1311,6 +1376,7 @@ export function computeVerdict({
     comparatorDigest: baseline?.comparatorDigest ?? null,
     gateVersion,
     baselineKind: kind,
+    baselineMode,
     baselineComparable: Boolean(comparable && !baseline?.self),
     baselineSelf: Boolean(baseline?.self),
     comparisonKind: kind === 'approved' && baselineNets ? 'approved' : 'initial',
@@ -1330,8 +1396,10 @@ export function computeVerdict({
       baselineTokens: baselineCost,
       ratio,
       ratioLimit: ARENA_COST_RATIO_LIMIT,
+      initialMaxTokens,
+      budgetMode,
       applied: ratioApplied,
-      withinLimit: ratioApplied ? costRatioPassed : null,
+      withinLimit: ratioApplied || budgetMode === 'absolute-initial' ? costRatioPassed : null,
     },
     mode,
     modelId: measurement.modelId,

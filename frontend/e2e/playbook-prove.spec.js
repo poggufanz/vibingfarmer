@@ -20,14 +20,14 @@ async function expectNoIndonesianCopy(page) {
   expect(text).not.toMatch(LEGACY_COPY_RESIDUE)
 }
 
-function initialBaseline(mode) {
+function initialBaseline() {
   return {
     kind: 'initial',
     comparatorRef: 'initial',
     comparatorDigest: null,
     comparable: true,
     self: false,
-    reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
+    reasonCode: null,
     caseNets: null,
     costTokens: null,
   }
@@ -126,6 +126,36 @@ async function installCommonRoutes(page, { getToken, getRules, getModel }) {
       body: JSON.stringify(body.mode === 'with-model' ? getModel() : getRules()),
     })
   })
+  await page.route('**/api/harness/shadow/subscriptions', async (route) => {
+    if (route.request().method() === 'GET') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ subscriptions: [], shadow_mode: true }),
+      })
+    }
+    return route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        subscription: {
+          id: 'ssub-e2e-1',
+          playbook_digest: 'd'.repeat(64),
+          mode: 'rules-only',
+          status: 'active',
+        },
+        created: true,
+        shadow_mode: true,
+      }),
+    })
+  })
+  await page.route('**/api/harness/runs*', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ runs: [], limit: 25, offset: 0, shadow_mode: true }),
+    })
+  )
 }
 
 test('Prove renders in Chromium with verified G wallet, error clearing, and C rejection', async ({
@@ -534,4 +564,78 @@ test('Prove renders outdated arena summaries as Needs retesting without stale ta
   await expect(page.getByText(/old arena versions show no numbers/i).first()).toBeVisible()
   await expect(page.getByText(/Run the proof again to retest/).first()).toBeVisible()
   await expectNoIndonesianCopy(page)
+})
+
+test('Shadow runs section renders cleanly at 320px and 1440px without horizontal overflow', async ({
+  page,
+}) => {
+  const rules = await apiResponseFor('rules-only', 'arena-rules-shadow')
+  const model = await apiResponseFor('with-model', 'arena-model-shadow')
+  await installCommonRoutes(page, {
+    getToken: () => ({ token: 'JWT' }),
+    getRules: () => rules,
+    getModel: () => model,
+  })
+  await page.route('**/api/harness/shadow/subscriptions', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        subscriptions: [
+          {
+            id: 'ssub-e2e-1',
+            playbook_digest: 'd'.repeat(64),
+            mode: 'rules-only',
+            status: 'active',
+            arena_comparison: { eligible: true, cost_tokens: 0 },
+          },
+        ],
+        shadow_mode: true,
+      }),
+    })
+  )
+  await page.route('**/api/harness/runs*', async (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        runs: [
+          {
+            run_id: 'srun-e2e-0001',
+            subscription_id: 'ssub-e2e-1',
+            mode: 'rules-only',
+            tick_kind: 'entry',
+            status: 'HELD',
+            action: 'hold',
+            reason_code: 'quota_exhausted',
+            cost_tokens: 0,
+            arena_comparison: { eligible: true, gate_version: 'vf.arena.gates/5' },
+          },
+        ],
+        limit: 25,
+        offset: 0,
+        shadow_mode: true,
+      }),
+    })
+  )
+
+  for (const viewport of [
+    { width: 320, height: 800 },
+    { width: 1440, height: 900 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await page.goto('/prove')
+    await page.getByRole('button', { name: 'Run proof' }).click()
+    await expect(page.getByRole('heading', { name: 'Shadow runs' })).toBeVisible()
+    await expect(
+      page.getByText(
+        'Shadow mode — simulated decisions on live testnet data, no funds moved, no signing keys held'
+      )
+    ).toBeVisible()
+    await expect(page.getByText('srun-e2e-0001')).toBeVisible()
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    )
+    expect(overflow, `viewport ${viewport.width}px`).toBeLessThanOrEqual(0)
+  }
 })

@@ -6,6 +6,16 @@ import { requireJwt } from './vf/_vfauth.js'
 import { durableRateLimit } from './durableRateLimit.js'
 import { createHarnessStore } from './harness/store.js'
 import { handleArenaProve, handleArenaRead, handlePlaybookCompile } from './harness/handler.js'
+import {
+  extractBearerToken,
+  handleCreateShadowSubscription,
+  handleListShadowRuns,
+  handleListShadowSubscriptions,
+  handleReadShadowRun,
+  handleRunnerIngest,
+  handleRunnerListSubscriptions,
+  handleUpdateShadowSubscription,
+} from './harness/shadowHandler.js'
 
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024
 
@@ -41,20 +51,58 @@ function harnessSubPath(req) {
   return pathname || '/'
 }
 
+function harnessQuery(req) {
+  const url = new URL(req.url || '/', 'http://local')
+  const out = {}
+  for (const [k, v] of url.searchParams.entries()) {
+    out[k] = v
+  }
+  return out
+}
+
 export const HARNESS_RATE_LIMIT = Object.freeze({ max: 60, windowMs: 60_000, bucket: 'harness' })
 
 export default async function harnessRoute(req, res, { rateLimitImpl = durableRateLimit } = {}) {
   res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
   if (req.method === 'OPTIONS') {
     res.statusCode = 204
     return res.end('')
   }
 
-  // Durable/IP-aware limiter runs before JWT verification so invalid-token
-  // floods and cross-isolate bursts are bounded before signature work.
+  // Durable/IP-aware limiter runs before auth so floods are bounded before crypto work.
   if (!(await rateLimitImpl(req, res, HARNESS_RATE_LIMIT))) return
+
+  if (bodyTooLarge(req)) return json(res, 413, { error: 'Request body too large' })
+
+  const sub = harnessSubPath(req)
+  const store = req.env?.VF_DB ? createHarnessStore(req.env.VF_DB) : null
+
+  // Runner endpoints use the dedicated HARNESS_RUNNER_INGEST_SECRET bearer
+  // (completely separate from AGENT_INDEX_INGEST_SECRET and SEP-10 user JWTs).
+  if (sub === '/runner/subscriptions' || sub === '/runner/ingest') {
+    const runnerSecret = req.env?.HARNESS_RUNNER_INGEST_SECRET || ''
+    const providedSecret = extractBearerToken(req.headers)
+    if (req.method === 'GET' && sub === '/runner/subscriptions') {
+      const out = await handleRunnerListSubscriptions({
+        secret: runnerSecret,
+        providedSecret,
+        store,
+      })
+      return json(res, out.status, out.body)
+    }
+    if (req.method === 'POST' && sub === '/runner/ingest') {
+      const out = await handleRunnerIngest({
+        secret: runnerSecret,
+        providedSecret,
+        body: req.body,
+        store,
+      })
+      return json(res, out.status, out.body)
+    }
+    return json(res, 405, { error: 'Method not allowed' })
+  }
 
   const jwtPayload = await requireJwt(req, res)
   if (!jwtPayload) return
@@ -62,11 +110,6 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
   if (typeof owner !== 'string' || !owner.startsWith('G')) {
     return json(res, 403, { error: 'Account type is not supported yet' })
   }
-
-  if (bodyTooLarge(req)) return json(res, 413, { error: 'Request body too large' })
-
-  const sub = harnessSubPath(req)
-  const store = req.env?.VF_DB ? createHarnessStore(req.env.VF_DB) : null
 
   if (req.method === 'POST' && sub === '/playbooks/compile') {
     const out = await handlePlaybookCompile({
@@ -103,6 +146,58 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
       arenaId = ''
     }
     const out = await handleArenaRead({ owner, arenaId, store })
+    return json(res, out.status, out.body)
+  }
+
+  if (req.method === 'POST' && sub === '/shadow/subscriptions') {
+    const out = await handleCreateShadowSubscription({
+      owner,
+      body: req.body,
+      store,
+    })
+    return json(res, out.status, out.body)
+  }
+
+  if (req.method === 'GET' && sub === '/shadow/subscriptions') {
+    const out = await handleListShadowSubscriptions({ owner, store })
+    return json(res, out.status, out.body)
+  }
+
+  const subMatch = sub.match(/^\/shadow\/subscriptions\/([^/]+)$/)
+  if (req.method === 'PATCH' && subMatch) {
+    let id = ''
+    try {
+      id = decodeURIComponent(subMatch[1])
+    } catch {
+      id = ''
+    }
+    const out = await handleUpdateShadowSubscription({
+      owner,
+      id,
+      body: req.body,
+      store,
+    })
+    return json(res, out.status, out.body)
+  }
+
+  if (req.method === 'GET' && sub === '/runs') {
+    const out = await handleListShadowRuns({
+      owner,
+      query: harnessQuery(req),
+      store,
+    })
+    return json(res, out.status, out.body)
+  }
+
+  const runMatch = sub.match(/^\/runs\/([^/]+)$/)
+  if (req.method === 'GET' && runMatch) {
+    let runId = ''
+    try {
+      runId = decodeURIComponent(runMatch[1])
+    } catch {
+      runId = ''
+    }
+    const out = await handleReadShadowRun({ owner, runId, store })
     return json(res, out.status, out.body)
   }
 

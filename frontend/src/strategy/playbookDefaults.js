@@ -13,6 +13,9 @@ export const DEFAULT_LADDER = Object.freeze([
 export const ARENA_MIN_REPETITIONS = 3
 export const ARENA_DEFAULT_REPETITIONS = 3
 export const ARENA_COST_RATIO_LIMIT = 1.5
+// ADR-T2-1: Absolute token budget per arena evaluation for a user's first
+// with-model candidate before an approved with-model baseline exists.
+export const ARENA_INITIAL_WITH_MODEL_MAX_TOKENS = 5000
 
 export const DEFAULT_PLAYBOOK = Object.freeze({
   schema: PLAYBOOK_SCHEMA,

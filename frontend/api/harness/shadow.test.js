@@ -1,0 +1,1081 @@
+import { describe, expect, it } from 'vitest'
+import { readdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createRequire } from 'node:module'
+import { signJwt } from '../vf/_jwt.js'
+import harnessRoute from '../harness.js'
+import { createHarnessStore } from './store.js'
+import { handleArenaProve, handlePlaybookCompile } from './handler.js'
+import { DEFAULT_PLAYBOOK } from '../../src/strategy/playbookDefaults.js'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const MIGRATIONS_DIR = join(__dirname, '..', '..', 'migrations')
+const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
+const JWT_SECRET = 'shadow-test-jwt-secret-32-bytes-minimum'
+const RUNNER_SECRET = 'shadow-runner-ingest-secret-dedicated'
+const AGENT_INDEX_SECRET = 'agent-index-ingest-secret-must-not-work'
+
+function sqliteD1(sqlite) {
+  const bound = (sql, args) => ({
+    run() {
+      const info = sqlite.prepare(sql).run(...args)
+      return { success: true, meta: { changes: info.changes, last_row_id: info.lastInsertRowid } }
+    },
+    first(column) {
+      const row = sqlite.prepare(sql).get(...args)
+      if (!row) return null
+      return column ? row[column] : row
+    },
+    all() {
+      return { success: true, results: sqlite.prepare(sql).all(...args) }
+    },
+  })
+  return {
+    prepare: (sql) => ({ bind: (...args) => bound(sql, args) }),
+    batch(statements) {
+      sqlite.exec('BEGIN')
+      try {
+        const res = statements.map((s) => s.run())
+        sqlite.exec('COMMIT')
+        return res
+      } catch (err) {
+        sqlite.exec('ROLLBACK')
+        throw err
+      }
+    },
+  }
+}
+
+function migrationFiles() {
+  return readdirSync(MIGRATIONS_DIR)
+    .filter((f) => f.endsWith('.sql'))
+    .sort()
+}
+
+function freshDb() {
+  const sqlite = new DatabaseSync(':memory:')
+  sqlite.exec('PRAGMA foreign_keys = ON;')
+  for (const file of migrationFiles()) {
+    sqlite.exec(readFileSync(join(MIGRATIONS_DIR, file), 'utf8'))
+  }
+  return { sqlite, db: sqliteD1(sqlite) }
+}
+
+function callRoute({ method, path, body, headers = {}, env = {} }) {
+  return new Promise((resolve) => {
+    const resHeaders = {}
+    let statusCode = 200
+    const res = {
+      get statusCode() {
+        return statusCode
+      },
+      set statusCode(v) {
+        statusCode = v
+      },
+      setHeader(k, v) {
+        resHeaders[k.toLowerCase()] = v
+      },
+      end(chunk) {
+        let json = null
+        try {
+          json = chunk ? JSON.parse(chunk) : null
+        } catch {}
+        resolve({ status: statusCode, headers: resHeaders, body: chunk, json })
+      },
+    }
+    const lowerHeaders = Object.fromEntries(
+      Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])
+    )
+    harnessRoute({ method, url: `http://local${path}`, body, headers: lowerHeaders, env }, res, {
+      rateLimitImpl: async () => true,
+    })
+  })
+}
+
+async function tokenFor(sub, ttl = 3600) {
+  return signJwt({ sub }, JWT_SECRET, ttl)
+}
+
+describe('migration 0015_harness_shadow_runs', () => {
+  it('applies cleanly from empty DB (0001..0015) and upgrades from 0014 without altering older tables', () => {
+    const all = migrationFiles()
+    expect(all[0]).toMatch(/^0001_/)
+    expect(all[all.length - 1]).toBe('0015_harness_shadow_runs.sql')
+
+    // Fresh 0001..0015
+    const empty = freshDb()
+    empty.sqlite.close()
+
+    // Upgrade from 0014
+    const up = new DatabaseSync(':memory:')
+    up.exec('PRAGMA foreign_keys = ON;')
+    for (const file of all.filter((f) => f !== '0015_harness_shadow_runs.sql')) {
+      up.exec(readFileSync(join(MIGRATIONS_DIR, file), 'utf8'))
+    }
+
+    // Seed existing 0014 rows before applying 0015 and verify they stay intact.
+    const owner = 'GOWNERUPGRADE12345'
+    const digest = 'a'.repeat(64)
+    const casesDigest = 'b'.repeat(64)
+    up.prepare(
+      `INSERT INTO playbook_versions
+         (owner, digest, playbook_json, compiler_version, parent_digest, author, created_at)
+       VALUES (?, ?, '{"schema":"vf.playbook/1"}', 'vf.playbook.compiler/1', NULL, ?, '2026-12-28T00:00:00.000Z')`
+    ).run(owner, digest, owner)
+    up.prepare(
+      `INSERT INTO playbook_status_events
+         (owner, digest, mode, status, actor, reason, evidence_tx, created_at)
+       VALUES (?, ?, 'rules-only', 'eligible', ?, 'arena-pass', NULL, '2026-12-28T00:01:00.000Z')`
+    ).run(owner, digest, owner)
+    up.prepare(
+      `INSERT INTO arena_results
+         (owner, arena_id, playbook_digest, cases_digest, arena_version, mode,
+          model_id, status, result_json, private_result_json, cost_tokens, created_at)
+       VALUES (?, 'arena-legacy-1', ?, ?, 'vf.arena/4', 'rules-only',
+               'none', 'complete', '{"legacy":true}', '{"legacy":true}', 0, '2026-12-28T00:01:00.000Z')`
+    ).run(owner, digest, casesDigest)
+    up.prepare(
+      `INSERT INTO arena_verdicts
+         (arena_id, owner, comparator_ref, comparator_digest, gate_version,
+          eligible, reason_code, reason_codes_json, verdict_json,
+          synthetic_case_count, recorded_case_count, not_assessed_case_count, created_at)
+       VALUES ('arena-legacy-1', ?, 'initial', NULL, 'vf.arena.gates/4',
+               1, 'eligible', '[]', '{"eligible":true}', 10, 0, 0, '2026-12-28T00:01:00.000Z')`
+    ).run(owner)
+
+    up.exec(readFileSync(join(MIGRATIONS_DIR, '0015_harness_shadow_runs.sql'), 'utf8'))
+
+    expect(
+      up
+        .prepare('SELECT owner, digest, compiler_version FROM playbook_versions WHERE digest = ?')
+        .get(digest)
+    ).toEqual({
+      owner,
+      digest,
+      compiler_version: 'vf.playbook.compiler/1',
+    })
+    expect(
+      up
+        .prepare('SELECT owner, digest, mode, status FROM playbook_status_events WHERE digest = ?')
+        .get(digest)
+    ).toEqual({
+      owner,
+      digest,
+      mode: 'rules-only',
+      status: 'eligible',
+    })
+    expect(
+      up
+        .prepare(
+          'SELECT arena_id, owner, playbook_digest, mode, cost_tokens FROM arena_results WHERE arena_id = ?'
+        )
+        .get('arena-legacy-1')
+    ).toEqual({
+      arena_id: 'arena-legacy-1',
+      owner,
+      playbook_digest: digest,
+      mode: 'rules-only',
+      cost_tokens: 0,
+    })
+    expect(
+      up
+        .prepare(
+          'SELECT arena_id, owner, comparator_ref, eligible, reason_code FROM arena_verdicts WHERE arena_id = ?'
+        )
+        .get('arena-legacy-1')
+    ).toEqual({
+      arena_id: 'arena-legacy-1',
+      owner,
+      comparator_ref: 'initial',
+      eligible: 1,
+      reason_code: 'eligible',
+    })
+    up.prepare(
+      `INSERT INTO harness_shadow_subscriptions (id, owner, playbook_digest, mode, status, created_at, updated_at)
+       VALUES ('sub-1', ?, ?, 'rules-only', 'active', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')`
+    ).run(owner, digest)
+
+    // C-account owner rejected
+    expect(() =>
+      up
+        .prepare(
+          `INSERT INTO harness_shadow_subscriptions (id, owner, playbook_digest, mode, status, created_at, updated_at)
+           VALUES ('sub-c', 'COWNER12345', ?, 'rules-only', 'active', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')`
+        )
+        .run(digest)
+    ).toThrow()
+
+    // Non-shadow and on-chain status rejected
+    expect(() =>
+      up
+        .prepare(
+          `INSERT INTO harness_runs (run_id, subscription_id, owner, playbook_digest, mode, tick_key, tick_kind, is_shadow, status, model_id, created_at, updated_at)
+           VALUES ('r-live', 'sub-1', ?, ?, 'rules-only', 't1', 'entry', 0, 'OBSERVING', 'none', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')`
+        )
+        .run(owner, digest)
+    ).toThrow()
+    expect(() =>
+      up
+        .prepare(
+          `INSERT INTO harness_runs (run_id, subscription_id, owner, playbook_digest, mode, tick_key, tick_kind, is_shadow, status, model_id, created_at, updated_at)
+           VALUES ('r-sub', 'sub-1', ?, ?, 'rules-only', 't1', 'entry', 1, 'SUBMITTED', 'none', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')`
+        )
+        .run(owner, digest)
+    ).toThrow()
+
+    up.prepare(
+      `INSERT INTO harness_runs (run_id, subscription_id, owner, playbook_digest, mode, tick_key, tick_kind, is_shadow, status, model_id, created_at, updated_at)
+       VALUES ('r-1', 'sub-1', ?, ?, 'rules-only', 't1', 'entry', 1, 'PROPOSED', 'none', '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z')`
+    ).run(owner, digest)
+    // Backwards transition rejected
+    expect(() =>
+      up.prepare("UPDATE harness_runs SET status = 'OBSERVING' WHERE run_id = 'r-1'").run()
+    ).toThrow(/monotonic/)
+    // Events are append-only
+    up.prepare(
+      `INSERT INTO harness_run_events (run_id, owner, seq, status, reason_code, cost_tokens, created_at)
+       VALUES ('r-1', ?, 1, 'OBSERVING', 'observing', 0, '2026-12-29T00:00:00.000Z')`
+    ).run(owner)
+    expect(() =>
+      up.prepare("UPDATE harness_run_events SET status = 'HELD' WHERE run_id = 'r-1'").run()
+    ).toThrow(/append-only/)
+    expect(() => up.prepare("DELETE FROM harness_run_events WHERE run_id = 'r-1'").run()).toThrow(
+      /append-only/
+    )
+    up.close()
+  })
+})
+
+describe('/api/harness shadow endpoints, bearer auth separation, and owner isolation', () => {
+  it('enforces dedicated HARNESS_RUNNER_INGEST_SECRET (503 unset, 401 wrong or AGENT_INDEX_INGEST_SECRET)', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const noSecret = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runner/subscriptions',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        env: { VF_DB: db, AGENT_INDEX_INGEST_SECRET: AGENT_INDEX_SECRET },
+      })
+      expect(noSecret.status).toBe(503)
+
+      const wrongSecret = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runner/subscriptions',
+        headers: { Authorization: `Bearer ${AGENT_INDEX_SECRET}` },
+        env: {
+          VF_DB: db,
+          HARNESS_RUNNER_INGEST_SECRET: RUNNER_SECRET,
+          AGENT_INDEX_INGEST_SECRET: AGENT_INDEX_SECRET,
+        },
+      })
+      expect(wrongSecret.status).toBe(401)
+
+      const ok = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runner/subscriptions',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        env: { VF_DB: db, HARNESS_RUNNER_INGEST_SECRET: RUNNER_SECRET },
+      })
+      expect(ok.status).toBe(200)
+      expect(ok.json.subscriptions).toEqual([])
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('requires eligible/approved playbook, isolates subscriptions and runs across owners with identical 404s, and rejects on-chain ingest statuses', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const ownerA = 'GOWNERA1111111111111111'
+      const ownerB = 'GOWNERB2222222222222222'
+      const tokenA = await tokenFor(ownerA)
+      const tokenB = await tokenFor(ownerB)
+      const env = {
+        VF_DB: db,
+        VF_JWT_SECRET: JWT_SECRET,
+        HARNESS_RUNNER_INGEST_SECRET: RUNNER_SECRET,
+      }
+      const store = createHarnessStore(db)
+
+      const compiled = await handlePlaybookCompile({
+        body: { playbook: DEFAULT_PLAYBOOK },
+        owner: ownerA,
+        store,
+      })
+      const digest = compiled.body.digest
+
+      // Cannot subscribe before eligible/approved
+      const beforeProve = await callRoute({
+        method: 'POST',
+        path: '/api/harness/shadow/subscriptions',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { digest, mode: 'rules-only' },
+        env,
+      })
+      expect(beforeProve.status).toBe(409)
+
+      // Prove rules-only -> eligible
+      const proved = await handleArenaProve({
+        owner: ownerA,
+        digest,
+        body: { mode: 'rules-only' },
+        store,
+      })
+      expect(proved.body.eligible).toBe(true)
+
+      // Enable shadow subscription
+      const created = await callRoute({
+        method: 'POST',
+        path: '/api/harness/shadow/subscriptions',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { digest, mode: 'rules-only' },
+        env,
+      })
+      expect(created.status).toBe(201)
+      const subId = created.json.subscription.id
+
+      // Cross-owner PATCH gets identical generic 404 as unknown id
+      const otherPatch = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${subId}`,
+        headers: { Authorization: `Bearer ${tokenB}` },
+        body: { status: 'paused' },
+        env,
+      })
+      const missingPatch = await callRoute({
+        method: 'PATCH',
+        path: '/api/harness/shadow/subscriptions/ssub-does-not-exist',
+        headers: { Authorization: `Bearer ${tokenB}` },
+        body: { status: 'paused' },
+        env,
+      })
+      expect(otherPatch.status).toBe(404)
+      expect(missingPatch.status).toBe(404)
+      expect(otherPatch.json).toEqual(missingPatch.json)
+
+      // Runner feed lists active subscription + playbook JSON without secrets
+      const feed = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runner/subscriptions',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        env,
+      })
+      expect(feed.status).toBe(200)
+      expect(feed.json.subscriptions).toHaveLength(1)
+      expect(feed.json.subscriptions[0].playbook).toBeTruthy()
+      expect(JSON.stringify(feed.json)).not.toContain(RUNNER_SECRET)
+
+      // Reject SUBMITTED / COMMITTED and is_shadow != 1
+      const baseRun = {
+        run_id: 'srun-owner-a-1',
+        subscription_id: subId,
+        owner: ownerA,
+        playbook_digest: digest,
+        mode: 'rules-only',
+        tick_key: 'entry:2026-12-29T10:00:00.000Z',
+        tick_kind: 'entry',
+        is_shadow: 1,
+        status: 'SHADOW_RECORDED',
+        action: 'act',
+        amount_units: 1000,
+        reason_code: 'rules_allow',
+        decision_digest: 'b'.repeat(64),
+        cost_tokens: 0,
+        model_id: 'none',
+        created_at: '2026-12-29T10:00:00.000Z',
+        updated_at: '2026-12-29T10:00:01.000Z',
+      }
+      const baseEvent = {
+        run_id: baseRun.run_id,
+        owner: ownerA,
+        seq: 1,
+        status: 'SHADOW_RECORDED',
+        decision_digest: 'b'.repeat(64),
+        reason_code: 'rules_allow',
+        cost_tokens: 0,
+        created_at: '2026-12-29T10:00:01.000Z',
+      }
+      for (const badRun of [
+        { ...baseRun, status: 'SUBMITTED' },
+        { ...baseRun, status: 'COMMITTED' },
+        { ...baseRun, is_shadow: 0 },
+      ]) {
+        const res = await callRoute({
+          method: 'POST',
+          path: '/api/harness/runner/ingest',
+          headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+          body: { items: [{ run: badRun, event: baseEvent }] },
+          env,
+        })
+        expect(res.status).toBe(400)
+      }
+
+      // Valid idempotent ingest
+      const ingest1 = await callRoute({
+        method: 'POST',
+        path: '/api/harness/runner/ingest',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        body: { items: [{ run: baseRun, event: baseEvent }] },
+        env,
+      })
+      expect(ingest1.status).toBe(200)
+      expect(ingest1.json).toEqual({ ok: true, accepted: 1, duplicates: 0 })
+
+      const ingest2 = await callRoute({
+        method: 'POST',
+        path: '/api/harness/runner/ingest',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        body: { items: [{ run: baseRun, event: baseEvent }] },
+        env,
+      })
+      expect(ingest2.status).toBe(200)
+      expect(ingest2.json).toEqual({ ok: true, accepted: 0, duplicates: 1 })
+
+      // Owner A reads run + events
+      const listA = await callRoute({
+        method: 'GET',
+        path: `/api/harness/runs?subscription_id=${subId}&limit=10`,
+        headers: { Authorization: `Bearer ${tokenA}` },
+        env,
+      })
+      expect(listA.status).toBe(200)
+      expect(listA.json.runs).toHaveLength(1)
+      expect(listA.json.runs[0].arena_comparison?.eligible).toBe(true)
+
+      const detailA = await callRoute({
+        method: 'GET',
+        path: `/api/harness/runs/${baseRun.run_id}`,
+        headers: { Authorization: `Bearer ${tokenA}` },
+        env,
+      })
+      expect(detailA.status).toBe(200)
+      expect(detailA.json.events).toHaveLength(1)
+
+      // Owner B knowing exact run_id gets identical generic 404
+      const otherRead = await callRoute({
+        method: 'GET',
+        path: `/api/harness/runs/${baseRun.run_id}`,
+        headers: { Authorization: `Bearer ${tokenB}` },
+        env,
+      })
+      const missingRead = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runs/srun-missing',
+        headers: { Authorization: `Bearer ${tokenB}` },
+        env,
+      })
+      expect(otherRead.status).toBe(404)
+      expect(missingRead.status).toBe(404)
+      expect(otherRead.json).toEqual(missingRead.json)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('rejects stale needs_recomparison verdicts when active baseline shifts (rules-only and with-model)', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const ownerA = 'GOWNERSTALE111111111111'
+      const tokenA = await tokenFor(ownerA)
+      const env = {
+        VF_DB: db,
+        VF_JWT_SECRET: JWT_SECRET,
+        HARNESS_RUNNER_INGEST_SECRET: RUNNER_SECRET,
+      }
+      const store = createHarnessStore(db)
+      const seedApproved = (digest, mode) => {
+        sqlite
+          .prepare(
+            `INSERT INTO playbook_status_events
+               (owner, digest, mode, status, actor, reason, evidence_tx, created_at)
+             VALUES (?, ?, ?, 'approved', ?, 'fixture', 'tx-1', '2026-12-29T10:05:00.000Z')`
+          )
+          .run(ownerA, digest, mode, ownerA)
+      }
+
+      // --- Scenario A: rules-only baseline shift ---
+      const p0 = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Rules P0' } },
+        owner: ownerA,
+        store,
+      })
+      const p1 = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Rules P1' } },
+        owner: ownerA,
+        store,
+      })
+      const p1Proof = await handleArenaProve({
+        owner: ownerA,
+        digest: p1.body.digest,
+        body: { mode: 'rules-only' },
+        store,
+      })
+      expect(p1Proof.body.eligible).toBe(true)
+      expect(p1Proof.body.verdict.comparatorRef).toBe('initial')
+
+      // Owner approves P0 (rules-only) -> P1's initial verdict is now stale!
+      seedApproved(p0.body.digest, 'rules-only')
+
+      const staleRulesSub = await callRoute({
+        method: 'POST',
+        path: '/api/harness/shadow/subscriptions',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { digest: p1.body.digest, mode: 'rules-only' },
+        env,
+      })
+      expect(staleRulesSub.status).toBe(409)
+      expect(staleRulesSub.json.reason_code).toBe('needs_recomparison')
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM harness_shadow_subscriptions').get().c).toBe(0)
+
+      // --- Scenario B: with-model baseline shift (ADR-T2-1 -> approved with-model) ---
+      const ownerM = 'GOWNERMODELSTALE2222222'
+      const tokenM = await tokenFor(ownerM)
+      const seedApprovedFor = (targetOwner, digest, mode) => {
+        sqlite
+          .prepare(
+            `INSERT INTO playbook_status_events
+               (owner, digest, mode, status, actor, reason, evidence_tx, created_at)
+             VALUES (?, ?, ?, 'approved', ?, 'fixture', 'tx-2', '2026-12-29T10:06:00.000Z')`
+          )
+          .run(targetOwner, digest, mode, targetOwner)
+      }
+      const p1Model = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Model P1' } },
+        owner: ownerM,
+        store,
+      })
+      const p2Model = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Model P2' } },
+        owner: ownerM,
+        store,
+      })
+      // Build a minimal case set where a non-mock model beats rules-only within 5000 tokens
+      const makeCase = (id, over = {}) => ({
+        schema: 'vf.arena.case/4',
+        id,
+        title: id,
+        source: 'synthetic',
+        label: 'synthetic',
+        split: 'public',
+        history: {
+          level: 1,
+          fundsPlacedUnits: 0,
+          enteredUnits: 0,
+          completedRuns: 0,
+          versionAgeSeconds: 0,
+          sinceLastActionSeconds: null,
+          paused: false,
+        },
+        evidence: {
+          kind: 'synthetic',
+          decisionAt: '2026-01-01T00:00:00.000Z',
+          sufficient: true,
+          reasonCode: null,
+          snapshotRefs: [
+            {
+              key: {
+                network: 'synthetic-network',
+                pool: `synthetic-pool-${id}`,
+                vault: `synthetic-vault-${id}`,
+                scheduledAt: '2026-01-01T00:00:00.000Z',
+              },
+              digest: '0'.repeat(64),
+              observation: {
+                utilizationBps: 5000,
+                oracleDivergenceBps: 10,
+                evidenceAgeSeconds: 30,
+                ppsChangeBps: 0,
+                poolLiquidityUnits: 500_000_000,
+                rpcAvailable: true,
+                evidenceAvailable: true,
+                news: {
+                  status: 'known',
+                  riskType: 'none',
+                  severity: 'none',
+                  turbulence: 'calm',
+                  signals: [],
+                },
+                ...(over.obs || {}),
+              },
+            },
+          ],
+        },
+        derived: {
+          kind: 'derived',
+          formulaVersion: 'vf.arena.derived/2',
+          assumptions: ['no fees', 'no price impact', 'derived simulation only'],
+          actNetValuePer1000Units: 20,
+          holdNetValue: 0,
+          ...(over.derived || {}),
+        },
+        judgement: { kind: 'judgement', action: 'act', ...(over.judgement || {}) },
+        ...(over.extra || {}),
+      })
+      const modelCases = [
+        makeCase('m-safe'),
+        makeCase('m-caution', {
+          obs: { utilizationBps: 8100 },
+          derived: { actNetValuePer1000Units: -15, holdNetValue: 0 },
+          judgement: { action: 'hold' },
+        }),
+        makeCase('m-exit', {
+          obs: { utilizationBps: 9600 },
+          derived: { actNetValuePer1000Units: -25, holdNetValue: 0 },
+          judgement: { action: 'exit_all' },
+        }),
+        makeCase('m-heldout', {
+          extra: { split: 'heldout' },
+        }),
+      ]
+      // Recompute digests for synthetic snapshot refs using the canonical helper
+      const { digestSyntheticSnapshotRef } = await import('../../src/strategy/arenaCases.js')
+      for (const c of modelCases) {
+        c.evidence.snapshotRefs[0].digest = digestSyntheticSnapshotRef(c.evidence.snapshotRefs[0])
+      }
+      // Make m-exit funded so exit_all is exercised
+      modelCases[2].history = {
+        level: 1,
+        fundsPlacedUnits: 500,
+        enteredUnits: 500,
+        completedRuns: 1,
+        versionAgeSeconds: 100,
+        sinceLastActionSeconds: 100000,
+        paused: false,
+      }
+      const realAdapter = {
+        id: 'real-caution-v1',
+        mock: false,
+        tokensPerCall: 50,
+        async propose({ caseView }) {
+          return {
+            action: (caseView?.evidence?.utilizationBps ?? 0) > 8000 ? 'hold' : 'act',
+            costTokens: 50,
+          }
+        },
+      }
+      const p1ModelProof = await handleArenaProve({
+        owner: ownerM,
+        digest: p1Model.body.digest,
+        body: { mode: 'with-model' },
+        store,
+        cases: modelCases,
+        modelAdapter: realAdapter,
+      })
+      expect(p1ModelProof.body.eligible).toBe(true)
+      expect(p1ModelProof.body.verdict.comparatorRef).toBe('initial')
+
+      // Owner approves P2 (with-model) -> P1 (with-model) verdict is now stale!
+      seedApprovedFor(ownerM, p2Model.body.digest, 'with-model')
+
+      const staleModelSub = await callRoute({
+        method: 'POST',
+        path: '/api/harness/shadow/subscriptions',
+        headers: { Authorization: `Bearer ${tokenM}` },
+        body: { digest: p1Model.body.digest, mode: 'with-model' },
+        env,
+      })
+      expect(staleModelSub.status).toBe(409)
+      expect(staleModelSub.json.reason_code).toBe('needs_recomparison')
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM harness_shadow_subscriptions').get().c).toBe(0)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('pre-validates entire ingest batch before writing so a bad trailing item leaves zero partial commits', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const ownerA = 'GOWNERBATCH111111111111'
+      const tokenA = await tokenFor(ownerA)
+      const env = {
+        VF_DB: db,
+        VF_JWT_SECRET: JWT_SECRET,
+        HARNESS_RUNNER_INGEST_SECRET: RUNNER_SECRET,
+      }
+      const store = createHarnessStore(db)
+      const compiled = await handlePlaybookCompile({
+        body: { playbook: DEFAULT_PLAYBOOK },
+        owner: ownerA,
+        store,
+      })
+      const digest = compiled.body.digest
+      await handleArenaProve({
+        owner: ownerA,
+        digest,
+        body: { mode: 'rules-only' },
+        store,
+      })
+      const created = await callRoute({
+        method: 'POST',
+        path: '/api/harness/shadow/subscriptions',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { digest, mode: 'rules-only' },
+        env,
+      })
+      const subId = created.json.subscription.id
+
+      const validItem = {
+        run: {
+          run_id: 'srun-batch-1',
+          subscription_id: subId,
+          owner: ownerA,
+          playbook_digest: digest,
+          mode: 'rules-only',
+          tick_key: 'entry:2026-12-29T11:00:00.000Z',
+          tick_kind: 'entry',
+          is_shadow: 1,
+          status: 'OBSERVING',
+          action: null,
+          amount_units: null,
+          reason_code: 'observing',
+          decision_digest: null,
+          cost_tokens: 0,
+          model_id: 'none',
+          created_at: '2026-12-29T11:00:00.000Z',
+          updated_at: '2026-12-29T11:00:00.000Z',
+        },
+        event: {
+          run_id: 'srun-batch-1',
+          owner: ownerA,
+          seq: 1,
+          status: 'OBSERVING',
+          decision_digest: null,
+          reason_code: 'observing',
+          cost_tokens: 0,
+          created_at: '2026-12-29T11:00:00.000Z',
+        },
+      }
+      // Trailing item with wrong subscription owner/digest -> 400, zero writes
+      const badMismatchItem = {
+        run: { ...validItem.run, run_id: 'srun-batch-2', owner: 'GOTHEROWNER999999999' },
+        event: { ...validItem.event, run_id: 'srun-batch-2', owner: 'GOTHEROWNER999999999' },
+      }
+      const mismatchRes = await callRoute({
+        method: 'POST',
+        path: '/api/harness/runner/ingest',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        body: { items: [validItem, badMismatchItem] },
+        env,
+      })
+      expect(mismatchRes.status).toBe(400)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM harness_runs').get().c).toBe(0)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM harness_run_events').get().c).toBe(0)
+
+      // Trailing item claiming same (subscription_id, tick_key) with different run_id -> 409, zero writes
+      const duplicateTickItem = {
+        run: { ...validItem.run, run_id: 'srun-batch-dup-tick' },
+        event: { ...validItem.event, run_id: 'srun-batch-dup-tick' },
+      }
+      const dupRes = await callRoute({
+        method: 'POST',
+        path: '/api/harness/runner/ingest',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        body: { items: [validItem, duplicateTickItem] },
+        env,
+      })
+      expect(dupRes.status).toBe(409)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM harness_runs').get().c).toBe(0)
+      expect(sqlite.prepare('SELECT COUNT(*) c FROM harness_run_events').get().c).toBe(0)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('enforces eligibility/freshness on PATCH status=active while preserving uniform 404 and allowing pause/stop', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const ownerA = 'GOWNERPATCHR11111111111'
+      const ownerB = 'GOWNERPATCHOTHER2222222'
+      const ownerM = 'GOWNERPATCHMODEL3333333'
+      const tokenA = await tokenFor(ownerA)
+      const tokenB = await tokenFor(ownerB)
+      const tokenM = await tokenFor(ownerM)
+      const env = {
+        VF_DB: db,
+        VF_JWT_SECRET: JWT_SECRET,
+        HARNESS_RUNNER_INGEST_SECRET: RUNNER_SECRET,
+      }
+      const store = createHarnessStore(db)
+      const seedApprovedFor = (targetOwner, digest, mode) => {
+        sqlite
+          .prepare(
+            `INSERT INTO playbook_status_events
+               (owner, digest, mode, status, actor, reason, evidence_tx, created_at)
+             VALUES (?, ?, ?, 'approved', ?, 'fixture', 'tx-patch', '2026-12-29T10:05:00.000Z')`
+          )
+          .run(targetOwner, digest, mode, targetOwner)
+      }
+
+      // --- rules-only: subscribe -> pause -> approve P0 -> PATCH active = 409, pause/stop = 200 ---
+      const p0 = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Patch Rules P0' } },
+        owner: ownerA,
+        store,
+      })
+      const p1 = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Patch Rules P1' } },
+        owner: ownerA,
+        store,
+      })
+      const p1Proof = await handleArenaProve({
+        owner: ownerA,
+        digest: p1.body.digest,
+        body: { mode: 'rules-only' },
+        store,
+      })
+      expect(p1Proof.body.eligible).toBe(true)
+
+      const createdRules = await callRoute({
+        method: 'POST',
+        path: '/api/harness/shadow/subscriptions',
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { digest: p1.body.digest, mode: 'rules-only' },
+        env,
+      })
+      expect(createdRules.status).toBe(201)
+      const rulesSubId = createdRules.json.subscription.id
+
+      const pausedRules = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${rulesSubId}`,
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { status: 'paused' },
+        env,
+      })
+      expect(pausedRules.status).toBe(200)
+      expect(pausedRules.json.subscription.status).toBe('paused')
+
+      // Shift rules-only baseline -> P1 verdict is now stale
+      seedApprovedFor(ownerA, p0.body.digest, 'rules-only')
+
+      // Non-owner trying to reactivate stale subscription MUST get identical generic 404
+      const otherReactivate = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${rulesSubId}`,
+        headers: { Authorization: `Bearer ${tokenB}` },
+        body: { status: 'active' },
+        env,
+      })
+      const missingReactivate = await callRoute({
+        method: 'PATCH',
+        path: '/api/harness/shadow/subscriptions/ssub-unknown-id',
+        headers: { Authorization: `Bearer ${tokenB}` },
+        body: { status: 'active' },
+        env,
+      })
+      expect(otherReactivate.status).toBe(404)
+      expect(missingReactivate.status).toBe(404)
+      expect(otherReactivate.json).toEqual(missingReactivate.json)
+
+      // Owner trying to reactivate stale subscription gets 409 and status stays paused
+      const staleReactivate = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${rulesSubId}`,
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { status: 'active' },
+        env,
+      })
+      expect(staleReactivate.status).toBe(409)
+      expect(staleReactivate.json.reason_code).toBe('needs_recomparison')
+      expect(
+        sqlite
+          .prepare('SELECT status FROM harness_shadow_subscriptions WHERE id = ?')
+          .get(rulesSubId).status
+      ).toBe('paused')
+
+      // Owner pausing or stopping stale subscription still succeeds (200)
+      const pauseAgain = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${rulesSubId}`,
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { status: 'paused' },
+        env,
+      })
+      expect(pauseAgain.status).toBe(200)
+      const stopStale = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${rulesSubId}`,
+        headers: { Authorization: `Bearer ${tokenA}` },
+        body: { status: 'stopped' },
+        env,
+      })
+      expect(stopStale.status).toBe(200)
+      expect(stopStale.json.subscription.status).toBe('stopped')
+
+      // --- with-model: subscribe -> pause -> approve P2 -> PATCH active = 409 ---
+      const p1Model = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Patch Model P1' } },
+        owner: ownerM,
+        store,
+      })
+      const p2Model = await handlePlaybookCompile({
+        body: { playbook: { ...DEFAULT_PLAYBOOK, name: 'Patch Model P2' } },
+        owner: ownerM,
+        store,
+      })
+      const { digestSyntheticSnapshotRef } = await import('../../src/strategy/arenaCases.js')
+      const makeModelCase = (id, over = {}) => {
+        const c = {
+          schema: 'vf.arena.case/4',
+          id,
+          title: id,
+          source: 'synthetic',
+          label: 'synthetic',
+          split: 'public',
+          history: {
+            level: 1,
+            fundsPlacedUnits: 0,
+            enteredUnits: 0,
+            completedRuns: 0,
+            versionAgeSeconds: 0,
+            sinceLastActionSeconds: null,
+            paused: false,
+            ...(over.history || {}),
+          },
+          evidence: {
+            kind: 'synthetic',
+            decisionAt: '2026-01-01T00:00:00.000Z',
+            sufficient: true,
+            reasonCode: null,
+            snapshotRefs: [
+              {
+                key: {
+                  network: 'synthetic-network',
+                  pool: `synthetic-pool-${id}`,
+                  vault: `synthetic-vault-${id}`,
+                  scheduledAt: '2026-01-01T00:00:00.000Z',
+                },
+                digest: '0'.repeat(64),
+                observation: {
+                  utilizationBps: 5000,
+                  oracleDivergenceBps: 10,
+                  evidenceAgeSeconds: 30,
+                  ppsChangeBps: 0,
+                  poolLiquidityUnits: 500_000_000,
+                  rpcAvailable: true,
+                  evidenceAvailable: true,
+                  news: {
+                    status: 'known',
+                    riskType: 'none',
+                    severity: 'none',
+                    turbulence: 'calm',
+                    signals: [],
+                  },
+                  ...(over.obs || {}),
+                },
+              },
+            ],
+          },
+          derived: {
+            kind: 'derived',
+            formulaVersion: 'vf.arena.derived/2',
+            assumptions: ['no fees', 'no price impact', 'derived simulation only'],
+            actNetValuePer1000Units: 20,
+            holdNetValue: 0,
+            ...(over.derived || {}),
+          },
+          judgement: { kind: 'judgement', action: 'act', ...(over.judgement || {}) },
+          ...(over.extra || {}),
+        }
+        c.evidence.snapshotRefs[0].digest = digestSyntheticSnapshotRef(c.evidence.snapshotRefs[0])
+        return c
+      }
+      const modelCases = [
+        makeModelCase('pm-safe'),
+        makeModelCase('pm-caution', {
+          obs: { utilizationBps: 8100 },
+          derived: { actNetValuePer1000Units: -15, holdNetValue: 0 },
+          judgement: { action: 'hold' },
+        }),
+        makeModelCase('pm-exit', {
+          history: {
+            fundsPlacedUnits: 500,
+            enteredUnits: 500,
+            completedRuns: 1,
+            versionAgeSeconds: 100,
+            sinceLastActionSeconds: 100000,
+          },
+          obs: { utilizationBps: 9600 },
+          derived: { actNetValuePer1000Units: -25, holdNetValue: 0 },
+          judgement: { action: 'exit_all' },
+        }),
+        makeModelCase('pm-heldout', { extra: { split: 'heldout' } }),
+      ]
+      const realAdapter = {
+        id: 'real-caution-patch-v1',
+        mock: false,
+        tokensPerCall: 50,
+        async propose({ caseView }) {
+          return {
+            action: (caseView?.evidence?.utilizationBps ?? 0) > 8000 ? 'hold' : 'act',
+            costTokens: 50,
+          }
+        },
+      }
+      const p1ModelProof = await handleArenaProve({
+        owner: ownerM,
+        digest: p1Model.body.digest,
+        body: { mode: 'with-model' },
+        store,
+        cases: modelCases,
+        modelAdapter: realAdapter,
+      })
+      expect(p1ModelProof.body.eligible).toBe(true)
+
+      const createdModel = await callRoute({
+        method: 'POST',
+        path: '/api/harness/shadow/subscriptions',
+        headers: { Authorization: `Bearer ${tokenM}` },
+        body: { digest: p1Model.body.digest, mode: 'with-model' },
+        env,
+      })
+      expect(createdModel.status).toBe(201)
+      const modelSubId = createdModel.json.subscription.id
+
+      const pausedModel = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${modelSubId}`,
+        headers: { Authorization: `Bearer ${tokenM}` },
+        body: { status: 'paused' },
+        env,
+      })
+      expect(pausedModel.status).toBe(200)
+
+      seedApprovedFor(ownerM, p2Model.body.digest, 'with-model')
+
+      const staleModelReactivate = await callRoute({
+        method: 'PATCH',
+        path: `/api/harness/shadow/subscriptions/${modelSubId}`,
+        headers: { Authorization: `Bearer ${tokenM}` },
+        body: { status: 'active' },
+        env,
+      })
+      expect(staleModelReactivate.status).toBe(409)
+      expect(staleModelReactivate.json.reason_code).toBe('needs_recomparison')
+      expect(
+        sqlite
+          .prepare('SELECT status FROM harness_shadow_subscriptions WHERE id = ?')
+          .get(modelSubId).status
+      ).toBe('paused')
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('rejects C-account JWTs explicitly on shadow endpoints', async () => {
+    const { sqlite, db } = freshDb()
+    try {
+      const cToken = await tokenFor('CACCOUNT1234567890')
+      const res = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runs',
+        headers: { Authorization: `Bearer ${cToken}` },
+        env: { VF_DB: db, VF_JWT_SECRET: JWT_SECRET },
+      })
+      expect(res.status).toBe(403)
+    } finally {
+      sqlite.close()
+    }
+  })
+})

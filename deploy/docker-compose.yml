@@ -43,5 +43,28 @@ services:
     restart: unless-stopped
     command: tunnel --no-autoupdate run --token ${CLOUDFLARED_TUNNEL_TOKEN}
 
+  # Opt-in non-custodial shadow runner (no signing keys, no relayer.env access).
+  # Start explicitly with: docker compose --profile runner up -d runner
+  runner:
+    profiles: ["runner"]
+    build:
+      context: ..
+      dockerfile: runner/Dockerfile
+    restart: unless-stopped
+    env_file: ${RUNNER_ENV_FILE:-runner.env}
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp
+    environment:
+      NODE_ENV: production
+      RUNNER_DB_PATH: /data/runner.db
+    volumes:
+      - runner-data:/data
+    # NOTE: no `ports:` and no access to relayer.env or Stellar signing secrets.
+
 volumes:
   relayer-data:
+  runner-data:

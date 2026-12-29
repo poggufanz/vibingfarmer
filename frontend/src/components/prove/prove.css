@@ -450,6 +450,54 @@
   font-size: 14px;
   line-height: 1.5;
 }
+.prove-shadow-table {
+  min-width: 560px;
+}
+
+.prove-shadow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.prove-btn-compact {
+  min-height: 34px;
+  padding: 0 14px;
+  font-size: 13px;
+}
+
+.prove-link-btn {
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--pc-ink);
+  font: inherit;
+  font-family: var(--font-mono, 'JetBrains Mono Variable', monospace);
+  font-size: 12.5px;
+  text-decoration: underline;
+  text-decoration-color: var(--pc-line-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+  text-align: left;
+  word-break: break-all;
+}
+
+.prove-link-btn:hover {
+  text-decoration-color: var(--pc-ink);
+}
+
+.prove-link-btn:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.prove-mono-short {
+  font-family: var(--font-mono, 'JetBrains Mono Variable', monospace);
+  font-size: 12.5px;
+  word-break: break-all;
+}
 
 @media (max-width: 767px) {
   .prove-plate {
@@ -458,5 +506,8 @@
   .prove-gate-list li {
     grid-template-columns: 1fr;
     gap: 2px;
+  }
+  .prove-btn-compact {
+    min-height: 44px;
   }
 }
