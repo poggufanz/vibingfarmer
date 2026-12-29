@@ -305,6 +305,37 @@
   font-size: 0.85rem;
   line-height: 1.45;
 }
+.prove-shadow-table {
+  min-width: 560px;
+}
+.prove-shadow-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.prove-btn-compact {
+  min-height: 32px;
+  padding: 4px 12px;
+  font-size: 0.78rem;
+}
+.prove-link-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-family: var(--font-mono, 'JetBrains Mono Variable', monospace);
+  font-size: 0.78rem;
+  text-decoration: underline;
+  cursor: pointer;
+  text-align: left;
+  word-break: break-all;
+}
+.prove-mono-short {
+  font-family: var(--font-mono, 'JetBrains Mono Variable', monospace);
+  font-size: 0.78rem;
+  word-break: break-all;
+}
 @media (max-width: 640px) {
   .prove-plate {
     padding: 14px;

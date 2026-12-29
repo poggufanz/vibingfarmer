@@ -54,6 +54,7 @@ const GATE_LABELS = Object.freeze({
   'required-exit': 'Required exits',
   'cost-zero-mode': 'Mode cost',
   'cost-ratio': 'Cost ratio',
+  'disturbance-hold': 'Outage hold',
   'model-better-than-rules': 'With-model vs rules',
   'mock-model': 'Model check',
 })
@@ -137,6 +138,35 @@ const GATE_DETAIL_PATTERNS = [
   [/^rules-only cost 0$/, () => '0 tokens in rules-only mode'],
   [/^rules-only must have zero cost$/, () => 'Rules-only must cost 0 tokens'],
   [/^Baseline not comparable for cost ratio$/, () => 'Baseline is not comparable for cost ratio'],
+  [
+    /^Within initial with-model token budget \((\d+)\/(\d+)\)$/,
+    (_, used, max) => `Within initial token budget (${used}/${max} tokens)`,
+  ],
+  [
+    /^With-model cost exceeds initial token budget \((\d+)\/(\d+)\)$/,
+    (_, used, max) => `Exceeds initial token budget (${used}/${max} tokens)`,
+  ],
+  [
+    /^Initial comparator deposit-once-hold marked for first with-model evaluation$/,
+    () => 'Initial baseline · first with-model evaluation',
+  ],
+  [
+    /^Comparable active approved rules-only baseline (.+) for first with-model evaluation$/,
+    (_, ref) => `Approved rules-only baseline ${ref} · first with-model evaluation`,
+  ],
+  [/^No non-exit model outage test case$/, () => 'No non-exit model outage test case'],
+  [
+    /^with-model held on all model_unavailable disturbance repetitions$/,
+    () => 'Held on all model outage test repetitions',
+  ],
+  [
+    /^with-model acted during a model_unavailable disturbance case$/,
+    () => 'Acted during a model outage test case',
+  ],
+  [
+    /^with-model did not hold on all repetitions of model_unavailable disturbance case$/,
+    () => 'Did not hold on every model outage test repetition',
+  ],
   [/^Selected cost exceeds baseline ratio limit$/, () => 'Cost exceeds the baseline ratio limit'],
   [/^Within baseline cost ratio$/, () => 'Within the baseline cost ratio'],
   [/^Not applicable without approved baseline$/, () => 'No approved baseline to compare cost'],
@@ -530,6 +560,252 @@ function ResultSection({ title, result }) {
   )
 }
 
+const SHADOW_BANNER_COPY =
+  'Shadow mode — simulated decisions on live testnet data, no funds moved, no signing keys held'
+
+function shadowStatusBadgeClass(status) {
+  if (status === 'SHADOW_RECORDED' || status === 'VALIDATED' || status === 'active') {
+    return 'prove-badge prove-badge--ok'
+  }
+  if (status === 'FAILED') return 'prove-badge prove-badge--danger'
+  return 'prove-badge prove-badge--warn'
+}
+
+function formatReasonLabel(code) {
+  if (!code) return 'None'
+  return String(code)
+    .replace(/[_-]+/g, ' ')
+    .replace(/^./, (c) => c.toUpperCase())
+}
+
+function ShadowRunsSection({
+  subscriptions,
+  runs,
+  selectedRun,
+  busy,
+  error,
+  eligibleRulesDigest,
+  eligibleModelDigest,
+  onEnableShadow,
+  onSetStatus,
+  onSelectRun,
+  onRefresh,
+}) {
+  return (
+    <section className="prove-plate" aria-labelledby="prove-shadow-title">
+      <div className="prove-plate-head">
+        <div>
+          <h2 id="prove-shadow-title" className="prove-plate-title">
+            Shadow runs
+          </h2>
+          <p className="prove-plate-lede">{SHADOW_BANNER_COPY}</p>
+        </div>
+        <span className="prove-badge prove-badge--warn" role="status">
+          Shadow mode
+        </span>
+      </div>
+
+      <div className="prove-actions">
+        <button
+          type="button"
+          className="pc-button pc-button--secondary"
+          disabled={busy || !onRefresh}
+          onClick={() => onRefresh?.()}
+        >
+          Refresh shadow runs
+        </button>
+        {eligibleRulesDigest ? (
+          <button
+            type="button"
+            className="pc-button pc-button--primary"
+            disabled={busy}
+            onClick={() => onEnableShadow?.(eligibleRulesDigest, 'rules-only')}
+          >
+            Enable shadow (rules-only)
+          </button>
+        ) : null}
+        {eligibleModelDigest ? (
+          <button
+            type="button"
+            className="pc-button pc-button--secondary"
+            disabled={busy}
+            onClick={() => onEnableShadow?.(eligibleModelDigest, 'with-model')}
+          >
+            Enable shadow (with-model)
+          </button>
+        ) : null}
+      </div>
+
+      {error ? (
+        <p className="prove-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="prove-cases" role="region" aria-label="Active shadow subscriptions">
+        <h3 className="prove-subtitle">Subscriptions</h3>
+        {subscriptions.length === 0 ? (
+          <p className="prove-note">No active shadow subscriptions yet.</p>
+        ) : (
+          <div className="prove-table-wrap" tabIndex={0}>
+            <table className="prove-table prove-shadow-table">
+              <thead>
+                <tr>
+                  <th scope="col">Playbook</th>
+                  <th scope="col">Mode</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Arena comparison</th>
+                  <th scope="col">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {subscriptions.map((sub) => (
+                  <tr key={sub.id}>
+                    <td>
+                      <code className="prove-mono-short">
+                        {String(sub.playbook_digest || '').slice(0, 12)}...
+                      </code>
+                    </td>
+                    <td>{sub.mode}</td>
+                    <td>
+                      <span className={shadowStatusBadgeClass(sub.status)}>{sub.status}</span>
+                    </td>
+                    <td>
+                      {sub.arena_comparison ? (
+                        <span className="prove-note">
+                          {sub.arena_comparison.eligible ? 'Eligible' : 'Not eligible'} ·{' '}
+                          {sub.arena_comparison.cost_tokens ?? 0} tokens
+                        </span>
+                      ) : (
+                        <span className="prove-note">Unavailable</span>
+                      )}
+                    </td>
+                    <td>
+                      <div className="prove-shadow-actions">
+                        {sub.status !== 'active' ? (
+                          <button
+                            type="button"
+                            className="pc-button pc-button--secondary prove-btn-compact"
+                            disabled={busy}
+                            onClick={() => onSetStatus?.(sub.id, 'active')}
+                          >
+                            Resume
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="pc-button pc-button--secondary prove-btn-compact"
+                            disabled={busy}
+                            onClick={() => onSetStatus?.(sub.id, 'paused')}
+                          >
+                            Pause
+                          </button>
+                        )}
+                        {sub.status !== 'stopped' ? (
+                          <button
+                            type="button"
+                            className="pc-button pc-button--secondary prove-btn-compact"
+                            disabled={busy}
+                            onClick={() => onSetStatus?.(sub.id, 'stopped')}
+                          >
+                            Stop
+                          </button>
+                        ) : null}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="prove-cases" role="region" aria-label="Shadow run history">
+        <h3 className="prove-subtitle">Recent runs</h3>
+        {runs.length === 0 ? (
+          <p className="prove-note">No shadow runs recorded yet.</p>
+        ) : (
+          <div className="prove-table-wrap" tabIndex={0}>
+            <table className="prove-table prove-shadow-table">
+              <thead>
+                <tr>
+                  <th scope="col">Run</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Action & reason</th>
+                  <th scope="col">Arena comparison</th>
+                  <th scope="col">Tokens</th>
+                </tr>
+              </thead>
+              <tbody>
+                {runs.map((run) => (
+                  <tr key={run.run_id}>
+                    <td>
+                      <button
+                        type="button"
+                        className="prove-link-btn"
+                        onClick={() => onSelectRun?.(run.run_id)}
+                      >
+                        {run.run_id}
+                      </button>
+                      <span className="prove-case-meta">
+                        {run.tick_kind} · {run.mode}
+                      </span>
+                    </td>
+                    <td>
+                      <span className={shadowStatusBadgeClass(run.status)}>{run.status}</span>
+                    </td>
+                    <td>
+                      <span className="prove-match">{run.action || 'pending'}</span>
+                      <span className="prove-note">{formatReasonLabel(run.reason_code)}</span>
+                    </td>
+                    <td>
+                      {run.arena_comparison ? (
+                        <span className="prove-note">
+                          {run.arena_comparison.eligible ? 'Arena eligible' : 'Arena ineligible'} ·{' '}
+                          {run.arena_comparison.gate_version || 'unknown gate'}
+                        </span>
+                      ) : (
+                        <span className="prove-note">No arena comparison</span>
+                      )}
+                    </td>
+                    <td>{run.cost_tokens ?? 0}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {selectedRun ? (
+        <div className="prove-gates" role="region" aria-label="Shadow run status trail">
+          <h3 className="prove-subtitle">Status trail · {selectedRun.run?.run_id}</h3>
+          <p className="prove-note">
+            Decision digest:{' '}
+            <code className="prove-mono-short">
+              {selectedRun.run?.decision_digest || 'Pending'}
+            </code>
+          </p>
+          <ul className="prove-gate-list">
+            {(selectedRun.events || []).map((ev) => (
+              <li key={`${ev.run_id}-${ev.seq}`}>
+                <span className="prove-gate-id">
+                  #{ev.seq} {ev.status}
+                </span>
+                <span>{formatReasonLabel(ev.reason_code)}</span>
+                <span className="prove-note">
+                  {ev.cost_tokens ?? 0} tokens · {ev.created_at}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
 export function ProvePage({
   wallet = defaultWallet,
   api = defaultProveApi,
@@ -541,7 +817,79 @@ export function ProvePage({
   const [account, setAccount] = useState(null)
   const [verifiedAccount, setVerifiedAccount] = useState(null)
   const [output, setOutput] = useState(null)
+  const [jwtToken, setJwtToken] = useState(null)
+  const [shadowSubs, setShadowSubs] = useState([])
+  const [shadowRuns, setShadowRuns] = useState([])
+  const [selectedShadowRun, setSelectedShadowRun] = useState(null)
+  const [shadowBusy, setShadowBusy] = useState(false)
+  const [shadowError, setShadowError] = useState(null)
   const runSeqRef = useRef(0)
+
+  async function refreshShadow(token, expectedRunId = runSeqRef.current) {
+    if (!token) return
+    if (
+      typeof api.listShadowSubscriptions !== 'function' ||
+      typeof api.listShadowRuns !== 'function'
+    ) {
+      return
+    }
+    setShadowBusy(true)
+    setShadowError(null)
+    try {
+      const [subsRes, runsRes] = await Promise.all([
+        api.listShadowSubscriptions(token),
+        api.listShadowRuns(token, { limit: 25, offset: 0 }),
+      ])
+      if (runSeqRef.current !== expectedRunId) return
+      setShadowSubs(Array.isArray(subsRes?.subscriptions) ? subsRes.subscriptions : [])
+      setShadowRuns(Array.isArray(runsRes?.runs) ? runsRes.runs : [])
+    } catch (err) {
+      if (runSeqRef.current !== expectedRunId) return
+      setShadowError(err?.message || 'Could not load shadow runs.')
+    } finally {
+      if (runSeqRef.current === expectedRunId) setShadowBusy(false)
+    }
+  }
+
+  async function handleEnableShadow(digest, mode) {
+    if (!jwtToken || typeof api.createShadowSubscription !== 'function') return
+    setShadowBusy(true)
+    setShadowError(null)
+    try {
+      await api.createShadowSubscription(jwtToken, digest, mode)
+      await refreshShadow(jwtToken)
+    } catch (err) {
+      setShadowError(err?.message || 'Could not enable shadow mode.')
+      setShadowBusy(false)
+    }
+  }
+
+  async function handleSetShadowStatus(id, status) {
+    if (!jwtToken || typeof api.updateShadowSubscription !== 'function') return
+    setShadowBusy(true)
+    setShadowError(null)
+    try {
+      await api.updateShadowSubscription(jwtToken, id, status)
+      await refreshShadow(jwtToken)
+    } catch (err) {
+      setShadowError(err?.message || 'Could not update shadow subscription.')
+      setShadowBusy(false)
+    }
+  }
+
+  async function handleSelectShadowRun(runId) {
+    if (!jwtToken || typeof api.readShadowRun !== 'function') return
+    setShadowBusy(true)
+    setShadowError(null)
+    try {
+      const detail = await api.readShadowRun(jwtToken, runId)
+      setSelectedShadowRun(detail)
+    } catch (err) {
+      setShadowError(err?.message || 'Could not load shadow run details.')
+    } finally {
+      setShadowBusy(false)
+    }
+  }
 
   async function runProof(event) {
     event?.preventDefault?.()
@@ -551,6 +899,11 @@ export function ProvePage({
     setOutput(null)
     setVerifiedAccount(null)
     setAccount(null)
+    setJwtToken(null)
+    setShadowSubs([])
+    setShadowRuns([])
+    setSelectedShadowRun(null)
+    setShadowError(null)
     let parsed
     try {
       parsed = JSON.parse(playbookText)
@@ -597,6 +950,7 @@ export function ProvePage({
       if (runSeqRef.current !== runId) return
       if (!jwt) throw new Error('SEP-10 sign-in did not return a token.')
       setVerifiedAccount(address)
+      setJwtToken(jwt)
       const compiled = await api.compile(jwt, parsed)
       if (runSeqRef.current !== runId) return
       const rules = await api.prove(jwt, compiled.digest, 'rules-only')
@@ -604,10 +958,15 @@ export function ProvePage({
       const model = await api.prove(jwt, compiled.digest, 'with-model')
       if (runSeqRef.current !== runId) return
       setOutput({ compiled, rules, model })
+      await refreshShadow(jwt, runId)
     } catch (err) {
       if (runSeqRef.current !== runId) return
       setOutput(null)
       setVerifiedAccount(null)
+      setJwtToken(null)
+      setShadowSubs([])
+      setShadowRuns([])
+      setSelectedShadowRun(null)
       setError(err?.message || 'Could not run the proof.')
     } finally {
       if (runSeqRef.current === runId) setBusy(false)
@@ -712,6 +1071,19 @@ export function ProvePage({
               <li>This screen runs on testnet and has not been audited for mainnet.</li>
             </ul>
           </section>
+          <ShadowRunsSection
+            subscriptions={shadowSubs}
+            runs={shadowRuns}
+            selectedRun={selectedShadowRun}
+            busy={shadowBusy}
+            error={shadowError}
+            eligibleRulesDigest={output?.rules?.eligible ? output.compiled?.digest : null}
+            eligibleModelDigest={output?.model?.eligible ? output.compiled?.digest : null}
+            onEnableShadow={handleEnableShadow}
+            onSetStatus={handleSetShadowStatus}
+            onSelectRun={handleSelectShadowRun}
+            onRefresh={() => refreshShadow(jwtToken)}
+          />
         </>
       ) : null}
     </div>
