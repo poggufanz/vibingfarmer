@@ -2723,3 +2723,68 @@ fn v5_check_auth_negative_matrix_with_real_ed25519() {
         0
     );
 }
+
+#[test]
+#[should_panic(expected = "Error(Contract, #27)")]
+fn v5_constructor_rejects_same_session_and_exit_signer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let owner = Address::generate(&env);
+    let vault = Address::generate(&env);
+    let token = sac_token(&env);
+    let session_pk = BytesN::from_array(&env, &[0x44u8; 32]);
+    let s = scope(&env, &owner, &vault, &token);
+
+    // Constructor must reject exit_signer == Some(signer) with AccountError::SameSigner (27).
+    env.register(
+        AgentAccount,
+        (
+            owner,
+            session_pk.clone(),
+            s,
+            None::<Address>,
+            Some(session_pk),
+        ),
+    );
+}
+
+#[test]
+fn v5_set_exit_signer_rejects_same_session_signer() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let owner = Address::generate(&env);
+    let vault = Address::generate(&env);
+    let token = sac_token(&env);
+    let session_pk = BytesN::from_array(&env, &[0x44u8; 32]);
+    let s = scope(&env, &owner, &vault, &token);
+
+    // Valid deploy with exit_signer = None, then set_exit_signer(session_pk) must fail.
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner,
+            session_pk.clone(),
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
+    let client = AgentAccountClient::new(&env, &agent);
+    assert_eq!(
+        client.try_set_exit_signer(&session_pk),
+        Err(Ok(AccountError::SameSigner))
+    );
+    assert!(client.try_exit_signer().is_err());
+
+    // Distinct exit_signer succeeds.
+    let exit_pk = BytesN::from_array(&env, &[0x55u8; 32]);
+    client.set_exit_signer(&exit_pk);
+    assert_eq!(client.exit_signer(), exit_pk);
+
+    // Attempt to rotate exit_signer back to session_pk fails and keeps exit_pk.
+    assert_eq!(
+        client.try_set_exit_signer(&session_pk),
+        Err(Ok(AccountError::SameSigner))
+    );
+    assert_eq!(client.exit_signer(), exit_pk);
+}

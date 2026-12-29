@@ -75,4 +75,6 @@ pub enum AccountError {
     AmountMismatch = 25,
     /// `token.transfer` appeared without a matching `vault.deposit` context.
     UnpairedTransfer = 26,
+    /// `exit_signer` must differ from the session `signer` so the two keys remain role-separated.
+    SameSigner = 27,
 }

@@ -110,7 +110,10 @@ impl AgentAccount {
         scope: AgentScope,
         router: Option<Address>,
         exit_signer: Option<BytesN<32>>,
-    ) {
+    ) -> Result<(), AccountError> {
+        if exit_signer.as_ref() == Some(&signer) {
+            return Err(AccountError::SameSigner);
+        }
         env.storage().instance().set(&DataKey::Owner, &owner);
         env.storage().instance().set(&DataKey::Signer, &signer);
         env.storage().instance().set(&DataKey::Scope, &scope);
@@ -152,6 +155,7 @@ impl AgentAccount {
             &allowance,
             &expiration_ledger,
         );
+        Ok(())
     }
 
     pub fn scope_of(env: Env) -> AgentScope {
@@ -279,6 +283,14 @@ impl AgentAccount {
             .get(&DataKey::Owner)
             .ok_or(AccountError::NotInit)?;
         owner.require_auth();
+        let signer: BytesN<32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Signer)
+            .ok_or(AccountError::NotInit)?;
+        if exit_signer == signer {
+            return Err(AccountError::SameSigner);
+        }
         env.storage()
             .instance()
             .set(&DataKey::ExitSigner, &exit_signer);
