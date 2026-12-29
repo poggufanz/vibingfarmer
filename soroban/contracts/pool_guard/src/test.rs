@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use crate::{GuardError, PoolGuard, PoolGuardClient, Reserve, ReserveConfig, ReserveData};
 use soroban_sdk::testutils::Address as _;
 use soroban_sdk::{contract, contractimpl, contracttype, Address, Env};
