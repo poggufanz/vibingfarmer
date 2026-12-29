@@ -16,9 +16,7 @@ mod agentwasm {
     // (__check_auth) reference `Context` unqualified.
     use soroban_sdk::auth::Context;
 
-    soroban_sdk::contractimport!(
-        file = "../../target/wasm32v1-none/release/agent_account.wasm"
-    );
+    soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/agent_account.wasm");
 }
 
 struct Setup {
@@ -131,7 +129,10 @@ fn pull_moves_funds_owner_to_agent_within_allowance() {
         &owner,
         &budgets(&s.env, &s.token, 100_000_000),
         &1_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
     let agent = agents.get(0).unwrap();
 
@@ -157,7 +158,10 @@ fn pull_rejects_agent_not_deployed_by_factory() {
         &victim,
         &budgets(&s.env, &s.token, 100_000_000),
         &1_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
 
     // Attacker deploys the SAME agent code OUTSIDE the factory, claiming the
@@ -186,6 +190,7 @@ fn pull_rejects_agent_not_deployed_by_factory() {
             BytesN::from_array(&s.env, &[9u8; 32]),
             scope,
             Some(s.router.clone()),
+            None::<BytesN<32>>,
         ),
     );
 
@@ -208,7 +213,10 @@ fn pull_beyond_allowance_fails_at_token_level() {
         &owner,
         &budgets(&s.env, &s.token, 50_000_000),
         &1_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
     let agent = agents.get(0).unwrap();
 
@@ -233,7 +241,10 @@ fn pull_after_expiry_ledger_fails() {
         &owner,
         &budgets(&s.env, &s.token, 100_000_000),
         &300, // allowance dies at ledger 300
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
     let agent = agents.get(0).unwrap();
     client.pull(&agent, &10_000_000); // live before expiry
@@ -257,14 +268,20 @@ fn regrant_replaces_allowance() {
         &owner,
         &budgets(&s.env, &s.token, 100_000_000),
         &1_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
 
     let second = client.grant(
         &owner,
         &budgets(&s.env, &s.token, 40_000_000),
         &2_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 2, 40_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 2, 40_000_000),
+        ],
     );
 
     // Replaced, not summed.
@@ -313,7 +330,10 @@ fn grant_auth_tree_covers_nested_approve_single_entry() {
     let s = setup();
     let owner = Address::generate(&s.env);
     let client = FundingRouterClient::new(&s.env, &s.router);
-    let inits = vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)];
+    let inits = vec![
+        &s.env,
+        agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+    ];
     let budget = 100_000_000i128;
     let expiry = 1_000u32;
     let grant_budgets = budgets(&s.env, &s.token, budget);
@@ -349,7 +369,10 @@ fn grant_without_owner_auth_fails() {
     let owner = Address::generate(&s.env);
     let stranger = Address::generate(&s.env);
     let client = FundingRouterClient::new(&s.env, &s.router);
-    let inits = vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)];
+    let inits = vec![
+        &s.env,
+        agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+    ];
     let budget = 100_000_000i128;
     let expiry = 1_000u32;
     let grant_budgets = budgets(&s.env, &s.token, budget);
@@ -385,7 +408,10 @@ fn grant_fails_if_entry_omits_nested_approve() {
     let s = setup();
     let owner = Address::generate(&s.env);
     let client = FundingRouterClient::new(&s.env, &s.router);
-    let inits = vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)];
+    let inits = vec![
+        &s.env,
+        agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+    ];
     let budget = 100_000_000i128;
     let expiry = 1_000u32;
     let grant_budgets = budgets(&s.env, &s.token, budget);
@@ -424,7 +450,10 @@ fn pull_requires_agent_auth() {
         &owner,
         &budgets(&s.env, &s.token, 100_000_000),
         &1_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
     let agent = agents.get(0).unwrap();
     let t = TokenClient::new(&s.env, &s.token);
@@ -477,7 +506,10 @@ fn grant_wires_router_into_agent_and_agent_authed_pull_funds_it() {
         &owner,
         &budgets(&s.env, &s.token, 100_000_000),
         &1_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
     let agent = agents.get(0).unwrap();
 
@@ -646,7 +678,10 @@ fn rejects_non_positive_amounts() {
     s.env.mock_all_auths();
     let owner = Address::generate(&s.env);
     let client = FundingRouterClient::new(&s.env, &s.router);
-    let inits = vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)];
+    let inits = vec![
+        &s.env,
+        agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+    ];
 
     assert!(client
         .try_grant(&owner, &budgets(&s.env, &s.token, 0), &1_000, &inits)
@@ -865,7 +900,10 @@ fn grant_deploys_v2_agents_with_unrestricted_per_execution_max() {
         &owner,
         &budgets(&s.env, &s.token, 100_000_000),
         &1_000,
-        &vec![&s.env, agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000)],
+        &vec![
+            &s.env,
+            agent_init(&s.env, &s.token, &s.vault, 1, 100_000_000),
+        ],
     );
     let ac = agentwasm::Client::new(&s.env, &agents.get(0).unwrap());
     assert_eq!(ac.scope_of().per_execution_max, i128::MAX);
@@ -910,9 +948,8 @@ fn signed_pull_v3_auth(
     };
     credentials.nonce = 777;
     credentials.signature_expiration_ledger = 1_000_000;
-    credentials.signature = xdr::ScVal::Bytes(xdr::ScBytes(
-        signature.as_slice().try_into().unwrap(),
-    ));
+    credentials.signature =
+        xdr::ScVal::Bytes(xdr::ScBytes(signature.as_slice().try_into().unwrap()));
     entry
 }
 
@@ -920,14 +957,13 @@ fn pull_v3_auth_payload(env: &Env, entry: &xdr::SorobanAuthorizationEntry) -> [u
     let xdr::SorobanCredentials::Address(credentials) = &entry.credentials else {
         unreachable!()
     };
-    let preimage = xdr::HashIdPreimage::SorobanAuthorization(
-        xdr::HashIdPreimageSorobanAuthorization {
+    let preimage =
+        xdr::HashIdPreimage::SorobanAuthorization(xdr::HashIdPreimageSorobanAuthorization {
             network_id: xdr::Hash([9u8; 32]),
             invocation: entry.root_invocation.clone(),
             nonce: credentials.nonce,
             signature_expiration_ledger: credentials.signature_expiration_ledger,
-        },
-    );
+        });
     let bytes = preimage.to_xdr(xdr::Limits::none()).unwrap();
     env.crypto()
         .sha256(&Bytes::from_slice(env, bytes.as_slice()))
@@ -986,7 +1022,9 @@ fn grant_v3_splits_ceiling_across_agents_without_rounding_above_total() {
 
     let mut total = 0i128;
     for agent in agents.iter() {
-        let per_execution_max = agentwasm::Client::new(&s.env, &agent).scope_of().per_execution_max;
+        let per_execution_max = agentwasm::Client::new(&s.env, &agent)
+            .scope_of()
+            .per_execution_max;
         assert_eq!(per_execution_max, 33);
         total += per_execution_max;
     }
@@ -1111,7 +1149,14 @@ fn grant_v3_rejects_agents_with_divergent_scope() {
     second.target = other_target;
 
     assert_eq!(
-        client.try_grant_v3(&owner, &s.token, &2_000, &1_000, &1_000, &vec![&s.env, first, second]),
+        client.try_grant_v3(
+            &owner,
+            &s.token,
+            &2_000,
+            &1_000,
+            &1_000,
+            &vec![&s.env, first, second]
+        ),
         Err(Ok(Error::from(RouterError::ScopeMismatchV3)))
     );
 }
@@ -1134,7 +1179,13 @@ fn pull_v3_moves_funds_and_tracks_confirmed_spent() {
     let t = TokenClient::new(&s.env, &s.token);
     assert_eq!(t.balance(&agent), 120_000_000);
     assert_eq!(t.balance(&owner), 380_000_000);
-    assert_eq!(client.permission_grant(&permission_id).unwrap().confirmed_spent, 120_000_000);
+    assert_eq!(
+        client
+            .permission_grant(&permission_id)
+            .unwrap()
+            .confirmed_spent,
+        120_000_000
+    );
     assert_eq!(client.remaining_budget(&permission_id), 180_000_000);
 }
 
@@ -1150,9 +1201,9 @@ fn pull_v3_uses_the_deployed_agent_accounts_real_custom_auth() {
     init.signer = BytesN::from_array(
         &s.env,
         &[
-            0x19, 0x7f, 0x6b, 0x23, 0xe1, 0x6c, 0x85, 0x32, 0xc6, 0xab, 0xc8, 0x38, 0xfa,
-            0xcd, 0x5e, 0xa7, 0x89, 0xbe, 0x0c, 0x76, 0xb2, 0x92, 0x03, 0x34, 0x03, 0x9b,
-            0xfa, 0x8b, 0x3d, 0x36, 0x8d, 0x61,
+            0x19, 0x7f, 0x6b, 0x23, 0xe1, 0x6c, 0x85, 0x32, 0xc6, 0xab, 0xc8, 0x38, 0xfa, 0xcd,
+            0x5e, 0xa7, 0x89, 0xbe, 0x0c, 0x76, 0xb2, 0x92, 0x03, 0x34, 0x03, 0x9b, 0xfa, 0x8b,
+            0x3d, 0x36, 0x8d, 0x61,
         ],
     );
     let (permission_id, agents) = client.grant_v3(
@@ -1173,17 +1224,17 @@ fn pull_v3_uses_the_deployed_agent_accounts_real_custom_auth() {
         &execution_id,
         120_000_000,
         [
-            199, 6, 121, 41, 99, 180, 109, 194, 3, 62, 46, 67, 91, 169, 89, 78, 94, 97,
-            76, 100, 211, 107, 17, 197, 12, 200, 129, 78, 173, 183, 115, 19, 11, 168,
-            222, 223, 142, 85, 104, 84, 234, 11, 40, 59, 112, 247, 4, 22, 120, 100, 223,
-            139, 100, 80, 59, 56, 165, 26, 134, 220, 32, 209, 237, 5,
+            199, 6, 121, 41, 99, 180, 109, 194, 3, 62, 46, 67, 91, 169, 89, 78, 94, 97, 76, 100,
+            211, 107, 17, 197, 12, 200, 129, 78, 173, 183, 115, 19, 11, 168, 222, 223, 142, 85,
+            104, 84, 234, 11, 40, 59, 112, 247, 4, 22, 120, 100, 223, 139, 100, 80, 59, 56, 165,
+            26, 134, 220, 32, 209, 237, 5,
         ],
     );
     assert_eq!(
         pull_v3_auth_payload(&s.env, &auth),
         [
-            238, 28, 120, 189, 67, 214, 39, 122, 52, 120, 242, 239, 145, 61, 148, 154,
-            243, 177, 132, 195, 29, 9, 240, 40, 102, 196, 199, 255, 219, 39, 209, 116,
+            238, 28, 120, 189, 67, 214, 39, 122, 52, 120, 242, 239, 145, 61, 148, 154, 243, 177,
+            132, 195, 29, 9, 240, 40, 102, 196, 199, 255, 219, 39, 209, 116,
         ]
     );
 
@@ -1192,7 +1243,10 @@ fn pull_v3_uses_the_deployed_agent_accounts_real_custom_auth() {
     s.env.set_auths(&[auth]);
     client.pull_v3(&permission_id, &execution_id, &agent, &120_000_000);
 
-    assert_eq!(TokenClient::new(&s.env, &s.token).balance(&agent), 120_000_000);
+    assert_eq!(
+        TokenClient::new(&s.env, &s.token).balance(&agent),
+        120_000_000
+    );
 }
 
 #[test]
@@ -1205,20 +1259,43 @@ fn pull_v3_rejects_unlinked_agent() {
     mint(&s, &owner, 500_000_000);
     let client = FundingRouterClient::new(&s.env, &s.router);
     let inits_a = vec![&s.env, v3_init(&s.env, &s.token, &s.vault, 1, 100_000_000)];
-    let (permission_a, _) = client.grant_v3(&owner, &s.token, &300_000_000, &200_000_000, &1_000, &inits_a);
+    let (permission_a, _) = client.grant_v3(
+        &owner,
+        &s.token,
+        &300_000_000,
+        &200_000_000,
+        &1_000,
+        &inits_a,
+    );
     let inits_b = vec![&s.env, v3_init(&s.env, &s.token, &s.vault, 2, 100_000_000)];
-    let (_permission_b, agents_b) =
-        client.grant_v3(&owner, &s.token, &300_000_000, &200_000_000, &1_000, &inits_b);
+    let (_permission_b, agents_b) = client.grant_v3(
+        &owner,
+        &s.token,
+        &300_000_000,
+        &200_000_000,
+        &1_000,
+        &inits_b,
+    );
     let execution_id = BytesN::from_array(&s.env, &[2u8; 32]);
 
     // A totally unknown address.
     assert_eq!(
-        client.try_pull_v3(&permission_a, &execution_id, &Address::generate(&s.env), &1_000),
+        client.try_pull_v3(
+            &permission_a,
+            &execution_id,
+            &Address::generate(&s.env),
+            &1_000
+        ),
         Err(Ok(Error::from(RouterError::UnknownAgent)))
     );
     // An agent that IS linked — but to a DIFFERENT permission.
     assert_eq!(
-        client.try_pull_v3(&permission_a, &execution_id, &agents_b.get(0).unwrap(), &1_000),
+        client.try_pull_v3(
+            &permission_a,
+            &execution_id,
+            &agents_b.get(0).unwrap(),
+            &1_000
+        ),
         Err(Ok(Error::from(RouterError::UnknownAgent)))
     );
 }
@@ -1277,7 +1354,13 @@ fn pull_v3_rejects_amount_above_per_run_max() {
         Err(Ok(Error::from(RouterError::PerRunExceededV3)))
     );
     assert_eq!(TokenClient::new(&s.env, &s.token).balance(&agent), 0);
-    assert_eq!(client.permission_grant(&permission_id).unwrap().confirmed_spent, 0);
+    assert_eq!(
+        client
+            .permission_grant(&permission_id)
+            .unwrap()
+            .confirmed_spent,
+        0
+    );
 }
 
 #[test]
@@ -1301,7 +1384,12 @@ fn pull_v3_rejects_cumulative_overflow_across_two_pulls() {
 
     // Two individually-valid (<= per_run_max) pulls whose SUM (350,000,000) exceeds the
     // 300,000,000 mandate_ceiling — no sequence of otherwise-valid pulls can ever overspend it.
-    client.pull_v3(&permission_id, &BytesN::from_array(&s.env, &[5u8; 32]), &agent, &180_000_000);
+    client.pull_v3(
+        &permission_id,
+        &BytesN::from_array(&s.env, &[5u8; 32]),
+        &agent,
+        &180_000_000,
+    );
     let res = client.try_pull_v3(
         &permission_id,
         &BytesN::from_array(&s.env, &[6u8; 32]),
@@ -1312,9 +1400,15 @@ fn pull_v3_rejects_cumulative_overflow_across_two_pulls() {
 
     let t = TokenClient::new(&s.env, &s.token);
     assert_eq!(t.balance(&agent), 180_000_000); // only the first pull moved anything
-    // Allowance has ample headroom left — proves it was never what stopped the second pull.
+                                                // Allowance has ample headroom left — proves it was never what stopped the second pull.
     assert_eq!(t.allowance(&owner, &s.router), 1_000_000_000 - 180_000_000);
-    assert_eq!(client.permission_grant(&permission_id).unwrap().confirmed_spent, 180_000_000);
+    assert_eq!(
+        client
+            .permission_grant(&permission_id)
+            .unwrap()
+            .confirmed_spent,
+        180_000_000
+    );
 }
 
 #[test]
@@ -1333,7 +1427,12 @@ fn pull_v3_rejects_revoked_permission() {
     assert!(client.permission_grant(&permission_id).unwrap().revoked);
 
     assert_eq!(
-        client.try_pull_v3(&permission_id, &BytesN::from_array(&s.env, &[7u8; 32]), &agent, &1_000),
+        client.try_pull_v3(
+            &permission_id,
+            &BytesN::from_array(&s.env, &[7u8; 32]),
+            &agent,
+            &1_000
+        ),
         Err(Ok(Error::from(RouterError::RevokedV3)))
     );
     // Idempotent.
@@ -1353,15 +1452,28 @@ fn pull_v3_rejects_after_live_until_ledger() {
     let (permission_id, agents) =
         client.grant_v3(&owner, &s.token, &300_000_000, &200_000_000, &300, &inits);
     let agent = agents.get(0).unwrap();
-    client.pull_v3(&permission_id, &BytesN::from_array(&s.env, &[8u8; 32]), &agent, &10_000_000); // live before expiry
+    client.pull_v3(
+        &permission_id,
+        &BytesN::from_array(&s.env, &[8u8; 32]),
+        &agent,
+        &10_000_000,
+    ); // live before expiry
 
     s.env.ledger().with_mut(|li| li.sequence_number = 500);
 
     assert_eq!(
-        client.try_pull_v3(&permission_id, &BytesN::from_array(&s.env, &[9u8; 32]), &agent, &10_000_000),
+        client.try_pull_v3(
+            &permission_id,
+            &BytesN::from_array(&s.env, &[9u8; 32]),
+            &agent,
+            &10_000_000
+        ),
         Err(Ok(Error::from(RouterError::ExpiredV3)))
     );
-    assert_eq!(TokenClient::new(&s.env, &s.token).balance(&agent), 10_000_000); // unchanged
+    assert_eq!(
+        TokenClient::new(&s.env, &s.token).balance(&agent),
+        10_000_000
+    ); // unchanged
 }
 
 #[test]
@@ -1386,7 +1498,13 @@ fn pull_v3_rejects_duplicate_execution_id() {
 
     let t = TokenClient::new(&s.env, &s.token);
     assert_eq!(t.balance(&agent), 50_000_000); // second pull moved nothing
-    assert_eq!(client.permission_grant(&permission_id).unwrap().confirmed_spent, 50_000_000);
+    assert_eq!(
+        client
+            .permission_grant(&permission_id)
+            .unwrap()
+            .confirmed_spent,
+        50_000_000
+    );
 }
 
 #[test]
@@ -1402,11 +1520,21 @@ fn pull_v3_rejects_non_positive_amount() {
     let agent = agents.get(0).unwrap();
 
     assert_eq!(
-        client.try_pull_v3(&permission_id, &BytesN::from_array(&s.env, &[11u8; 32]), &agent, &0),
+        client.try_pull_v3(
+            &permission_id,
+            &BytesN::from_array(&s.env, &[11u8; 32]),
+            &agent,
+            &0
+        ),
         Err(Ok(Error::from(RouterError::InvalidAmount)))
     );
     assert_eq!(
-        client.try_pull_v3(&permission_id, &BytesN::from_array(&s.env, &[12u8; 32]), &agent, &-5),
+        client.try_pull_v3(
+            &permission_id,
+            &BytesN::from_array(&s.env, &[12u8; 32]),
+            &agent,
+            &-5
+        ),
         Err(Ok(Error::from(RouterError::InvalidAmount)))
     );
 }
@@ -1434,13 +1562,22 @@ fn pull_v3_failed_transfer_does_not_advance_spend_or_mark_execution_used() {
         .try_pull_v3(&permission_id, &execution_id, &agent, &50_000_000)
         .is_err());
 
-    assert_eq!(client.permission_grant(&permission_id).unwrap().confirmed_spent, 0);
+    assert_eq!(
+        client
+            .permission_grant(&permission_id)
+            .unwrap()
+            .confirmed_spent,
+        0
+    );
     assert_eq!(TokenClient::new(&s.env, &s.token).balance(&agent), 0);
     // The execution_id was NOT consumed — a legitimate retry (once the allowance is restored)
     // must still be able to use it.
     TokenClient::new(&s.env, &s.token).approve(&owner, &s.router, &300_000_000, &1_000);
     client.pull_v3(&permission_id, &execution_id, &agent, &50_000_000);
-    assert_eq!(TokenClient::new(&s.env, &s.token).balance(&agent), 50_000_000);
+    assert_eq!(
+        TokenClient::new(&s.env, &s.token).balance(&agent),
+        50_000_000
+    );
 }
 
 // --- new: `linked_permission` is a public read of the SAME LinkedAgentV3 record `pull_v3`
@@ -1496,8 +1633,14 @@ fn scope_id_matches_pinned_cross_layer_vector() {
     // Fixed target/token: synthetic 32-byte payloads (raw bytes 0xA0..0xBF and 0xB0..0xCF
     // respectively) encoded as Stellar contract strkeys — NOT any real deployed contract, just a
     // stable, reproducible pair of 32-byte identities for the hash to consume.
-    let target = Address::from_str(&env, "CCQKDIVDUSS2NJ5IVGVKXLFNV2X3BMNSWO2LLNVXXC43VO54XW7L65UW");
-    let token = Address::from_str(&env, "CCYLDMVTWS23NN5YXG5LXPF5X274BQOCYPCMLRWHZDE4VS6MZXHM6QJS");
+    let target = Address::from_str(
+        &env,
+        "CCQKDIVDUSS2NJ5IVGVKXLFNV2X3BMNSWO2LLNVXXC43VO54XW7L65UW",
+    );
+    let token = Address::from_str(
+        &env,
+        "CCYLDMVTWS23NN5YXG5LXPF5X274BQOCYPCMLRWHZDE4VS6MZXHM6QJS",
+    );
 
     // Vector 1: kind = 0 (deposit) — zero mint_recipient/destination_domain, the values every
     // deposit-kind AgentInit carries (those two fields are semantically unused for kind 0, but
