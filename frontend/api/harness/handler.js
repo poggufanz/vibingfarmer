@@ -330,7 +330,7 @@ function baselineMeasurementValid(row, { cases, mode }) {
   return { caseNets, privateResult: privateMeasurement }
 }
 
-async function resolveBaselineDescriptor({
+export async function resolveBaselineDescriptor({
   store,
   owner,
   mode,
@@ -861,7 +861,7 @@ function storedSummaryTotals(privateCases, participantId, { publicOnly }) {
   }
 }
 
-function parsedMeasurementRow(row) {
+export function parsedMeasurementRow(row) {
   try {
     if (!row || row.status !== 'complete') return null
     const measurement = parseJson(row.result_json)
@@ -1142,7 +1142,7 @@ function parsedMeasurementRow(row) {
   }
 }
 
-function assessmentCasesFromPrivate(privateMeasurement) {
+export function assessmentCasesFromPrivate(privateMeasurement) {
   return Object.entries(privateMeasurement.cases).map(([id, c]) => ({
     id,
     assessmentStatus: c.assessmentStatus === 'assessed' ? 'assessed' : 'not_assessed',
@@ -1156,7 +1156,7 @@ function verdictFromRow(row) {
   return parsed
 }
 
-function validatedStoredVerdict(row, { measurement, privateMeasurement, descriptor }) {
+export function validatedStoredVerdict(row, { measurement, privateMeasurement, descriptor }) {
   const parsed = verdictFromRow(row)
   if (!parsed) return null
   try {

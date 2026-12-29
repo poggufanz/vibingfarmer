@@ -3,6 +3,12 @@
 // the dedicated HARNESS_RUNNER_INGEST_SECRET bearer (separate from AGENT_INDEX_INGEST_SECRET).
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { ARENA_GATE_VERSION, ARENA_VERSION } from '../../src/strategy/arena.js'
+import {
+  assessmentCasesFromPrivate,
+  parsedMeasurementRow,
+  resolveBaselineDescriptor,
+  validatedStoredVerdict,
+} from './handler.js'
 
 const DIGEST_RE = /^[0-9a-f]{64}$/
 const MODES = new Set(['rules-only', 'with-model'])
@@ -153,19 +159,80 @@ export async function handleCreateShadowSubscription({ owner, body, store, now =
     const version = await store.getPlaybookVersion({ owner, digest })
     if (!version) return { status: 404, body: NOT_FOUND }
     const approved = await store.isPlaybookApprovedForMode({ owner, digest, mode })
-    const latestVerdict = approved
-      ? null
-      : await store.getLatestVerdictForPlaybook({
-          owner,
-          digest,
-          mode,
-          arenaVersion: ARENA_VERSION,
-          gateVersion: ARENA_GATE_VERSION,
-        })
-    if (!approved && (!latestVerdict || latestVerdict.eligible !== 1)) {
-      return {
-        status: 409,
-        body: { error: 'Playbook must be eligible or approved before enabling shadow mode' },
+    if (!approved) {
+      const latestVerdict = await store.getLatestVerdictForPlaybook({
+        owner,
+        digest,
+        mode,
+        arenaVersion: ARENA_VERSION,
+        gateVersion: ARENA_GATE_VERSION,
+      })
+      if (!latestVerdict) {
+        return {
+          status: 409,
+          body: { error: 'Playbook must be eligible or approved before enabling shadow mode' },
+        }
+      }
+      const measurementRow = await store.getMeasurementById({
+        owner,
+        arenaId: latestVerdict.arena_id,
+      })
+      const parsed = parsedMeasurementRow(measurementRow)
+      if (!parsed) {
+        return {
+          status: 409,
+          body: {
+            error: 'Playbook verdict is stale or invalid; re-prove before enabling shadow mode',
+            reason_code: 'needs_recomparison',
+          },
+        }
+      }
+      const descriptor = await resolveBaselineDescriptor({
+        store,
+        owner,
+        mode: measurementRow.mode,
+        modelId: measurementRow.model_id,
+        candidateDigest: measurementRow.playbook_digest,
+        casesDigest: measurementRow.cases_digest,
+        cases: assessmentCasesFromPrivate(parsed.privateMeasurement),
+      })
+      if (latestVerdict.comparator_ref !== descriptor.comparatorRef) {
+        return {
+          status: 409,
+          body: {
+            error:
+              'Playbook verdict is stale against the active baseline; re-prove before enabling shadow mode',
+            reason_code: 'needs_recomparison',
+          },
+        }
+      }
+      if (latestVerdict.eligible !== 1) {
+        return {
+          status: 409,
+          body: { error: 'Playbook must be eligible or approved before enabling shadow mode' },
+        }
+      }
+      const storedVerdictRow = await store.getVerdictByKey({
+        arenaId: measurementRow.arena_id,
+        comparatorRef: descriptor.comparatorRef,
+        gateVersion: ARENA_GATE_VERSION,
+      })
+      const validVerdict = storedVerdictRow
+        ? validatedStoredVerdict(storedVerdictRow, {
+            measurement: parsed.measurement,
+            privateMeasurement: parsed.privateMeasurement,
+            descriptor,
+          })
+        : null
+      if (!validVerdict || validVerdict.eligible !== true) {
+        return {
+          status: 409,
+          body: {
+            error:
+              'Playbook verdict is stale or not eligible; re-prove before enabling shadow mode',
+            reason_code: 'needs_recomparison',
+          },
+        }
       }
     }
     const id = `ssub-${randomBytes(16).toString('hex')}`
@@ -467,9 +534,13 @@ export async function handleRunnerIngest({ secret, providedSecret, body, store }
   let accepted = 0
   let duplicates = 0
   try {
+    // Pre-validate the entire batch (subscriptions, owner/digest/mode match,
+    // DB tick_key uniqueness, and intra-batch tick_key conflicts) before writing
+    // any row so a bad trailing item leaves zero partial commits.
     const subCache = new Map()
+    const batchTickOwners = new Map()
     for (const item of body.items) {
-      const { run, event } = item
+      const { run } = item
       if (!subCache.has(run.subscription_id)) {
         subCache.set(
           run.subscription_id,
@@ -485,6 +556,11 @@ export async function handleRunnerIngest({ secret, providedSecret, body, store }
       ) {
         return { status: 400, body: { error: 'Run does not match registered subscription' } }
       }
+      const tickMapKey = `${run.subscription_id}|${run.tick_key}`
+      if (batchTickOwners.has(tickMapKey) && batchTickOwners.get(tickMapKey) !== run.run_id) {
+        return { status: 409, body: { error: 'Duplicate tick_key for subscription' } }
+      }
+      batchTickOwners.set(tickMapKey, run.run_id)
       const existingTick = await store.getShadowRunByTick({
         subscriptionId: run.subscription_id,
         tickKey: run.tick_key,
@@ -492,6 +568,10 @@ export async function handleRunnerIngest({ secret, providedSecret, body, store }
       if (existingTick && existingTick.run_id !== run.run_id) {
         return { status: 409, body: { error: 'Duplicate tick_key for subscription' } }
       }
+    }
+
+    for (const item of body.items) {
+      const { run, event } = item
       const result = await store.ingestShadowRunEvent({ run, event })
       if (result.eventInserted || result.runChanged) accepted += 1
       else duplicates += 1

@@ -1264,7 +1264,10 @@ export function computeVerdict({
   if (isInitialWithModelBudget && comparable && !baseline?.self) {
     budgetMode = 'absolute-initial'
     initialMaxTokens = ARENA_INITIAL_WITH_MODEL_MAX_TOKENS
-    costRatioPassed = selectedCost <= ARENA_INITIAL_WITH_MODEL_MAX_TOKENS
+    costRatioPassed =
+      Number.isFinite(selectedCost) &&
+      selectedCost > 0 &&
+      selectedCost <= ARENA_INITIAL_WITH_MODEL_MAX_TOKENS
   } else if (kind === 'approved' && comparable && !baseline?.self) {
     budgetMode = 'ratio'
     ratioApplied = true

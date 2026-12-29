@@ -1060,6 +1060,20 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     const mockVerdict = verdictFor(mockOut, initialBaseline())
     expect(mockVerdict.eligible).toBe(false)
     expect(mockVerdict.reasonCodes).toContain('mock_model_not_eligible')
+
+    // Cost-ratio gate fails closed on zero, negative, or NaN token costs independently of cost-zero-mode
+    for (const badTokens of [0, -5, Number.NaN]) {
+      const badMeasurement = clone(okOut.measurement)
+      badMeasurement.cost.withModelTokens = badTokens
+      const badVerdict = computeVerdict({
+        measurement: badMeasurement,
+        privateMeasurement: okOut.privateMeasurement,
+        baseline: initialBaseline(),
+      })
+      const costRatioGate = badVerdict.gates.find((g) => g.id === 'cost-ratio')
+      expect(costRatioGate.passed).toBe(false)
+      expect(costRatioGate.reasonCode).toBe('initial_token_budget_exceeded')
+    }
   })
 
   it('rejects with-model with acted_on_disturbance when a non-exit model_unavailable case receives act', async () => {

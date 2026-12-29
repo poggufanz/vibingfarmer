@@ -7,6 +7,7 @@ WORKDIR /app/runner
 COPY --chown=node:node runner/package.json runner/package-lock.json* ./
 RUN if [ -f package-lock.json ]; then npm ci --omit=dev; fi && chown -R node:node /app/runner
 COPY --chown=node:node runner/src ./src
+COPY --chown=node:node frontend/package.json /app/frontend/package.json
 COPY --chown=node:node frontend/src/strategy/playbookCompiler.js /app/frontend/src/strategy/playbookCompiler.js
 COPY --chown=node:node frontend/src/strategy/playbookDefaults.js /app/frontend/src/strategy/playbookDefaults.js
 COPY --chown=node:node frontend/src/strategy/arena.js /app/frontend/src/strategy/arena.js

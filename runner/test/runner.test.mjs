@@ -128,6 +128,15 @@ describe('shadow runner preflight and safe logging', () => {
     expect(() =>
       runnerPreflight({ env: { USER_DEEPSEEK_KEY: 'sk-123' }, mode: 'development' })
     ).toThrow(/forbidden signer env var/i)
+    expect(() =>
+      runnerPreflight({ env: { USER_CUSTOM_LLM_TOKEN: 'tok-123' }, mode: 'development' })
+    ).toThrow(/forbidden signer env var/i)
+    expect(() =>
+      runnerPreflight({ env: { USER_PROVIDER_SECRET: 'sec-123' }, mode: 'development' })
+    ).toThrow(/forbidden signer env var/i)
+    expect(() =>
+      runnerPreflight({ env: { BYOK_DEEPSEEK: 'sk-byok' }, mode: 'development' })
+    ).toThrow(/forbidden signer env var/i)
     expect(detectForbiddenEnv({ ARBITRARY_SIGNER: fakeSeed })).toHaveLength(1)
     expect(
       runnerPreflight({
@@ -136,6 +145,9 @@ describe('shadow runner preflight and safe logging', () => {
           RUNNER_DB_PATH: '/data/runner.db',
           HARNESS_API_URL: 'https://vibing-farmer.pages.dev/api/harness',
           HARNESS_RUNNER_INGEST_SECRET: '0123456789abcdef'.repeat(4),
+          RUNNER_HOST_AI_URL: 'https://api.deepseek.com/v1/chat/completions',
+          RUNNER_HOST_AI_MODEL: 'deepseek-v4-flash',
+          RUNNER_HOST_AI_KEY: 'sk-host-only-key',
         },
       })
     ).toEqual({ ok: true, mode: 'production' })
