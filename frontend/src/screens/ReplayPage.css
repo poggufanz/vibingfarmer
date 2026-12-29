@@ -60,19 +60,17 @@
   --rp-lamp: var(--pc-faint);
 }
 
-/* A lamp is a light: the halo is an outline, same as Explorer and the History ledger. */
+/* Crisp flat status dot matching Soft Shell. */
 .rp-lamp {
   flex: none;
   width: 0.5rem;
   height: 0.5rem;
   border-radius: var(--pc-radius-round);
   background: var(--rp-lamp);
-  outline: 3px solid color-mix(in srgb, var(--rp-lamp) 22%, transparent);
 }
 
 :root[data-theme='day-field'] .rp-lamp {
-  outline-color: color-mix(in srgb, var(--rp-lamp) 40%, transparent);
-  box-shadow: inset 0 0 0 1px rgb(23 37 31 / 45%);
+  box-shadow: inset 0 0 0 1px rgb(23 37 31 / 30%);
 }
 
 /* ---- Page frame ----------------------------------------------------------------------------- */
@@ -223,6 +221,16 @@
   list-style: none;
 }
 
+.rp-source__summary:hover {
+  background: var(--vf-hover, rgb(255 255 255 / 4%));
+}
+
+.rp-source__summary:focus-visible {
+  outline: 2px solid var(--pc-focus);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
 .rp-source__summary::-webkit-details-marker {
   display: none;
 }
@@ -301,8 +309,33 @@
 }
 
 .rp-source .pc-technical-details-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
   color: var(--pc-muted);
   font-size: var(--pc-type-technical);
+  list-style: none;
+}
+
+.rp-source .pc-technical-details-summary::-webkit-details-marker {
+  display: none;
+}
+
+.rp-source .pc-technical-details-summary::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentcolor;
+  border-bottom: 1.5px solid currentcolor;
+  transform: translateY(-2px) rotate(45deg);
+  transition: transform 220ms ease;
+}
+
+.rp-source .pc-technical-details[open] > .pc-technical-details-summary::after {
+  transform: translateY(2px) rotate(225deg);
 }
 
 .rp-source .pc-technical-details-fact {

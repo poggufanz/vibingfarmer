@@ -159,14 +159,25 @@
     .pc-button,
     .pc-settings-button,
     .history-action,
+    .history-page-btn,
+    .history-clear,
     .pc-amount-preset,
     .icon-btn,
     .vf-new-plan,
     .vf-quick-trigger,
     .header-wallet-trigger,
+    .header-wallet-connect,
     .sb-toggle,
     .pc-crew-bay-toggle,
-    .pc-comfort-tile
+    .pc-comfort-tile,
+    .pc-settings-radio,
+    .pc-settings-check,
+    .portal .btn-primary,
+    .portal .btn-ghost,
+    .vault-back,
+    .vault-secondary-action,
+    .tx-detail-page__back,
+    .tx-detail-page__text-button
   ) {
   transition:
     background-color var(--motion-hover-out) var(--motion-ease),
@@ -179,12 +190,17 @@
     .pc-button,
     .pc-settings-button,
     .history-action,
+    .history-page-btn,
+    .history-clear,
     .pc-amount-preset,
     .icon-btn,
     .vf-new-plan,
     .vf-quick-trigger,
     .header-wallet-trigger,
-    .sb-toggle
+    .header-wallet-connect,
+    .sb-toggle,
+    .portal .btn-primary,
+    .portal .btn-ghost
   ):active:not(:disabled) {
   transform: scale(var(--motion-press-scale));
   transition-duration: var(--motion-press);
@@ -201,12 +217,19 @@
       .pc-button,
       .pc-settings-button,
       .history-action,
+      .history-page-btn,
+      .history-clear,
       .pc-amount-preset,
       .icon-btn,
       .vf-new-plan,
       .vf-quick-trigger,
       .header-wallet-trigger,
-      .pc-comfort-tile
+      .header-wallet-connect,
+      .pc-comfort-tile,
+      .pc-settings-radio,
+      .pc-settings-check,
+      .portal .btn-primary,
+      .portal .btn-ghost
     ):hover {
     transition-duration: var(--motion-hover-in), var(--motion-hover-in), var(--motion-release);
   }
