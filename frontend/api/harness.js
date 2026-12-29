@@ -14,8 +14,41 @@ import {
   handleReadShadowRun,
   handleRunnerIngest,
   handleRunnerListSubscriptions,
+  handleRunnerObservation,
   handleUpdateShadowSubscription,
 } from './harness/shadowHandler.js'
+import {
+  NETWORK_PASSPHRASE,
+  SOROBAN_ACTIVE_VAULT_ADDRESS,
+  SOROBAN_BLEND_POOL_ADDRESS,
+} from '../src/stellar/config.js'
+
+const TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015'
+const PUBLIC_PASSPHRASE = 'Public Global Stellar Network ; September 2015'
+const NETWORK_ID_BY_PASSPHRASE = new Map([
+  [TESTNET_PASSPHRASE, 'stellar-testnet'],
+  [PUBLIC_PASSPHRASE, 'stellar-mainnet'],
+])
+
+function resolveObservationTarget(env = {}) {
+  const passphrase = String(env.STELLAR_NETWORK_PASSPHRASE || NETWORK_PASSPHRASE).trim()
+  const derivedNetworkId = NETWORK_ID_BY_PASSPHRASE.get(passphrase) || 'stellar-testnet'
+  const network = String(env.STELLAR_NETWORK_ID || derivedNetworkId).trim() || derivedNetworkId
+  const poolList = String(env.SOROBAN_POOL_ADDRESSES || '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean)
+  const pool =
+    poolList[0] ||
+    String(env.SOROBAN_POOL_ADDRESS || env.POOL_1 || SOROBAN_BLEND_POOL_ADDRESS).trim()
+  const vaultList = String(env.SOROBAN_VAULT_ADDRESSES || '')
+    .split(',')
+    .map((v) => v.trim())
+    .filter(Boolean)
+  const vault =
+    vaultList[0] || String(env.SOROBAN_VAULT_ADDRESS || SOROBAN_ACTIVE_VAULT_ADDRESS).trim()
+  return { network, pool, vault }
+}
 
 export const MAX_REQUEST_BODY_BYTES = 64 * 1024
 
@@ -81,7 +114,11 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
 
   // Runner endpoints use the dedicated HARNESS_RUNNER_INGEST_SECRET bearer
   // (completely separate from AGENT_INDEX_INGEST_SECRET and SEP-10 user JWTs).
-  if (sub === '/runner/subscriptions' || sub === '/runner/ingest') {
+  if (
+    sub === '/runner/subscriptions' ||
+    sub === '/runner/ingest' ||
+    sub === '/runner/observation'
+  ) {
     const runnerSecret = req.env?.HARNESS_RUNNER_INGEST_SECRET || ''
     const providedSecret = extractBearerToken(req.headers)
     if (req.method === 'GET' && sub === '/runner/subscriptions') {
@@ -89,6 +126,16 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
         secret: runnerSecret,
         providedSecret,
         store,
+      })
+      return json(res, out.status, out.body)
+    }
+    if (req.method === 'GET' && sub === '/runner/observation') {
+      const target = resolveObservationTarget(req.env)
+      const out = await handleRunnerObservation({
+        secret: runnerSecret,
+        providedSecret,
+        store,
+        ...target,
       })
       return json(res, out.status, out.body)
     }

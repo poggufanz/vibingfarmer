@@ -113,3 +113,83 @@ systemctl start vibingfarmer.service
 To keep that rollback across reboots, add
 `Environment=RELAYER_ENV_FILE=.env RADAR_ENV_FILE=.env` to a systemd drop-in for
 `vibingfarmer.service` and run `systemctl daemon-reload` before starting it.
+
+## Opt-in Shadow Runner (`profiles: ["runner"]`)
+
+The non-custodial shadow runner (`runner/`) is opt-in and does **not** start with the default
+`docker compose up`. It has no access to `relayer.env`, `radar.env`, or any `STELLAR_*_SECRET`
+signing key; preflight refuses to boot if any signer or user BYOK secret is present.
+
+### 1. Create and install the dedicated secret
+
+Generate a fresh bearer secret dedicated to the runner (**separate** from
+`AGENT_INDEX_INGEST_SECRET` and never copied from `relayer.env` or `radar.env`):
+
+```bash
+openssl rand -hex 32
+```
+
+Install that value on Cloudflare Pages:
+
+```bash
+wrangler pages secret put HARNESS_RUNNER_INGEST_SECRET --project-name vibing-farmer
+```
+
+Then create `/opt/vibingfarmer/deploy/runner.env` on the VM from `runner.env.example` with mode
+`600` (paste only the values from `runner.env.example` and the new
+`HARNESS_RUNNER_INGEST_SECRET`; never copy lines from `relayer.env` or `radar.env` and never add
+any `STELLAR_*_SECRET`):
+
+```bash
+cd /opt/vibingfarmer/deploy
+umask 077
+cp runner.env.example runner.env
+chmod 600 runner.env
+# Edit runner.env to set HARNESS_RUNNER_INGEST_SECRET (and optional RUNNER_HOST_AI_* vars).
+```
+
+When `RUNNER_OBSERVATION_URL` is left empty, the runner defaults to
+`${HARNESS_API_URL}/runner/observation` and sends `Authorization: Bearer
+$HARNESS_RUNNER_INGEST_SECRET` only when the observation URL shares the same origin as
+`HARNESS_API_URL`. Because `/api/harness/runner/observation` currently reports `news: unknown`
+fail-closed (no live news feed yet), entry ticks safely end as `HELD` (`news_risk`) while
+deterministic `exitRules` still trigger `exit_all` if pool utilization reaches `>= 95%`.
+
+### 2. Preflight and start (opt-in)
+
+```bash
+cd /opt/vibingfarmer/deploy
+docker compose --profile runner config --quiet && docker compose --profile runner up -d --build runner
+```
+
+### 3. Post-start verification checklist
+
+- **Logs show `PREFLIGHT_OK` with no secrets:**
+  ```bash
+  docker compose --profile runner logs --tail=50 runner
+  ```
+  Confirm `PREFLIGHT_OK` and `RUNNER_STARTED` appear and no bearer token, key, or raw prompt is
+  logged.
+- **Runner endpoints are no longer `503`:**
+  Call `GET /api/harness/runner/observation` and `GET /api/harness/runner/subscriptions` with
+  `Authorization: Bearer <HARNESS_RUNNER_INGEST_SECRET>` (do not print the token in logs or shell
+  history) and confirm both return `200` (not `503`).
+- **D1 ingest receives shadow rows:**
+  Confirm new rows appear in `vf-gate` tables `harness_runs` and `harness_run_events` after a
+  tick flushes from SQLite outbox.
+- **UI verification:**
+  Open `/prove` for a subscribed playbook and verify the Shadow runs panel displays the recorded
+  shadow runs and `HELD`/`SHADOW_RECORDED` states.
+
+### 4. Isolated stop and rollback
+
+Stopping or removing the runner does not touch `relayer`, `radar`, or `cloudflared`:
+
+```bash
+cd /opt/vibingfarmer/deploy
+docker compose --profile runner stop runner && docker compose --profile runner rm -f runner
+```
+
+Keep the `runner-data` volume unless you intentionally want to discard local SQLite history and
+outbox rows. To rotate or revoke runner access immediately, update or remove
+`HARNESS_RUNNER_INGEST_SECRET` in Cloudflare Pages.

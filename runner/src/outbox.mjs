@@ -26,70 +26,134 @@ export async function flushOutbox({
   nowMs = Date.now(),
   logger = null,
 }) {
-  const nowIso = new Date(nowMs).toISOString()
-  const pending = store.listPendingOutbox({ nowIso, limit: batchSize })
-  if (pending.length === 0) {
-    return { delivered: 0, failed: 0, pending: 0 }
+  const safeCountPending = (fallback = 0) => {
+    try {
+      return store.countPendingOutbox()
+    } catch {
+      return fallback
+    }
   }
-  if (!apiUrl || !ingestSecret || typeof fetchImpl !== 'function') {
-    return { delivered: 0, failed: pending.length, pending: store.countPendingOutbox(), skipped: true }
+  const safeMarkRetry = (ids, options) => {
+    if (!ids.length) return
+    try {
+      store.markOutboxRetry(ids, options)
+    } catch {
+      logger?.warn?.('OUTBOX_RETRY_MARK_FAILED', { component: 'outbox', code: 'SQLITE_ERROR' })
+    }
   }
-
-  const endpoint = `${String(apiUrl).replace(/\/+$/, '')}/runner/ingest`
-  const items = pending.map((row) => ({
-    event_key: row.event_key,
-    ...JSON.parse(row.payload_json),
-  }))
 
   try {
-    const response = await fetchImpl(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${ingestSecret}`,
-      },
-      body: JSON.stringify({ items }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!response || !response.ok) {
-      const code = response?.status === 401 ? 'ingest_unauthorized' : `ingest_http_${response?.status || 0}`
-      const maxAttempts = Math.max(...pending.map((r) => r.attempts || 0))
-      const nextAttemptAt = new Date(nowMs + computeBackoffMs(maxAttempts)).toISOString()
-      store.markOutboxRetry(
-        pending.map((r) => r.id),
-        { nextAttemptAt, errorCode: code }
-      )
-      logger?.warn?.('OUTBOX_FLUSH_FAILED', {
+    const nowIso = new Date(nowMs).toISOString()
+    const pending = store.listPendingOutbox({ nowIso, limit: batchSize })
+    if (pending.length === 0) {
+      return { delivered: 0, failed: 0, pending: 0 }
+    }
+    if (!apiUrl || !ingestSecret || typeof fetchImpl !== 'function') {
+      return {
+        delivered: 0,
+        failed: pending.length,
+        pending: safeCountPending(pending.length),
+        skipped: true,
+      }
+    }
+
+    const validRows = []
+    const items = []
+    const corruptIds = []
+    let corruptMaxAttempts = 0
+    for (const row of pending) {
+      try {
+        const parsed = JSON.parse(row.payload_json)
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('invalid_payload_shape')
+        }
+        items.push({ event_key: row.event_key, ...parsed })
+        validRows.push(row)
+      } catch {
+        corruptIds.push(row.id)
+        corruptMaxAttempts = Math.max(corruptMaxAttempts, row.attempts || 0)
+      }
+    }
+    if (corruptIds.length > 0) {
+      const nextAttemptAt = new Date(nowMs + computeBackoffMs(corruptMaxAttempts)).toISOString()
+      safeMarkRetry(corruptIds, { nextAttemptAt, errorCode: 'outbox_payload_corrupt' })
+      logger?.warn?.('OUTBOX_PAYLOAD_CORRUPT', {
         component: 'outbox',
-        count: pending.length,
-        code: 'INGEST_FAILED',
+        count: corruptIds.length,
+        code: 'PAYLOAD_CORRUPT',
       })
-      return { delivered: 0, failed: pending.length, pending: store.countPendingOutbox() }
     }
-    const delivered = store.markOutboxDelivered(
-      pending.map((r) => r.id),
-      nowIso
-    )
-    logger?.info?.('OUTBOX_FLUSH_OK', { component: 'outbox', delivered })
-    return { delivered, failed: 0, pending: store.countPendingOutbox() }
-  } catch (err) {
-    const timedOut = isTimeoutError(err)
-    const maxAttempts = Math.max(...pending.map((r) => r.attempts || 0))
-    const nextAttemptAt = new Date(nowMs + computeBackoffMs(maxAttempts)).toISOString()
-    store.markOutboxRetry(
-      pending.map((r) => r.id),
-      { nextAttemptAt, errorCode: timedOut ? 'ingest_timeout' : 'ingest_network_error' }
-    )
-    logger?.warn?.(timedOut ? 'OUTBOX_FLUSH_TIMEOUT' : 'OUTBOX_FLUSH_ERROR', {
-      component: 'outbox',
-      count: pending.length,
-    })
-    return {
-      delivered: 0,
-      failed: pending.length,
-      pending: store.countPendingOutbox(),
-      ...(timedOut ? { timedOut: true } : {}),
+    if (validRows.length === 0) {
+      return {
+        delivered: 0,
+        failed: corruptIds.length,
+        pending: safeCountPending(corruptIds.length),
+      }
     }
+
+    const endpoint = `${String(apiUrl).replace(/\/+$/, '')}/runner/ingest`
+    try {
+      const response = await fetchImpl(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ingestSecret}`,
+        },
+        body: JSON.stringify({ items }),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (!response || !response.ok) {
+        const code =
+          response?.status === 401 ? 'ingest_unauthorized' : `ingest_http_${response?.status || 0}`
+        const maxAttempts = Math.max(...validRows.map((r) => r.attempts || 0))
+        const nextAttemptAt = new Date(nowMs + computeBackoffMs(maxAttempts)).toISOString()
+        safeMarkRetry(
+          validRows.map((r) => r.id),
+          { nextAttemptAt, errorCode: code }
+        )
+        logger?.warn?.('OUTBOX_FLUSH_FAILED', {
+          component: 'outbox',
+          count: validRows.length,
+          code: 'INGEST_FAILED',
+        })
+        return {
+          delivered: 0,
+          failed: corruptIds.length + validRows.length,
+          pending: safeCountPending(corruptIds.length + validRows.length),
+        }
+      }
+      const delivered = store.markOutboxDelivered(
+        validRows.map((r) => r.id),
+        nowIso
+      )
+      logger?.info?.('OUTBOX_FLUSH_OK', { component: 'outbox', delivered })
+      return {
+        delivered,
+        failed: corruptIds.length,
+        pending: safeCountPending(corruptIds.length),
+      }
+    } catch (err) {
+      const timedOut = isTimeoutError(err)
+      const maxAttempts = Math.max(...validRows.map((r) => r.attempts || 0))
+      const nextAttemptAt = new Date(nowMs + computeBackoffMs(maxAttempts)).toISOString()
+      safeMarkRetry(
+        validRows.map((r) => r.id),
+        { nextAttemptAt, errorCode: timedOut ? 'ingest_timeout' : 'ingest_network_error' }
+      )
+      logger?.warn?.(timedOut ? 'OUTBOX_FLUSH_TIMEOUT' : 'OUTBOX_FLUSH_ERROR', {
+        component: 'outbox',
+        count: validRows.length,
+      })
+      return {
+        delivered: 0,
+        failed: corruptIds.length + validRows.length,
+        pending: safeCountPending(corruptIds.length + validRows.length),
+        ...(timedOut ? { timedOut: true } : {}),
+      }
+    }
+  } catch {
+    logger?.warn?.('OUTBOX_FLUSH_ERROR', { component: 'outbox', code: 'SQLITE_ERROR' })
+    return { delivered: 0, failed: 0, pending: safeCountPending(0), error: 'outbox_store_error' }
   }
 }
 

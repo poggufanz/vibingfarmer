@@ -15,7 +15,13 @@ import { createSafeLogger } from '../src/safeLogger.mjs'
 import { createShadowStore, isMonotonicTransition } from '../src/store.mjs'
 import { createShadowEngine } from '../src/engine.mjs'
 import { flushOutbox, fetchActiveSubscriptions } from '../src/outbox.mjs'
-import { createOverlapGuard, fetchLatestObservation } from '../src/main.mjs'
+import {
+  createOverlapGuard,
+  fetchLatestObservation,
+  resolveObservationUrl,
+  shouldSendBearerForObservation,
+  startRunner,
+} from '../src/main.mjs'
 import {
   DEFAULT_DAILY_OWNER_TOKEN_QUOTA,
   DEFAULT_ENTRY_INTERVAL_MS,
@@ -855,6 +861,206 @@ describe('SWE-System Design findings: strict exit-only ticks, SQLite history der
         timeoutMs: 25,
       })
       expect(obs).toBeNull()
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('rollout prep: observation URL/auth scoping, null history derivation, and flushOutbox error safety', () => {
+  it('defaults RUNNER_OBSERVATION_URL from HARNESS_API_URL and sends bearer only on identical origin', async () => {
+    expect(
+      resolveObservationUrl({
+        observationUrl: '',
+        apiUrl: 'https://vibing-farmer.pages.dev/api/harness///',
+      })
+    ).toBe('https://vibing-farmer.pages.dev/api/harness/runner/observation')
+    expect(
+      resolveObservationUrl({
+        observationUrl: 'https://other.example/obs',
+        apiUrl: 'https://vibing-farmer.pages.dev/api/harness',
+      })
+    ).toBe('https://other.example/obs')
+    expect(resolveObservationUrl({ observationUrl: '', apiUrl: '' })).toBe('')
+
+    expect(
+      shouldSendBearerForObservation(
+        'https://vibing-farmer.pages.dev/api/harness/runner/observation',
+        'https://vibing-farmer.pages.dev/api/harness'
+      )
+    ).toBe(true)
+    expect(
+      shouldSendBearerForObservation(
+        'https://third-party.example/api/harness/runner/observation',
+        'https://vibing-farmer.pages.dev/api/harness'
+      )
+    ).toBe(false)
+    expect(
+      shouldSendBearerForObservation(
+        'http://vibing-farmer.pages.dev/api/harness/runner/observation',
+        'https://vibing-farmer.pages.dev/api/harness'
+      )
+    ).toBe(false)
+    expect(
+      shouldSendBearerForObservation('not-a-url', 'https://vibing-farmer.pages.dev/api/harness')
+    ).toBe(false)
+
+    const calls = []
+    const mockFetch = vi.fn(async (url, opts) => {
+      calls.push({ url, headers: opts?.headers || null })
+      return { ok: true, status: 200, json: async () => ({ rpcAvailable: false }) }
+    })
+
+    await fetchLatestObservation('https://vibing-farmer.pages.dev/api/harness/runner/observation', {
+      fetchImpl: mockFetch,
+      apiUrl: 'https://vibing-farmer.pages.dev/api/harness',
+      ingestSecret: 'top-secret-token',
+    })
+    await fetchLatestObservation('https://foreign.example/obs', {
+      fetchImpl: mockFetch,
+      apiUrl: 'https://vibing-farmer.pages.dev/api/harness',
+      ingestSecret: 'top-secret-token',
+    })
+
+    expect(calls[0].headers).toEqual({ Authorization: 'Bearer top-secret-token' })
+    expect(calls[1].headers).toBeNull()
+  })
+
+  it('startRunner uses default observation URL with bearer and derives SQLite history when sub.history is null', async () => {
+    await withTempDb(async (dbPath) => {
+      const sub = await makeSub('rules-only', DEFAULT_PLAYBOOK, {
+        suffix: 'null-history',
+        history: null,
+        created_at: new Date(Date.now() - 10_000).toISOString(),
+      })
+      const requested = []
+      const originalFetch = globalThis.fetch
+      globalThis.fetch = vi.fn(async (url, opts) => {
+        requested.push({ url: String(url), headers: opts?.headers || {} })
+        if (String(url).endsWith('/runner/subscriptions')) {
+          return { ok: true, status: 200, json: async () => ({ subscriptions: [sub] }) }
+        }
+        if (String(url).endsWith('/runner/observation')) {
+          return { ok: true, status: 200, json: async () => safeObservation({ observedAt: new Date().toISOString() }) }
+        }
+        if (String(url).endsWith('/runner/ingest')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true }) }
+        }
+        return { ok: false, status: 404 }
+      })
+
+      let runner
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const t0 = Date.parse('2026-12-29T10:00:00.000Z')
+        vi.setSystemTime(t0)
+        runner = await startRunner({
+          NODE_ENV: 'test',
+          RUNNER_DB_PATH: dbPath,
+          HARNESS_API_URL: 'https://vibing-farmer.pages.dev/api/harness/',
+          HARNESS_RUNNER_INGEST_SECRET: 'runner-secret-for-main-test',
+          RUNNER_OBSERVATION_URL: '',
+        })
+        await runner.runTickKind('entry', 60_000)
+
+        const obsCall = requested.find((c) => c.url.endsWith('/runner/observation'))
+        expect(obsCall).toBeTruthy()
+        expect(obsCall.url).toBe('https://vibing-farmer.pages.dev/api/harness/runner/observation')
+        expect(obsCall.headers.Authorization).toBe('Bearer runner-secret-for-main-test')
+
+        // Advance one tick bucket and call runTickKind again while sub.history is null:
+        // startRunner must pass history=undefined so engine derives cooldown from SQLite.
+        vi.setSystemTime(t0 + 60_000)
+        await runner.runTickKind('entry', 60_000)
+
+        const runs = runner.store.listRuns({ subscriptionId: sub.id })
+        expect(runs).toHaveLength(2)
+        const byTick = new Map(runs.map((r) => [r.tick_key, r]))
+        expect(byTick.get('entry:2026-12-29T10:00:00.000Z')).toMatchObject({
+          status: 'SHADOW_RECORDED',
+          action: 'act',
+        })
+        expect(byTick.get('entry:2026-12-29T10:01:00.000Z')).toMatchObject({
+          status: 'HELD',
+          action: 'hold',
+          reason_code: 'interval_not_elapsed',
+        })
+      } finally {
+        vi.useRealTimers()
+        runner?.stop()
+        globalThis.fetch = originalFetch
+      }
+    })
+  })
+
+  it('flushOutbox catches SQLITE_BUSY and corrupt payload JSON without unhandled rejection', async () => {
+    const events = []
+    const logger = createSafeLogger({ sink: (e) => events.push(e) })
+
+    // 1. SQLITE_BUSY from store.listPendingOutbox()
+    const busyStore = {
+      listPendingOutbox() {
+        const err = new Error('SQLITE_BUSY: database is locked')
+        err.code = 'SQLITE_BUSY'
+        throw err
+      },
+      countPendingOutbox() {
+        const err = new Error('SQLITE_BUSY: database is locked')
+        err.code = 'SQLITE_BUSY'
+        throw err
+      },
+    }
+    const busyRes = await flushOutbox({
+      store: busyStore,
+      apiUrl: 'https://vibing-farmer.pages.dev/api/harness',
+      ingestSecret: 'secret',
+      fetchImpl: vi.fn(),
+      logger,
+    })
+    expect(busyRes).toMatchObject({ delivered: 0, error: 'outbox_store_error' })
+    expect(events.some((e) => e.code === 'OUTBOX_FLUSH_ERROR')).toBe(true)
+
+    // 2. Corrupt JSON row alongside a valid row: corrupt row is retried safely, valid row delivers
+    const store = createShadowStore(':memory:')
+    try {
+      const sub = await makeSub('rules-only', DEFAULT_PLAYBOOK, { suffix: 'corrupt-json' })
+      const engine = createShadowEngine({ store })
+      const nowMs = Date.parse('2026-12-29T10:00:00.000Z')
+      const nowIso = new Date(nowMs).toISOString()
+      const { run } = await engine.executeTick({
+        subscription: sub,
+        tickKey: 'entry:corrupt-test',
+        rawObservation: safeObservation({ observedAt: nowIso }),
+        nowMs,
+      })
+      const validPendingCount = store.countPendingOutbox()
+      store.raw
+        .prepare(
+          `INSERT INTO shadow_outbox
+             (event_key, run_id, seq, payload_json, attempts, next_attempt_at, created_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?)`
+        )
+        .run('corrupt:1', run.run_id, 999, '{not-valid-json', nowIso, nowIso)
+
+      const fetchMock = vi.fn(async (_url, opts) => {
+        const body = JSON.parse(opts.body)
+        expect(body.items).toHaveLength(validPendingCount)
+        return { ok: true, status: 200 }
+      })
+      const out = await flushOutbox({
+        store,
+        apiUrl: 'https://vibing-farmer.pages.dev/api/harness',
+        ingestSecret: 'secret',
+        fetchImpl: fetchMock,
+        nowMs,
+        logger,
+      })
+      expect(out).toEqual({ delivered: validPendingCount, failed: 1, pending: 1 })
+      const corruptRow = store.raw
+        .prepare('SELECT last_error_code, attempts FROM shadow_outbox WHERE event_key = ?')
+        .get('corrupt:1')
+      expect(corruptRow).toEqual({ last_error_code: 'outbox_payload_corrupt', attempts: 1 })
+      expect(events.some((e) => e.code === 'OUTBOX_PAYLOAD_CORRUPT')).toBe(true)
     } finally {
       store.close()
     }

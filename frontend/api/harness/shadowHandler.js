@@ -4,6 +4,10 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { ARENA_GATE_VERSION, ARENA_VERSION } from '../../src/strategy/arena.js'
 import {
+  SOROBAN_ACTIVE_VAULT_ADDRESS,
+  SOROBAN_BLEND_POOL_ADDRESS,
+} from '../../src/stellar/config.js'
+import {
   assessmentCasesFromPrivate,
   parsedMeasurementRow,
   resolveBaselineDescriptor,
@@ -27,6 +31,70 @@ const NOT_FOUND = Object.freeze({ error: 'Not found' })
 const MAX_INGEST_ITEMS = 100
 const DEFAULT_RUNS_LIMIT = 25
 const MAX_RUNS_LIMIT = 100
+const UNSIGNED_DIGITS_RE = /^[0-9]+$/
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER)
+const DEFAULT_OBSERVATION_NETWORK = 'stellar-testnet'
+
+function failClosedNews() {
+  return {
+    status: 'unknown',
+    riskType: 'unknown',
+    severity: 'unknown',
+    turbulence: 'unknown',
+    signals: ['news-unavailable'],
+  }
+}
+
+export function floorDivBigInt(numerator, denominator) {
+  if (typeof numerator !== 'bigint' || typeof denominator !== 'bigint') {
+    throw new TypeError('floorDivBigInt expects BigInt arguments')
+  }
+  if (denominator === 0n) {
+    throw new RangeError('floorDivBigInt division by zero')
+  }
+  const quotient = numerator / denominator
+  const remainder = numerator % denominator
+  if (remainder !== 0n && remainder > 0n !== denominator > 0n) {
+    return quotient - 1n
+  }
+  return quotient
+}
+
+function parseStrictUnsignedBigInt(raw) {
+  if (typeof raw === 'string') {
+    if (!UNSIGNED_DIGITS_RE.test(raw)) return null
+    return BigInt(raw)
+  }
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
+    return BigInt(raw)
+  }
+  return null
+}
+
+function parseSafeNonNegativeInt(raw) {
+  const value = parseStrictUnsignedBigInt(raw)
+  if (value === null || value < 0n || value > MAX_SAFE_BIGINT) return null
+  return Number(value)
+}
+
+function isValidDecimals(raw) {
+  return Number.isSafeInteger(raw) && raw >= 0
+}
+
+export function computePpsChangeBps(latestRow, prevRow) {
+  if (!latestRow || !prevRow) return null
+  if (!isValidDecimals(latestRow.pps_decimals) || !isValidDecimals(prevRow.pps_decimals)) {
+    return null
+  }
+  if (latestRow.pps_decimals !== prevRow.pps_decimals) return null
+  const latestPps = parseStrictUnsignedBigInt(latestRow.pps_units)
+  const prevPps = parseStrictUnsignedBigInt(prevRow.pps_units)
+  if (latestPps === null || prevPps === null || prevPps <= 0n) return null
+  const bps = floorDivBigInt((latestPps - prevPps) * 10_000n, prevPps)
+  if (bps < MIN_SAFE_BIGINT || bps > MAX_SAFE_BIGINT) return null
+  return Number(bps)
+}
 
 function validOwner(owner) {
   return typeof owner === 'string' && owner.startsWith('G') && owner.length > 1
@@ -595,6 +663,78 @@ export async function handleRunnerIngest({ secret, providedSecret, body, store }
       else duplicates += 1
     }
     return { status: 200, body: { ok: true, accepted, duplicates } }
+  } catch {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+}
+
+export async function handleRunnerObservation({
+  secret,
+  providedSecret,
+  store,
+  network = DEFAULT_OBSERVATION_NETWORK,
+  pool = SOROBAN_BLEND_POOL_ADDRESS,
+  vault = SOROBAN_ACTIVE_VAULT_ADDRESS,
+  now = Date.now(),
+}) {
+  const gate = runnerAuthGate({ secret, providedSecret })
+  if (gate) return gate
+  if (!store || typeof store.getLatestPoolSnapshots !== 'function') {
+    return { status: 503, body: { error: 'Harness store unavailable' } }
+  }
+  try {
+    const rows = await store.getLatestPoolSnapshots({ network, pool, vault, limit: 2 })
+    const latest = Array.isArray(rows) && rows.length > 0 ? rows[0] : null
+    const prev = Array.isArray(rows) && rows.length > 1 ? rows[1] : null
+    const observedAt =
+      typeof latest?.observed_at === 'string' && latest.observed_at.trim()
+        ? latest.observed_at
+        : null
+    const observedAtMs = observedAt ? Date.parse(observedAt) : Number.NaN
+    const evidenceAgeSeconds = Number.isFinite(observedAtMs)
+      ? Math.max(0, Math.floor((now - observedAtMs) / 1000))
+      : null
+    const utilizationBps =
+      Number.isSafeInteger(latest?.utilization_bps) &&
+      latest.utilization_bps >= 0 &&
+      latest.utilization_bps <= 10_000
+        ? latest.utilization_bps
+        : null
+    const poolLiquidityUnits = parseSafeNonNegativeInt(latest?.free_balance_units)
+    const hasValidLatest =
+      Boolean(latest) && Number.isFinite(observedAtMs) && utilizationBps !== null
+
+    if (!hasValidLatest) {
+      return {
+        status: 200,
+        body: {
+          rpcAvailable: false,
+          evidenceAvailable: false,
+          observedAt,
+          evidenceAgeSeconds,
+          utilizationBps: null,
+          ppsChangeBps: null,
+          poolLiquidityUnits,
+          oracleDivergenceBps: null,
+          news: failClosedNews(),
+        },
+      }
+    }
+
+    return {
+      status: 200,
+      body: {
+        rpcAvailable: true,
+        evidenceAvailable: true,
+        observedAt,
+        evidenceAgeSeconds,
+        utilizationBps,
+        ppsChangeBps: computePpsChangeBps(latest, prev),
+        poolLiquidityUnits,
+        oracleDivergenceBps: null,
+        news: failClosedNews(),
+      },
+    }
   } catch {
     return { status: 503, body: { error: 'Harness store unavailable' } }
   }
