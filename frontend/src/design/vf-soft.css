@@ -981,7 +981,6 @@
 
 /* Same surface as the card around them, so the card reads as one piece. */
 :root [data-pocket-shell] .vo-balance > :is(.pc-dominant, .pc-money-section) {
-  background: transparent;
   box-shadow: none;
 }
 
