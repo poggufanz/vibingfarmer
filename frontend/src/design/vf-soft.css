@@ -371,6 +371,22 @@
   display: none;
 }
 
+/* Short desktop windows: tighten sidebar chrome slightly so all nav rows and the wallet pocket
+   stay reachable without changing row/touch geometry or hiding any control. Very short windows
+   still scroll the sidebar naturally. */
+@media (max-height: 680px) {
+  :root [data-pocket-sidebar] {
+    padding-top: 14px;
+    padding-bottom: 10px;
+  }
+  :root [data-pocket-sidebar] .sb-logo {
+    margin-bottom: 4px;
+  }
+  :root [data-pocket-sidebar] .sb-footer {
+    margin: 6px 0 4px;
+  }
+}
+
 /* ---------- Wallet pocket ---------- */
 .wp {
   position: relative;
