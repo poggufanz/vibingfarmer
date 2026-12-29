@@ -12,3 +12,4 @@ soroban-sdk = { workspace = true }
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
 autofarm_vault = { path = "../autofarm_vault" }
+ed25519-dalek = "2.2.0"

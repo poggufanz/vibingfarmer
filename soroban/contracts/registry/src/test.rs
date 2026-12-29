@@ -54,6 +54,7 @@ fn setup() -> Setup {
             BytesN::from_array(&env, &[7u8; 32]),
             agent_scope.clone(),
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
     Setup {
@@ -101,6 +102,7 @@ fn authorize_rejects_non_vault_agent_kind() {
             BytesN::from_array(&s.env, &[9u8; 32]),
             bridge_scope,
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
 

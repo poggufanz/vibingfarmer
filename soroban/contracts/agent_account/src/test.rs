@@ -43,7 +43,13 @@ fn test_constructor_stores_scope_and_key() {
 
     let id = env.register(
         AgentAccount,
-        (owner.clone(), pubkey.clone(), s.clone(), None::<Address>),
+        (
+            owner.clone(),
+            pubkey.clone(),
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
     );
     let client = AgentAccountClient::new(&env, &id);
 
@@ -71,7 +77,10 @@ fn test_check_auth_rejects_bad_signature() {
     // Random pubkey we do NOT hold the secret for → any signature must fail.
     let pubkey = BytesN::from_array(&env, &[9u8; 32]);
     let s = scope(&env, &owner, &vault, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (owner, pubkey, s, None::<Address>, None::<BytesN<32>>),
+    );
 
     // `__` fns are not exposed on the client; the SDK testutils entrypoint for
     // exercising a custom account is `try_invoke_contract_check_auth`. It takes
@@ -177,10 +186,10 @@ fn test_scope_rejects_wrong_vault() {
             pubkey,
             scope(&env, &Address::generate(&env), &vault, &token),
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
-    let agent = Address::generate(&env);
-    let ctx = deposit_ctx(&env, &wrong_vault, &agent, 10);
+    let ctx = deposit_ctx(&env, &wrong_vault, &id, 10);
     // enforce_scope is the unit under test (auth-independent):
     let res = env.as_contract(&id, || {
         AgentAccount::enforce_scope_for_test(env.clone(), ctx)
@@ -198,8 +207,11 @@ fn test_scope_rejects_when_revoked() {
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let mut s = scope(&env, &Address::generate(&env), &vault, &token);
     s.revoked = true;
-    let id = env.register(AgentAccount, (owner, pubkey, s, None::<Address>));
-    let ctx = deposit_ctx(&env, &vault, &Address::generate(&env), 10);
+    let id = env.register(
+        AgentAccount,
+        (owner, pubkey, s, None::<Address>, None::<BytesN<32>>),
+    );
+    let ctx = deposit_ctx(&env, &vault, &id, 10);
     let res = env.as_contract(&id, || {
         AgentAccount::enforce_scope_for_test(env.clone(), ctx)
     });
@@ -221,9 +233,10 @@ fn test_scope_rejects_when_expired() {
             pubkey,
             scope(&env, &Address::generate(&env), &vault, &token),
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
-    let ctx = deposit_ctx(&env, &vault, &Address::generate(&env), 10);
+    let ctx = deposit_ctx(&env, &vault, &id, 10);
     let res = env.as_contract(&id, || {
         AgentAccount::enforce_scope_for_test(env.clone(), ctx)
     });
@@ -245,9 +258,10 @@ fn test_scope_rejects_over_cap() {
             pubkey,
             scope(&env, &Address::generate(&env), &vault, &token),
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
-    let ctx = deposit_ctx(&env, &vault, &Address::generate(&env), 2_000_000_000); // > 1,000,000,000 cap
+    let ctx = deposit_ctx(&env, &vault, &id, 2_000_000_000); // > 1,000,000,000 cap
     let res = env.as_contract(&id, || {
         AgentAccount::enforce_scope_for_test(env.clone(), ctx)
     });
@@ -269,11 +283,12 @@ fn test_scope_accumulates_and_resets_period() {
             pubkey,
             scope(&env, &Address::generate(&env), &vault, &token),
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
 
     // First spend of 600 units (cap is 1,000) → ok, spent=600.
-    let ctx1 = deposit_ctx(&env, &vault, &Address::generate(&env), 600_000_000);
+    let ctx1 = deposit_ctx(&env, &vault, &id, 600_000_000);
     assert!(env
         .as_contract(&id, || AgentAccount::enforce_scope_for_test(
             env.clone(),
@@ -282,7 +297,7 @@ fn test_scope_accumulates_and_resets_period() {
         .is_ok());
 
     // Second spend of 600 in same period → would total 1,200 > cap → reject.
-    let ctx2 = deposit_ctx(&env, &vault, &Address::generate(&env), 600_000_000);
+    let ctx2 = deposit_ctx(&env, &vault, &id, 600_000_000);
     assert_eq!(
         env.as_contract(&id, || AgentAccount::enforce_scope_for_test(
             env.clone(),
@@ -293,7 +308,7 @@ fn test_scope_accumulates_and_resets_period() {
 
     // Advance past period_duration (86,400s) → period resets, 600 ok again.
     env.ledger().set_timestamp(1000 + 86_401);
-    let ctx3 = deposit_ctx(&env, &vault, &Address::generate(&env), 600_000_000);
+    let ctx3 = deposit_ctx(&env, &vault, &id, 600_000_000);
     assert!(env
         .as_contract(&id, || AgentAccount::enforce_scope_for_test(
             env.clone(),
@@ -365,12 +380,13 @@ fn test_cap_never_exceeded_property() {
             pubkey,
             scope(&env, &Address::generate(&env), &vault, &token),
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
     let cap = 1_000_000_000i128;
     let mut accepted = 0i128;
     for chunk in [300_000_000i128, 300_000_000, 300_000_000, 300_000_000] {
-        let ctx = deposit_ctx(&env, &vault, &Address::generate(&env), chunk);
+        let ctx = deposit_ctx(&env, &vault, &id, chunk);
         if env
             .as_contract(&id, || {
                 AgentAccount::enforce_scope_for_test(env.clone(), ctx)
@@ -417,7 +433,16 @@ fn constructor_self_approves_vault_for_cap() {
         per_execution_max: cap, // unrestricted relative to cap_per_period — not under test here
     };
     // Act: deploy the agent with the constructor.
-    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     // Assert: expiry is now + 3600 with a 3600s period, so the constructor allowance covers
     // (3600 / 3600) + 1 = 2 spending windows.
     let allowance = soroban_sdk::token::TokenClient::new(&env, &token).allowance(&agent, &vault);
@@ -436,23 +461,17 @@ fn deposit_full_cap_succeeds_in_next_spending_period() {
     let vault = real_vault(&env, &admin, &token);
     let cap: i128 = 100_000_000;
     let period: u64 = 86_400;
-    let s = deposit_scope(
-        &env,
-        &owner,
-        &vault,
-        &token,
-        cap,
-        period,
-        now + 3 * period,
-    );
+    let s = deposit_scope(&env, &owner, &vault, &token, cap, period, now + 3 * period);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (owner, signer, s, None::<Address>, None::<BytesN<32>>),
+    );
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
     // (3 * period) / period + 1 = 4 spending windows.
     assert_eq!(token_client.allowance(&agent, &vault), cap * 4);
 
-    soroban_sdk::token::StellarAssetClient::new(&env, &token)
-        .mint(&agent, &(cap * 2));
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &(cap * 2));
 
     let shares1 = enforce_and_deposit(&env, &agent, &vault, cap).expect("period 1 deposit");
     assert!(shares1 > 0);
@@ -485,20 +504,14 @@ fn same_period_over_cap_still_rejected_with_real_token() {
     let vault = real_vault(&env, &admin, &token);
     let cap: i128 = 100_000_000;
     let period: u64 = 86_400;
-    let s = deposit_scope(
-        &env,
-        &owner,
-        &vault,
-        &token,
-        cap,
-        period,
-        now + 3 * period,
-    );
+    let s = deposit_scope(&env, &owner, &vault, &token, cap, period, now + 3 * period);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (owner, signer, s, None::<Address>, None::<BytesN<32>>),
+    );
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
-    soroban_sdk::token::StellarAssetClient::new(&env, &token)
-        .mint(&agent, &(cap * 3));
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &(cap * 3));
 
     // A single deposit above cap is rejected before any token moves.
     assert_eq!(
@@ -534,12 +547,14 @@ fn seven_day_scope_uses_full_cap_every_day_until_expiry() {
     let cap: i128 = 100_000_000;
     let s = deposit_scope(&env, &owner, &vault, &token, cap, period, expiry);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (owner, signer, s, None::<Address>, None::<BytesN<32>>),
+    );
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
     // 7 days / 1 day + 1 = 8 windows.
     assert_eq!(token_client.allowance(&agent, &vault), cap * 8);
-    soroban_sdk::token::StellarAssetClient::new(&env, &token)
-        .mint(&agent, &(cap * 7));
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &(cap * 7));
 
     for day in 0..7u64 {
         env.ledger().set_timestamp(now + day * period);
@@ -570,17 +585,12 @@ fn short_scope_before_first_period_gets_one_window_and_deposits() {
     let token = sac_token(&env);
     let vault = real_vault(&env, &admin, &token);
     let cap: i128 = 100_000_000;
-    let s = deposit_scope(
-        &env,
-        &owner,
-        &vault,
-        &token,
-        cap,
-        86_400,
-        now + 3_600,
-    );
+    let s = deposit_scope(&env, &owner, &vault, &token, cap, 86_400, now + 3_600);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (owner, signer, s, None::<Address>, None::<BytesN<32>>),
+    );
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
     // Shorter than one period: 3600 / 86400 + 1 = 1 window.
     assert_eq!(token_client.allowance(&agent, &vault), cap);
@@ -605,9 +615,21 @@ fn very_long_scope_saturates_without_overflow_and_deposits() {
     let expected_windows = i128::from(u64::MAX - now) + 1;
     let s = deposit_scope(&env, &owner, &vault, &token, cap, 1, u64::MAX);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
-    assert_eq!(token_client.allowance(&agent, &vault), cap * expected_windows);
+    assert_eq!(
+        token_client.allowance(&agent, &vault),
+        cap * expected_windows
+    );
 
     soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &cap);
     assert!(enforce_and_deposit(&env, &agent, &vault, cap).is_ok());
@@ -618,17 +640,18 @@ fn very_long_scope_saturates_without_overflow_and_deposits() {
     );
 
     // A cap that overflows when multiplied still saturates at i128::MAX.
-    let max_scope = deposit_scope(
-        &env,
-        &owner,
-        &vault,
-        &token,
-        i128::MAX,
-        1,
-        u64::MAX,
-    );
+    let max_scope = deposit_scope(&env, &owner, &vault, &token, i128::MAX, 1, u64::MAX);
     let signer2 = BytesN::from_array(&env, &[8u8; 32]);
-    let max_agent = env.register(AgentAccount, (owner, signer2, max_scope, None::<Address>));
+    let max_agent = env.register(
+        AgentAccount,
+        (
+            owner,
+            signer2,
+            max_scope,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     assert_eq!(token_client.allowance(&max_agent, &vault), i128::MAX);
 }
 
@@ -645,7 +668,10 @@ fn zero_period_scope_keeps_cap_without_division_by_zero_and_deposits() {
     let cap: i128 = 100_000_000;
     let s = deposit_scope(&env, &owner, &vault, &token, cap, 0, now + 10_000);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (owner, signer, s, None::<Address>, None::<BytesN<32>>),
+    );
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
     assert_eq!(token_client.allowance(&agent, &vault), cap);
     soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &cap);
@@ -678,7 +704,10 @@ fn bridge_agent_constructor_allowance_stays_cap_and_transfer_from_works() {
     s.destination_domain = 6;
     s.mint_recipient = BytesN::from_array(&env, &[9u8; 32]);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (owner, signer, s, None::<Address>, None::<BytesN<32>>),
+    );
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
     // Bridge agents are spent once: one cap, not one per period.
     assert_eq!(token_client.allowance(&agent, &messenger), cap);
@@ -701,25 +730,16 @@ fn revoke_after_partial_deposit_clears_lifetime_allowance() {
     let vault = real_vault(&env, &admin, &token);
     let cap: i128 = 100_000_000;
     let period: u64 = 86_400;
-    let s = deposit_scope(
-        &env,
-        &owner,
-        &vault,
-        &token,
-        cap,
-        period,
-        now + 3 * period,
-    );
+    let s = deposit_scope(&env, &owner, &vault, &token, cap, period, now + 3 * period);
     let signer = BytesN::from_array(&env, &[7u8; 32]);
-    let agent = env.register(AgentAccount, (owner, signer, s, None::<Address>));
-    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
-    soroban_sdk::token::StellarAssetClient::new(&env, &token)
-        .mint(&agent, &(cap * 2));
-    assert!(enforce_and_deposit(&env, &agent, &vault, 40_000_000).is_ok());
-    assert_eq!(
-        token_client.allowance(&agent, &vault),
-        cap * 4 - 40_000_000
+    let agent = env.register(
+        AgentAccount,
+        (owner, signer, s, None::<Address>, None::<BytesN<32>>),
     );
+    let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &(cap * 2));
+    assert!(enforce_and_deposit(&env, &agent, &vault, 40_000_000).is_ok());
+    assert_eq!(token_client.allowance(&agent, &vault), cap * 4 - 40_000_000);
 
     AgentAccountClient::new(&env, &agent).revoke();
     assert_eq!(token_client.allowance(&agent, &vault), 0);
@@ -769,7 +789,16 @@ fn owner_withdraw_sweeps_principal_back_to_owner() {
         revoked: false,
         per_execution_max: cap, // unrestricted relative to cap_per_period — not under test here
     };
-    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     // Fund the agent and deposit (mock_all_auths stands in for the session-key path here;
     // the real session-key auth tree is Phase 2). Shares mint to the agent — this is the
@@ -821,7 +850,16 @@ fn owner_withdraw_rejects_non_owner() {
         revoked: false,
         per_execution_max: 1,
     };
-    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     // Only the stranger authorizes — owner.require_auth() must fail.
     env.mock_auths(&[soroban_sdk::testutils::MockAuth {
         address: &stranger,
@@ -860,7 +898,13 @@ fn session_key_path_still_rejects_non_deposit_contexts() {
     };
     let agent = env.register(
         AgentAccount,
-        (Address::generate(&env), signer, s, None::<Address>),
+        (
+            Address::generate(&env),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
     );
 
     // An `approve@token` context must be rejected by the deposit-only enforcer — the session
@@ -885,7 +929,16 @@ fn test_set_and_get_exit_signer_owner_only() {
     let pubkey = BytesN::from_array(&env, &[7u8; 32]);
     let exit_pubkey = BytesN::from_array(&env, &[8u8; 32]);
     let s = scope(&env, &owner, &vault, &token);
-    let id = env.register(AgentAccount, (owner.clone(), pubkey, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            pubkey,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     let client = AgentAccountClient::new(&env, &id);
 
     // Initial check: exit_signer is not set.
@@ -957,7 +1010,16 @@ fn test_exit_scope_enforcement() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = scope(&env, &owner, &vault, &token);
-    let id = env.register(AgentAccount, (owner.clone(), pubkey, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            pubkey,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     // 1. Valid redeem context (vault.redeem(agent_account, shares)) should pass.
     let ctx1 = redeem_ctx(&env, &vault, &id, 100);
@@ -1040,7 +1102,16 @@ fn owner_revoke_flips_scope_clears_allowance_blocks_sessions_and_is_idempotent()
         revoked: false,
         per_execution_max: cap, // unrestricted relative to cap_per_period — not under test here
     };
-    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     let client = AgentAccountClient::new(&env, &agent);
     let token_client = soroban_sdk::token::TokenClient::new(&env, &token);
     // Constructor self-approved the vault for every spending window in the 3600s / 3600s scope.
@@ -1080,7 +1151,16 @@ fn stranger_cannot_revoke() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[7u8; 32]);
     let s = scope(&env, &owner, &vault, &token);
-    let agent = env.register(AgentAccount, (owner.clone(), pubkey, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            pubkey,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     let client = AgentAccountClient::new(&env, &agent);
 
     // Only the stranger authorizes — owner.require_auth() must fail and the scope stays live.
@@ -1134,7 +1214,16 @@ fn owner_withdraw_clears_vault_allowance() {
         revoked: false,
         per_execution_max: cap, // unrestricted relative to cap_per_period — not under test here
     };
-    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     token_admin.mint(&agent, &60_000_000);
     crate::vault_client::VaultClient::new(&env, &vault).deposit(&agent, &50_000_000);
     // Constructor granted 2 windows (expiry now+3600, period 3600) = 200m; the 50m deposit
@@ -1171,12 +1260,7 @@ fn pull_ctx(env: &Env, router: &Address, agent: &Address, amount: i128) -> Vec<C
     )
 }
 
-fn pull_v3_ctx(
-    env: &Env,
-    router: &Address,
-    agent: &Address,
-    amount: i128,
-) -> Vec<Context> {
+fn pull_v3_ctx(env: &Env, router: &Address, agent: &Address, amount: i128) -> Vec<Context> {
     let permission_id = BytesN::from_array(env, &[0x31; 32]);
     let execution_id = BytesN::from_array(env, &[0x32; 32]);
     let args: Vec<Val> = (permission_id, execution_id, agent.clone(), amount).into_val(env);
@@ -1206,6 +1290,7 @@ fn session_key_accepts_pull_on_deploying_router_without_spending_cap() {
             pubkey,
             scope(&env, &owner, &vault, &token),
             Some(router.clone()),
+            None::<BytesN<32>>,
         ),
     );
     // Constructor stored the deploying router.
@@ -1246,6 +1331,7 @@ fn session_key_accepts_pull_v3_on_deploying_router_without_spending_cap() {
             pubkey,
             scope(&env, &owner, &vault, &token),
             Some(router.clone()),
+            None::<BytesN<32>>,
         ),
     );
 
@@ -1279,6 +1365,7 @@ fn session_key_rejects_pull_when_router_not_set() {
             pubkey,
             scope(&env, &owner, &vault, &token),
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
     let ctx = pull_ctx(&env, &router, &id, 1_000_000);
@@ -1306,6 +1393,7 @@ fn session_key_rejects_pull_on_other_contract() {
             pubkey,
             scope(&env, &owner, &vault, &token),
             Some(router),
+            None::<BytesN<32>>,
         ),
     );
     let ctx = pull_ctx(&env, &other, &id, 1_000_000);
@@ -1332,6 +1420,7 @@ fn session_key_rejects_non_pull_fn_on_router() {
             pubkey,
             scope(&env, &owner, &vault, &token),
             Some(router.clone()),
+            None::<BytesN<32>>,
         ),
     );
     let args: Vec<Val> = (id.clone(), 1_000_000i128).into_val(&env);
@@ -1363,7 +1452,13 @@ fn session_key_pull_still_gated_by_revoked_and_expiry() {
     s.revoked = true;
     let id = env.register(
         AgentAccount,
-        (owner.clone(), pubkey.clone(), s, Some(router.clone())),
+        (
+            owner.clone(),
+            pubkey.clone(),
+            s,
+            Some(router.clone()),
+            None::<BytesN<32>>,
+        ),
     );
     let ctx = pull_ctx(&env, &router, &id, 1_000_000);
     let res = env.as_contract(&id, || {
@@ -1386,6 +1481,7 @@ fn session_key_pull_still_gated_by_revoked_and_expiry() {
             pubkey2,
             scope(&env2, &owner2, &vault2, &token2),
             Some(router2.clone()),
+            None::<BytesN<32>>,
         ),
     );
     let ctx2 = pull_ctx(&env2, &router2, &id2, 1_000_000);
@@ -1411,7 +1507,16 @@ fn test_owner_withdraw_bridge_skips_redeem_and_sweeps() {
     let signer = BytesN::from_array(&env, &[7u8; 32]);
     let mut s = scope(&env, &owner, &messenger, &token);
     s.kind = 1;
-    let id = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&id, &500i128);
     let client = AgentAccountClient::new(&env, &id);
     assert_eq!(client.owner_withdraw(&owner), 500i128);
@@ -1465,7 +1570,16 @@ fn bridge_allows_valid_burn_and_counts_cap() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     let ctx = burn_ctx(&env, &id, &s, 500_000_000); // half of the 1,000,000,000 cap
     let res = env.as_contract(&id, || {
@@ -1473,7 +1587,9 @@ fn bridge_allows_valid_burn_and_counts_cap() {
     });
     assert!(res.is_ok());
     assert_eq!(
-        AgentAccountClient::new(&env, &id).scope_of().spent_in_period,
+        AgentAccountClient::new(&env, &id)
+            .scope_of()
+            .spent_in_period,
         500_000_000
     );
 }
@@ -1487,7 +1603,16 @@ fn bridge_rejects_wrong_mint_recipient() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     let mut wrong = s;
     wrong.mint_recipient = BytesN::from_array(&env, &[9u8; 32]);
@@ -1507,7 +1632,16 @@ fn bridge_rejects_wrong_domain() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     let mut wrong = s;
     wrong.destination_domain = 99;
@@ -1527,7 +1661,16 @@ fn bridge_rejects_wrong_token() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     let mut wrong = s;
     wrong.token = Address::generate(&env);
@@ -1547,7 +1690,16 @@ fn bridge_rejects_nonzero_dest_caller() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     // burn_ctx always pins dest_caller to zero — build the context by hand to set it
     // to something nonzero.
@@ -1581,7 +1733,16 @@ fn bridge_rejects_nonzero_max_fee_or_fast_finality() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     let zero = BytesN::<32>::from_array(&env, &[0u8; 32]);
 
     // Nonzero max_fee (args[6]) — the burn must be free, per the pinned convention.
@@ -1642,7 +1803,16 @@ fn bridge_rejects_from_not_self() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     // args[0] (`from`) is some other address, not the agent contract itself.
     let ctx = burn_ctx(&env, &Address::generate(&env), &s, 100);
@@ -1661,7 +1831,16 @@ fn bridge_cap_exceeded() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     let ctx = burn_ctx(&env, &id, &s, 2_000_000_000); // > 1,000,000,000 cap
     let res = env.as_contract(&id, || {
@@ -1681,7 +1860,10 @@ fn bridge_rejects_vault_deposit_context() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = bridge_scope(&env, &owner, &messenger, &token);
-    let id = env.register(AgentAccount, (owner, pubkey, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (owner, pubkey, s, None::<Address>, None::<BytesN<32>>),
+    );
 
     let ctx = deposit_ctx(&env, &messenger, &id, 100);
     let res = env.as_contract(&id, || {
@@ -1701,7 +1883,16 @@ fn deposit_kind_rejects_burn_context() {
     let token = sac_token(&env);
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let s = scope(&env, &owner, &vault, &token); // kind=0
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     let ctx = burn_ctx(&env, &id, &s, 100);
     let res = env.as_contract(&id, || {
@@ -1726,7 +1917,10 @@ fn exit_signer_redeem_context_on_bridge_kind_is_rejected() {
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let mut s = scope(&env, &owner, &messenger, &token);
     s.kind = 1;
-    let id = env.register(AgentAccount, (owner, pubkey, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (owner, pubkey, s, None::<Address>, None::<BytesN<32>>),
+    );
 
     let ctx = redeem_ctx(&env, &messenger, &id, 100);
     let res = env.as_contract(&id, || {
@@ -1778,7 +1972,16 @@ fn owner_withdraw_rejects_foreign_recipient_leaves_state_unchanged() {
         revoked: false,
         per_execution_max: cap,
     };
-    let agent = env.register(AgentAccount, (owner.clone(), signer, s, None::<Address>));
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
     token_admin.mint(&agent, &60_000_000);
     crate::vault_client::VaultClient::new(&env, &vault).deposit(&agent, &50_000_000);
 
@@ -1818,18 +2021,23 @@ fn deposit_rejects_single_execution_above_per_execution_max_within_cumulative_ca
     let mut s = scope(&env, &owner, &vault, &token);
     s.cap_per_period = 1_000_000_000; // cumulative cap stays generous
     s.per_execution_max = 400_000_000; // strictly tighter than the cumulative cap
-    let id = env.register(AgentAccount, (owner, pubkey, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (owner, pubkey, s, None::<Address>, None::<BytesN<32>>),
+    );
 
     // 500,000,000 is comfortably under the 1,000,000,000 cumulative cap (first spend of a fresh
     // period) but strictly above the 400,000,000 per-execution cap.
-    let ctx = deposit_ctx(&env, &vault, &Address::generate(&env), 500_000_000);
+    let ctx = deposit_ctx(&env, &vault, &id, 500_000_000);
     let res = env.as_contract(&id, || {
         AgentAccount::enforce_scope_for_test(env.clone(), ctx)
     });
     assert_eq!(res, Err(AccountError::PerExecutionMaxExceeded));
     // Rejected before any mutation: spent_in_period stays at 0.
     assert_eq!(
-        AgentAccountClient::new(&env, &id).scope_of().spent_in_period,
+        AgentAccountClient::new(&env, &id)
+            .scope_of()
+            .spent_in_period,
         0
     );
 }
@@ -1845,9 +2053,12 @@ fn deposit_allows_execution_at_exactly_per_execution_max() {
     let mut s = scope(&env, &owner, &vault, &token);
     s.cap_per_period = 1_000_000_000;
     s.per_execution_max = 400_000_000;
-    let id = env.register(AgentAccount, (owner, pubkey, s, None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (owner, pubkey, s, None::<Address>, None::<BytesN<32>>),
+    );
 
-    let ctx = deposit_ctx(&env, &vault, &Address::generate(&env), 400_000_000); // exactly at the cap
+    let ctx = deposit_ctx(&env, &vault, &id, 400_000_000); // exactly at the cap
     let res = env.as_contract(&id, || {
         AgentAccount::enforce_scope_for_test(env.clone(), ctx)
     });
@@ -1864,7 +2075,16 @@ fn bridge_rejects_single_burn_above_per_execution_max_within_cumulative_cap() {
     let pubkey = BytesN::from_array(&env, &[1u8; 32]);
     let mut s = bridge_scope(&env, &owner, &messenger, &token);
     s.per_execution_max = 400_000_000; // strictly tighter than the 1,000,000,000 cumulative cap
-    let id = env.register(AgentAccount, (owner, pubkey, s.clone(), None::<Address>));
+    let id = env.register(
+        AgentAccount,
+        (
+            owner,
+            pubkey,
+            s.clone(),
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
+    );
 
     let ctx = burn_ctx(&env, &id, &s, 500_000_000);
     let res = env.as_contract(&id, || {
@@ -1875,24 +2095,24 @@ fn bridge_rejects_single_burn_above_per_execution_max_within_cumulative_cap() {
 
 // --- A28-15a: real 64-byte and 65-byte (tag 0 session / tag 1 exit) __check_auth dispatch ---
 const SESSION_PUB: [u8; 32] = [
-    147, 87, 48, 143, 210, 92, 190, 203, 142, 36, 203, 9, 76, 23, 89, 172,
-    97, 194, 141, 84, 69, 179, 235, 25, 105, 63, 106, 187, 166, 94, 247, 115,
+    147, 87, 48, 143, 210, 92, 190, 203, 142, 36, 203, 9, 76, 23, 89, 172, 97, 194, 141, 84, 69,
+    179, 235, 25, 105, 63, 106, 187, 166, 94, 247, 115,
 ];
 const SESSION_SIG: [u8; 64] = [
-    159, 107, 56, 174, 225, 89, 78, 55, 96, 109, 55, 35, 145, 220, 30, 66,
-    9, 204, 29, 170, 152, 104, 208, 22, 95, 105, 201, 98, 235, 92, 162, 163,
-    163, 139, 177, 147, 118, 43, 214, 174, 61, 101, 124, 71, 20, 119, 143, 19,
-    50, 150, 14, 0, 88, 236, 103, 191, 117, 197, 231, 156, 167, 155, 63, 11,
+    159, 107, 56, 174, 225, 89, 78, 55, 96, 109, 55, 35, 145, 220, 30, 66, 9, 204, 29, 170, 152,
+    104, 208, 22, 95, 105, 201, 98, 235, 92, 162, 163, 163, 139, 177, 147, 118, 43, 214, 174, 61,
+    101, 124, 71, 20, 119, 143, 19, 50, 150, 14, 0, 88, 236, 103, 191, 117, 197, 231, 156, 167,
+    155, 63, 11,
 ];
 const EXIT_PUB: [u8; 32] = [
-    60, 48, 31, 174, 151, 210, 60, 230, 170, 0, 95, 190, 227, 101, 166, 149,
-    164, 50, 45, 181, 182, 86, 108, 237, 11, 109, 218, 145, 168, 30, 20, 4,
+    60, 48, 31, 174, 151, 210, 60, 230, 170, 0, 95, 190, 227, 101, 166, 149, 164, 50, 45, 181, 182,
+    86, 108, 237, 11, 109, 218, 145, 168, 30, 20, 4,
 ];
 const EXIT_SIG: [u8; 64] = [
-    41, 64, 66, 60, 142, 102, 150, 123, 119, 176, 102, 243, 161, 43, 205, 120,
-    98, 235, 148, 195, 101, 242, 35, 217, 22, 250, 203, 5, 127, 72, 214, 158,
-    36, 223, 60, 97, 149, 134, 210, 236, 60, 128, 182, 24, 172, 61, 148, 234,
-    10, 56, 155, 107, 87, 153, 47, 168, 37, 23, 214, 9, 34, 9, 112, 9,
+    41, 64, 66, 60, 142, 102, 150, 123, 119, 176, 102, 243, 161, 43, 205, 120, 98, 235, 148, 195,
+    101, 242, 35, 217, 22, 250, 203, 5, 127, 72, 214, 158, 36, 223, 60, 97, 149, 134, 210, 236, 60,
+    128, 182, 24, 172, 61, 148, 234, 10, 56, 155, 107, 87, 153, 47, 168, 37, 23, 214, 9, 34, 9,
+    112, 9,
 ];
 
 fn dispatch_agent(env: &Env) -> Address {
@@ -1904,7 +2124,13 @@ fn dispatch_agent(env: &Env) -> Address {
     let s = scope(env, &owner, &vault, &token);
     let id = env.register(
         AgentAccount,
-        (owner.clone(), signer, s, None::<Address>),
+        (
+            owner.clone(),
+            signer,
+            s,
+            None::<Address>,
+            None::<BytesN<32>>,
+        ),
     );
     let client = AgentAccountClient::new(env, &id);
     use soroban_sdk::testutils::{MockAuth, MockAuthInvoke};
@@ -1977,5 +2203,523 @@ fn check_auth_tag0_and_tag1_route_to_the_correct_ed25519_key() {
     assert_eq!(
         check_auth_bytes(&env, &id, &unknown_tag),
         Err(Ok(AccountError::BadSignature))
+    );
+}
+
+// ───────────────────── v5: constructor exit_signer + real ed25519 enter auth ─────────────────────
+
+use ed25519_dalek::{Signer as _, SigningKey};
+use soroban_sdk::xdr::WriteXdr;
+use soroban_sdk::{contract, contractimpl, xdr};
+
+#[contract]
+struct MockEnterRouter;
+
+#[contractimpl]
+impl MockEnterRouter {
+    pub fn init(env: Env, vault: Address, direct_transfer: bool) {
+        env.storage()
+            .instance()
+            .set(&soroban_sdk::symbol_short!("vlt"), &vault);
+        env.storage()
+            .instance()
+            .set(&soroban_sdk::symbol_short!("dir"), &direct_transfer);
+    }
+
+    /// Mirrors `funding_router::enter` calling `agent.require_auth()` then `vault.deposit`.
+    pub fn enter(
+        env: Env,
+        permission_id: BytesN<32>,
+        run_id: BytesN<32>,
+        step: u32,
+        decision_digest: BytesN<32>,
+        agent: Address,
+        amount: i128,
+    ) {
+        // Real auth check on the 6-arg canonical `enter` invocation.
+        let mut args: Vec<Val> = Vec::new(&env);
+        args.push_back(permission_id.into_val(&env));
+        args.push_back(run_id.into_val(&env));
+        args.push_back(step.into_val(&env));
+        args.push_back(decision_digest.into_val(&env));
+        args.push_back(agent.clone().into_val(&env));
+        args.push_back(amount.into_val(&env));
+        agent.require_auth_for_args(args);
+        let vault: Address = env
+            .storage()
+            .instance()
+            .get(&soroban_sdk::symbol_short!("vlt"))
+            .unwrap();
+        let direct_transfer: bool = env
+            .storage()
+            .instance()
+            .get(&soroban_sdk::symbol_short!("dir"))
+            .unwrap();
+        if direct_transfer {
+            MockDirectVaultClient::new(&env, &vault).deposit(&agent, &amount);
+        } else {
+            crate::vault_client::VaultClient::new(&env, &vault).deposit(&agent, &amount);
+        }
+    }
+
+    pub fn set_playbook(_env: Env, agent: Address) {
+        agent.require_auth();
+    }
+}
+
+#[contract]
+struct MockDirectVault;
+
+#[contractimpl]
+impl MockDirectVault {
+    pub fn deposit(env: Env, from: Address, amount: i128) -> i128 {
+        from.require_auth();
+        let token: Address = env
+            .storage()
+            .instance()
+            .get(&soroban_sdk::symbol_short!("tok"))
+            .unwrap();
+        let me = env.current_contract_address();
+        soroban_sdk::token::TokenClient::new(&env, &token).transfer(&from, &me, &amount);
+        amount
+    }
+
+    pub fn init(env: Env, token: Address) {
+        env.storage()
+            .instance()
+            .set(&soroban_sdk::symbol_short!("tok"), &token);
+    }
+
+    pub fn redeem(_env: Env, from: Address, shares: i128) -> i128 {
+        from.require_auth();
+        shares
+    }
+
+    pub fn balance(_env: Env, _holder: Address) -> i128 {
+        0
+    }
+}
+
+fn sign_auth_entry(
+    env: &Env,
+    agent: &Address,
+    signing_key: &SigningKey,
+    tag: Option<u8>,
+    root: soroban_sdk::testutils::MockAuthInvoke<'_>,
+) -> xdr::SorobanAuthorizationEntry {
+    let mut entry: xdr::SorobanAuthorizationEntry = soroban_sdk::testutils::MockAuth {
+        address: agent,
+        invoke: &root,
+    }
+    .into();
+    let xdr::SorobanCredentials::Address(creds) = &mut entry.credentials else {
+        unreachable!()
+    };
+    creds.nonce = 42;
+    creds.signature_expiration_ledger = 1_000_000;
+    let preimage =
+        xdr::HashIdPreimage::SorobanAuthorization(xdr::HashIdPreimageSorobanAuthorization {
+            network_id: xdr::Hash([7u8; 32]),
+            invocation: entry.root_invocation.clone(),
+            nonce: creds.nonce,
+            signature_expiration_ledger: creds.signature_expiration_ledger,
+        });
+    let payload_bytes = preimage.to_xdr(xdr::Limits::none()).unwrap();
+    let hash = env
+        .crypto()
+        .sha256(&soroban_sdk::Bytes::from_slice(
+            env,
+            payload_bytes.as_slice(),
+        ))
+        .to_array();
+    let sig = signing_key.sign(&hash).to_bytes();
+    let sig_vec = match tag {
+        None => sig.to_vec(),
+        Some(t) => {
+            let mut raw = [0u8; 65];
+            raw[0] = t;
+            raw[1..].copy_from_slice(&sig);
+            raw.to_vec()
+        }
+    };
+    creds.signature = xdr::ScVal::Bytes(xdr::ScBytes(sig_vec.as_slice().try_into().unwrap()));
+    entry
+}
+
+fn check_auth_real(
+    env: &Env,
+    agent: &Address,
+    signing_key: &SigningKey,
+    tag: Option<u8>,
+    contexts: &Vec<Context>,
+) -> Result<(), Result<AccountError, soroban_sdk::InvokeError>> {
+    let payload = BytesN::from_array(env, &[0x55u8; 32]);
+    let sig = signing_key.sign(&payload.to_array()).to_bytes();
+    let sig_bytes = match tag {
+        None => soroban_sdk::Bytes::from_slice(env, &sig),
+        Some(t) => {
+            let mut raw = [0u8; 65];
+            raw[0] = t;
+            raw[1..].copy_from_slice(&sig);
+            soroban_sdk::Bytes::from_slice(env, &raw)
+        }
+    };
+    env.try_invoke_contract_check_auth::<AccountError>(
+        agent,
+        &payload,
+        sig_bytes.into_val(env),
+        contexts,
+    )
+}
+
+fn enter_ctx(env: &Env, router: &Address, agent: &Address, amount: i128) -> Context {
+    let pid = BytesN::from_array(env, &[0x11u8; 32]);
+    let rid = BytesN::from_array(env, &[0x22u8; 32]);
+    let dig = BytesN::from_array(env, &[0x33u8; 32]);
+    Context::Contract(ContractContext {
+        contract: router.clone(),
+        fn_name: symbol_short!("enter"),
+        args: (pid, rid, 1u32, dig, agent.clone(), amount).into_val(env),
+    })
+}
+
+fn setup_v5(
+    env: &Env,
+) -> (
+    Address,
+    Address,
+    Address,
+    Address,
+    Address,
+    SigningKey,
+    SigningKey,
+) {
+    env.ledger().set_network_id([7u8; 32]);
+    env.ledger().set_timestamp(1_000);
+    env.mock_all_auths();
+    let owner = Address::generate(env);
+    let admin = Address::generate(env);
+    let token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
+    let vault = real_vault(env, &admin, &token);
+    let router = env.register(MockEnterRouter, ());
+    MockEnterRouterClient::new(env, &router).init(&vault, &false);
+    let session_sk = SigningKey::from_bytes(&[0xA1u8; 32]);
+    let exit_sk = SigningKey::from_bytes(&[0xB2u8; 32]);
+    let session_pk = BytesN::from_array(env, &session_sk.verifying_key().to_bytes());
+    let exit_pk = BytesN::from_array(env, &exit_sk.verifying_key().to_bytes());
+    let mut s = scope(env, &owner, &vault, &token);
+    s.per_execution_max = 500_000_000;
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            session_pk,
+            s,
+            Some(router.clone()),
+            Some(exit_pk),
+        ),
+    );
+    (owner, token, vault, router, agent, session_sk, exit_sk)
+}
+
+#[test]
+fn v5_generation_and_constructor_exit_signer() {
+    let env = Env::default();
+    let (_owner, _token, _vault, _router, agent, _session_sk, exit_sk) = setup_v5(&env);
+    let client = AgentAccountClient::new(&env, &agent);
+    assert_eq!(client.version(), 5);
+    assert_eq!(
+        client.exit_signer(),
+        BytesN::from_array(&env, &exit_sk.verifying_key().to_bytes())
+    );
+}
+
+#[test]
+fn v5_single_ed25519_sig_authorizes_enter_plus_deposit_and_charges_once() {
+    let env = Env::default();
+    let (_owner, token, vault, router, agent, session_sk, _exit_sk) = setup_v5(&env);
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &200_000_000);
+
+    let pid = BytesN::from_array(&env, &[0x11u8; 32]);
+    let rid = BytesN::from_array(&env, &[0x22u8; 32]);
+    let dig = BytesN::from_array(&env, &[0x33u8; 32]);
+    let amount = 100_000_000i128;
+
+    let auth = sign_auth_entry(
+        &env,
+        &agent,
+        &session_sk,
+        None,
+        soroban_sdk::testutils::MockAuthInvoke {
+            contract: &router,
+            fn_name: "enter",
+            args: (
+                pid.clone(),
+                rid.clone(),
+                1u32,
+                dig.clone(),
+                agent.clone(),
+                amount,
+            )
+                .into_val(&env),
+            sub_invokes: &[soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault,
+                fn_name: "deposit",
+                args: (agent.clone(), amount).into_val(&env),
+                sub_invokes: &[],
+            }],
+        },
+    );
+    env.set_auths(&[auth]);
+    MockEnterRouterClient::new(&env, &router).enter(&pid, &rid, &1, &dig, &agent, &amount);
+
+    // Charged EXACTLY ONCE (not 2x).
+    assert_eq!(
+        AgentAccountClient::new(&env, &agent)
+            .scope_of()
+            .spent_in_period,
+        amount
+    );
+    assert_eq!(
+        soroban_sdk::token::TokenClient::new(&env, &token).balance(&vault),
+        amount
+    );
+}
+
+#[test]
+fn v5_single_ed25519_sig_authorizes_enter_deposit_and_paired_transfer_once() {
+    let env = Env::default();
+    env.ledger().set_network_id([7u8; 32]);
+    env.ledger().set_timestamp(1_000);
+    env.mock_all_auths();
+    let owner = Address::generate(&env);
+    let token = sac_token(&env);
+    let vault = env.register(MockDirectVault, ());
+    MockDirectVaultClient::new(&env, &vault).init(&token);
+    let router = env.register(MockEnterRouter, ());
+    MockEnterRouterClient::new(&env, &router).init(&vault, &true);
+    let session_sk = SigningKey::from_bytes(&[0xC3u8; 32]);
+    let exit_sk = SigningKey::from_bytes(&[0xD4u8; 32]);
+    let session_pk = BytesN::from_array(&env, &session_sk.verifying_key().to_bytes());
+    let exit_pk = BytesN::from_array(&env, &exit_sk.verifying_key().to_bytes());
+    let agent = env.register(
+        AgentAccount,
+        (
+            owner.clone(),
+            session_pk,
+            scope(&env, &owner, &vault, &token),
+            Some(router.clone()),
+            Some(exit_pk),
+        ),
+    );
+    soroban_sdk::token::StellarAssetClient::new(&env, &token).mint(&agent, &100_000_000);
+
+    let pid = BytesN::from_array(&env, &[0x11u8; 32]);
+    let rid = BytesN::from_array(&env, &[0x22u8; 32]);
+    let dig = BytesN::from_array(&env, &[0x33u8; 32]);
+    let amount = 50_000_000i128;
+
+    let auth = sign_auth_entry(
+        &env,
+        &agent,
+        &session_sk,
+        Some(0),
+        soroban_sdk::testutils::MockAuthInvoke {
+            contract: &router,
+            fn_name: "enter",
+            args: (
+                pid.clone(),
+                rid.clone(),
+                1u32,
+                dig.clone(),
+                agent.clone(),
+                amount,
+            )
+                .into_val(&env),
+            sub_invokes: &[soroban_sdk::testutils::MockAuthInvoke {
+                contract: &vault,
+                fn_name: "deposit",
+                args: (agent.clone(), amount).into_val(&env),
+                sub_invokes: &[soroban_sdk::testutils::MockAuthInvoke {
+                    contract: &token,
+                    fn_name: "transfer",
+                    args: (agent.clone(), vault.clone(), amount).into_val(&env),
+                    sub_invokes: &[],
+                }],
+            }],
+        },
+    );
+    env.set_auths(&[auth]);
+    MockEnterRouterClient::new(&env, &router).init(&vault, &true);
+    MockEnterRouterClient::new(&env, &router).enter(&pid, &rid, &1, &dig, &agent, &amount);
+
+    // Charged EXACTLY ONCE across enter + deposit + transfer.
+    assert_eq!(
+        AgentAccountClient::new(&env, &agent)
+            .scope_of()
+            .spent_in_period,
+        amount
+    );
+    assert_eq!(
+        soroban_sdk::token::TokenClient::new(&env, &token).balance(&vault),
+        amount
+    );
+}
+
+#[test]
+fn v5_check_auth_negative_matrix_with_real_ed25519() {
+    let env = Env::default();
+    let (owner, token, vault, router, agent, session_sk, exit_sk) = setup_v5(&env);
+    let spoof_router = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    let amt = 10_000_000i128;
+
+    // 1. Spoofed router calling enter -> VaultMismatch.
+    let ctx = soroban_sdk::vec![
+        &env,
+        enter_ctx(&env, &spoof_router, &agent, amt),
+        deposit_ctx(&env, &vault, &agent, amt).get(0).unwrap(),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::VaultMismatch))
+    );
+
+    // 2. Real router calling non-enter function (set_playbook) -> FnNotAllowed.
+    let ctx = soroban_sdk::vec![
+        &env,
+        Context::Contract(ContractContext {
+            contract: router.clone(),
+            fn_name: soroban_sdk::Symbol::new(&env, "set_playbook"),
+            args: (BytesN::from_array(&env, &[0x11u8; 32]),).into_val(&env),
+        }),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::FnNotAllowed))
+    );
+
+    // 3. Real router enter with wrong arg count (5 instead of 6) -> UnexpectedContexts.
+    let ctx = soroban_sdk::vec![
+        &env,
+        Context::Contract(ContractContext {
+            contract: router.clone(),
+            fn_name: symbol_short!("enter"),
+            args: (
+                BytesN::from_array(&env, &[0x11u8; 32]),
+                BytesN::from_array(&env, &[0x22u8; 32]),
+                1u32,
+                agent.clone(),
+                amt,
+            )
+                .into_val(&env),
+        }),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::UnexpectedContexts))
+    );
+
+    // 4. Vault non-deposit (redeem) with session key -> FnNotAllowed.
+    let ctx = redeem_ctx(&env, &vault, &agent, amt);
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::FnNotAllowed))
+    );
+
+    // 5. Unpaired token.transfer without deposit -> UnpairedTransfer.
+    let ctx = transfer_ctx(&env, &token, &agent, &vault, amt);
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::UnpairedTransfer))
+    );
+
+    // 6. Paired token.transfer with wrong recipient -> VaultMismatch.
+    let ctx = soroban_sdk::vec![
+        &env,
+        deposit_ctx(&env, &vault, &agent, amt).get(0).unwrap(),
+        transfer_ctx(&env, &token, &agent, &stranger, amt)
+            .get(0)
+            .unwrap(),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::VaultMismatch))
+    );
+
+    // 7. Paired token.transfer with wrong amount -> AmountMismatch.
+    let ctx = soroban_sdk::vec![
+        &env,
+        deposit_ctx(&env, &vault, &agent, amt).get(0).unwrap(),
+        transfer_ctx(&env, &token, &agent, &vault, amt + 1)
+            .get(0)
+            .unwrap(),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::AmountMismatch))
+    );
+
+    // 8. enter + deposit with mismatched amounts -> AmountMismatch.
+    let ctx = soroban_sdk::vec![
+        &env,
+        enter_ctx(&env, &router, &agent, amt),
+        deposit_ctx(&env, &vault, &agent, amt + 1).get(0).unwrap(),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::AmountMismatch))
+    );
+
+    // 9. enter alone without deposit -> UnexpectedContexts.
+    let ctx = soroban_sdk::vec![&env, enter_ctx(&env, &router, &agent, amt)];
+    assert_eq!(
+        check_auth_real(&env, &agent, &session_sk, None, &ctx),
+        Err(Ok(AccountError::UnexpectedContexts))
+    );
+
+    // 10. exit_signer (tag=1) rejected on router.enter -> VaultMismatch.
+    let ctx = soroban_sdk::vec![
+        &env,
+        enter_ctx(&env, &router, &agent, amt),
+        deposit_ctx(&env, &vault, &agent, amt).get(0).unwrap(),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &exit_sk, Some(1), &ctx),
+        Err(Ok(AccountError::VaultMismatch))
+    );
+
+    // 11. exit_signer rejected on transfer to stranger -> NotOwner.
+    let ctx = transfer_ctx(&env, &token, &agent, &stranger, amt);
+    assert_eq!(
+        check_auth_real(&env, &agent, &exit_sk, Some(1), &ctx),
+        Err(Ok(AccountError::NotOwner))
+    );
+
+    // 12. exit_signer allowed on redeem + transfer to owner.
+    let ctx = soroban_sdk::vec![
+        &env,
+        redeem_ctx(&env, &vault, &agent, amt).get(0).unwrap(),
+        transfer_ctx(&env, &token, &agent, &owner, amt)
+            .get(0)
+            .unwrap(),
+    ];
+    assert_eq!(
+        check_auth_real(&env, &agent, &exit_sk, Some(1), &ctx),
+        Ok(())
+    );
+
+    // 13. Bad ed25519 signature (exit key signing as tag=0 session) -> host trap.
+    let ctx = deposit_ctx(&env, &vault, &agent, amt);
+    assert!(check_auth_real(&env, &agent, &exit_sk, Some(0), &ctx).is_err());
+
+    // 14. spent_in_period stayed 0 after every rejected attempt.
+    assert_eq!(
+        AgentAccountClient::new(&env, &agent)
+            .scope_of()
+            .spent_in_period,
+        0
     );
 }

@@ -1,12 +1,14 @@
 use soroban_sdk::{contracterror, contracttype, Address, BytesN};
 
-/// Generation this crate currently builds. Bumped from 3 to 4 by the addition of
-/// `AgentScope.per_execution_max` (a single-execution cap enforced by `__check_auth`,
-/// independent of and additional to the existing period/cumulative cap). Exposed via
-/// `AgentAccount::version()` so an on-chain probe (and the frontend agent-creator manifest)
-/// can tell generation 4 apart from the earlier fresh-only generations without guessing from a
-/// wasm hash.
-pub const AGENT_ACCOUNT_GENERATION: u32 = 4;
+/// Generation this crate currently builds. Bumped from 4 to 5 for Playbook Stage 3:
+/// - `__constructor` accepts optional `exit_signer: Option<BytesN<32>>` so exit rules work
+///   from the very first grant.
+/// - `__check_auth` authorizes a single Ed25519 session signature across `router.enter` +
+///   `vault.deposit` (+ strictly paired `token.transfer(agent, vault, amount)`), with strict
+///   argument count/content checks and single-charge `spent_in_period` accounting.
+///
+/// Exposed via `AgentAccount::version()`.
+pub const AGENT_ACCOUNT_GENERATION: u32 = 5;
 
 /// Capped, expiring per-agent scope (v4). `target` = vault (kind 0 / Deposit)
 /// atau TokenMessengerMinter (kind 1 / Bridge). `mint_recipient` +
@@ -68,4 +70,9 @@ pub enum AccountError {
     /// A single deposit/burn `amount` exceeds `scope.per_execution_max`, even though the
     /// rolling `cap_per_period` cumulative bound still had headroom.
     PerExecutionMaxExceeded = 24,
+    // v5 Playbook Stage 3 — appended, existing discriminants unchanged.
+    /// Amounts across paired `enter` / `deposit` / `transfer` contexts disagree.
+    AmountMismatch = 25,
+    /// `token.transfer` appeared without a matching `vault.deposit` context.
+    UnpairedTransfer = 26,
 }
