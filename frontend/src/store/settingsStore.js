@@ -53,6 +53,25 @@ export const SETTINGS_DEFAULTS = {
 export const SECRET_KEYS = new Set(['veniceApiKey', 'deepseekApiKey', 'tavilyApiKey'])
 export const SECRET_STORAGE_KEYS = new Set(Array.from(SECRET_KEYS, (k) => SETTINGS_KEYS[k]))
 
+const settingsListeners = new Set()
+
+/** Subscribe to settings mutations (key updates and key clears). */
+export function onSettingsChange(listener) {
+  if (typeof listener !== 'function') return () => {}
+  settingsListeners.add(listener)
+  return () => settingsListeners.delete(listener)
+}
+
+function emitSettingsChange(event) {
+  for (const listener of settingsListeners) {
+    try {
+      listener(event)
+    } catch {
+      // Never let a subscriber break settings persistence.
+    }
+  }
+}
+
 function createMemoryStorage() {
   const data = new Map()
   return {
@@ -202,6 +221,7 @@ export function saveSetting(key, value) {
         safeRemove('localStorage', SETTINGS_KEYS[secretKey])
       }
     }
+    emitSettingsChange({ key, value: enabled })
     return
   }
 
@@ -225,12 +245,14 @@ export function saveSetting(key, value) {
       // Never retain secret keys in localStorage when persistence is off.
       safeRemove('localStorage', sk)
     }
+    emitSettingsChange({ key, value: isEmpty ? '' : value })
     return
   }
 
   const limits = MONITOR_LIMITS[key]
   const saved = limits ? boundedNumber(value, limits, SETTINGS_DEFAULTS[key]) : value
   safeSet('localStorage', sk, JSON.stringify(saved))
+  emitSettingsChange({ key, value: saved })
 }
 
 /**
@@ -245,6 +267,7 @@ export function clearAllSavedKeys() {
     safeRemove('localStorage', sk)
     cleared[secretKey] = SETTINGS_DEFAULTS[secretKey]
   }
+  emitSettingsChange({ cleared: true })
   return cleared
 }
 

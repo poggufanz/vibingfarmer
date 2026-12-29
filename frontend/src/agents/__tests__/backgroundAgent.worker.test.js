@@ -454,4 +454,107 @@ describe('backgroundAgent.worker', () => {
     fakeSelf.onmessage({ data: { type: 'STOP' } })
     expect(clearSpy.mock.calls.length).toBe(startedCount)
   })
+
+  it('applies AI key updates and deletions immediately on UPDATE_CONFIG without keeping old keys', async () => {
+    const authHeaders = []
+    global.fetch = vi.fn(async (url, opts) => {
+      if (String(url).includes('yields.llama.fi')) {
+        return { ok: true, json: async () => ({ data: [] }) }
+      }
+      if (String(url).includes('/api/search')) {
+        return { ok: true, json: async () => ({ answer: 'Blend stable', results: [] }) }
+      }
+      if (String(url).includes('/api/ai') || String(url).includes('ai.example')) {
+        authHeaders.push(opts?.headers?.Authorization || null)
+        return {
+          ok: true,
+          json: async () => ({ choices: [{ message: { content: '{"severity":"none"}' } }] }),
+        }
+      }
+      throw new Error(`unexpected fetch ${url}`)
+    })
+    const { fakeSelf } = await loadWorker()
+    fakeSelf.onmessage({
+      data: {
+        type: 'INIT',
+        payload: {
+          userAddress: 'GOWNER',
+          activeVaults: [{ name: 'Autofarm', address: 'CVAULT', protocol: 'blend-usdc' }],
+          riskClassifierProvider: {
+            url: 'https://ai.example/v1/chat/completions',
+            model: 'test-model',
+            headers: { Authorization: 'Bearer sk-old-key' },
+          },
+          thresholds: {},
+        },
+      },
+    })
+    for (let i = 0; i < 6; i += 1) await flush()
+    expect(authHeaders[0]).toBe('Bearer sk-old-key')
+
+    // Update key
+    fakeSelf.onmessage({
+      data: {
+        type: 'UPDATE_CONFIG',
+        payload: {
+          riskClassifierProvider: {
+            url: 'https://ai.example/v1/chat/completions',
+            model: 'test-model',
+            headers: { Authorization: 'Bearer sk-new-key' },
+          },
+        },
+      },
+    })
+    // Trigger another cycle cleanly via STOP+WAIT? No, verify by clearing and checking default route via fake timers
+    fakeSelf.onmessage({ data: { type: 'STOP' } })
+    vi.useFakeTimers()
+    try {
+      fakeSelf.onmessage({
+        data: {
+          type: 'INIT',
+          payload: {
+            userAddress: 'GOWNER',
+            activeVaults: [{ name: 'Autofarm', address: 'CVAULT', protocol: 'blend-usdc' }],
+            riskClassifierProvider: {
+              url: 'https://ai.example/v1/chat/completions',
+              model: 'test-model',
+              headers: { Authorization: 'Bearer sk-initial' },
+            },
+            thresholds: {},
+          },
+        },
+      })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(authHeaders[authHeaders.length - 1]).toBe('Bearer sk-initial')
+
+      // Delete key (null clears stale provider so next interval falls back to host /api/ai with NO Authorization header)
+      fakeSelf.onmessage({
+        data: {
+          type: 'UPDATE_CONFIG',
+          payload: { riskClassifierProvider: null },
+        },
+      })
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000 + 10)
+      expect(authHeaders[authHeaders.length - 1]).toBeNull()
+
+      // Set new key and verify next interval immediately uses it
+      fakeSelf.onmessage({
+        data: {
+          type: 'UPDATE_CONFIG',
+          payload: {
+            riskClassifierProvider: {
+              url: 'https://ai.example/v1/chat/completions',
+              model: 'test-model',
+              headers: { Authorization: 'Bearer sk-rotated' },
+            },
+          },
+        },
+      })
+      await vi.advanceTimersByTimeAsync(15 * 60 * 1000 + 10)
+      expect(authHeaders[authHeaders.length - 1]).toBe('Bearer sk-rotated')
+      fakeSelf.onmessage({ data: { type: 'STOP' } })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

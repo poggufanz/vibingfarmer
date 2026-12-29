@@ -224,7 +224,14 @@ const HistoryPanel = lazy(() => import('./screens/HistoryPanel.jsx'))
 const SettingsPage = lazy(() => import('./screens/SettingsPage.jsx'))
 const VaultDetailPage = lazy(() => import('./screens/VaultDetailPage.jsx'))
 const TxDetailPage = lazy(() => import('./screens/TxDetailPage.jsx'))
-import { clearAllSavedKeys, loadSettings, saveSetting } from './store/settingsStore.js'
+import {
+  clearAllSavedKeys,
+  loadSettings,
+  onSettingsChange,
+  saveSetting,
+  SECRET_STORAGE_KEYS,
+  SETTINGS_KEYS,
+} from './store/settingsStore.js'
 import { AGENT_LIMITS, boundedNumber } from './store/settingLimits.js'
 import { clearUserSkill } from './skills/skillLoader.js'
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom'
@@ -2125,9 +2132,36 @@ const App = () => {
       // Tavily key no longer passed to client — risk scan routes through /api/search proxy.
       supportedProtocols: ['aave-v3', 'morpho-blue', 'spark', 'fluid'],
       // BYOK/host provider snapshot for the isolated risk-alert classifier in the worker.
-      riskClassifierProvider: resolveProviderFromSettings(),
+      riskClassifierProvider: resolveProviderFromSettings({ devApiKey: devApiKey || null }),
       thresholds: { ...agentSettings, autoHarvest: false },
     })
+    const syncRiskProvider = () => {
+      updateAgentConfig({
+        riskClassifierProvider: resolveProviderFromSettings({ devApiKey: devApiKey || null }),
+      })
+    }
+    const unsubSettings = onSettingsChange((ev) => {
+      if (
+        ev?.cleared ||
+        ev?.key === 'veniceApiKey' ||
+        ev?.key === 'deepseekApiKey' ||
+        ev?.key === 'modelPreference' ||
+        ev?.key === 'persistKeysOnDevice'
+      ) {
+        syncRiskProvider()
+      }
+    })
+    const onStorageChange = (ev) => {
+      if (
+        ev?.key === null ||
+        SECRET_STORAGE_KEYS.has(ev?.key) ||
+        ev?.key === SETTINGS_KEYS.modelPreference ||
+        ev?.key === SETTINGS_KEYS.persistKeysOnDevice
+      ) {
+        syncRiskProvider()
+      }
+    }
+    window.addEventListener('storage', onStorageChange)
     const unsub = onAgentEvent((ev) => handleAgentEventRef.current?.(ev))
     addLog({ event: 'OrchestratorPlanned', meta: 'Background monitoring started.' })
 
@@ -2196,6 +2230,8 @@ const App = () => {
     console.log('[app] monitor loop started — heartbeat', loop.getHeartbeatMs(), 'ms')
 
     return () => {
+      unsubSettings()
+      window.removeEventListener('storage', onStorageChange)
       unsub()
       stopBackgroundAgent()
       loop.stop()
@@ -2203,6 +2239,12 @@ const App = () => {
       setLoopPhase(null)
     }
   }, [stage, agentEnabled, realAddress, strategy, loopRestartTick])
+
+  useE(() => {
+    updateAgentConfig({
+      riskClassifierProvider: resolveProviderFromSettings({ devApiKey: devApiKey || null }),
+    })
+  }, [devApiKey])
 
   // Restart loop when positions appear after on-chain discovery (page refresh scenario).
   // The main loop effect skips when positions are empty; this catches the transition.

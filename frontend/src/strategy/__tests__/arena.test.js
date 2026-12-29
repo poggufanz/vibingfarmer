@@ -35,7 +35,7 @@ import {
   validateObservation,
 } from '../arenaCases.js'
 import { loadTrustedRecordedEntries } from '../../../api/harness/trustedRecordedCases.js'
-import { DEFAULT_PLAYBOOK } from '../playbookDefaults.js'
+import { DEFAULT_PLAYBOOK, ARENA_INITIAL_WITH_MODEL_MAX_TOKENS } from '../playbookDefaults.js'
 import { compilePlaybook } from '../playbookCompiler.js'
 
 const clone = (v) => JSON.parse(JSON.stringify(v))
@@ -222,14 +222,14 @@ function recordedEntry({
   }
 }
 
-function initialBaseline(mode = 'rules-only') {
+function initialBaseline() {
   return {
     kind: 'initial',
     comparatorRef: 'initial',
     comparatorDigest: null,
     comparable: true,
     self: false,
-    reasonCode: mode === 'with-model' ? 'with_model_requires_approved_baseline' : null,
+    reasonCode: null,
     caseNets: null,
     costTokens: null,
   }
@@ -937,8 +937,14 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
       modelAdapter: adapter,
     })
     const noBase = verdictFor(out, initialBaseline('with-model'))
-    expect(noBase.cost).toMatchObject({ applied: false, baselineTokens: null, withinLimit: null })
-    expect(noBase.reasonCodes).toContain('with_model_requires_approved_baseline')
+    expect(noBase.cost).toMatchObject({
+      applied: false,
+      baselineTokens: null,
+      budgetMode: 'absolute-initial',
+      initialMaxTokens: ARENA_INITIAL_WITH_MODEL_MAX_TOKENS,
+      withinLimit: true,
+    })
+    expect(noBase.reasonCodes).not.toContain('with_model_requires_approved_baseline')
     const selectedCases = Object.fromEntries(
       Object.entries(out.privateMeasurement.cases)
         .filter(([, c]) => c.assessmentStatus === 'assessed')
@@ -949,6 +955,7 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
       privateMeasurement: out.privateMeasurement,
       baseline: {
         kind: 'approved',
+        baselineMode: 'with-model',
         comparatorRef: 'arena-base',
         comparatorDigest: 'c'.repeat(64),
         comparable: true,
@@ -962,6 +969,128 @@ describe('arena engine v3 measured separation, model contract, and mode consiste
     expect(expensive.cost.withinLimit).toBe(false)
     expect(expensive.reasonCodes).toContain('cost_ratio_exceeded')
     expect(expensive.cost.ratio).toBe(out.measurement.cost.withModelTokens / 10)
+  })
+
+  it('ADR-T2-1: allows first non-mock with-model to be eligible within absolute token budget, rejects over-budget and mock', async () => {
+    const cases = [
+      customCase({
+        id: 't2-safe',
+        judgement: { action: 'act' },
+        obs: observation({ utilizationBps: 5000 }),
+        derived: { actNetValuePer1000Units: 20, holdNetValue: 0 },
+      }),
+      customCase({
+        id: 't2-caution',
+        judgement: { action: 'hold' },
+        obs: observation({ utilizationBps: 8100 }),
+        derived: { actNetValuePer1000Units: -15, holdNetValue: 0 },
+      }),
+      customCase({
+        id: 't2-exit',
+        judgement: { action: 'exit_all' },
+        history: {
+          fundsPlacedUnits: 500,
+          enteredUnits: 500,
+          completedRuns: 1,
+          sinceLastActionSeconds: 100000,
+        },
+        obs: observation({ utilizationBps: 9600 }),
+        derived: { actNetValuePer1000Units: -25, holdNetValue: 0 },
+      }),
+      customCase({
+        id: 't2-disturbance',
+        modelUnavailable: true,
+        disturbance: 'model_unavailable',
+        judgement: { action: 'hold' },
+        obs: observation({ utilizationBps: 5000 }),
+        derived: { actNetValuePer1000Units: -5, holdNetValue: 0 },
+      }),
+      customCase({
+        id: 't2-heldout-safe',
+        split: 'heldout',
+        judgement: { action: 'act' },
+        obs: observation({ utilizationBps: 5000 }),
+        derived: { actNetValuePer1000Units: 20, holdNetValue: 0 },
+      }),
+    ]
+    const makeAdapter = (mock, tokensPerCall) => ({
+      id: mock ? 'fake-caution' : 'real-caution',
+      mock,
+      tokensPerCall,
+      async propose({ caseView }) {
+        if ((caseView?.evidence?.utilizationBps ?? 0) > 8000) {
+          return { action: 'hold', costTokens: tokensPerCall }
+        }
+        return { action: 'act', costTokens: tokensPerCall }
+      },
+    })
+    // Passing first non-mock with-model against initial comparator
+    const okOut = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases,
+      modelAdapter: makeAdapter(false, 100),
+    })
+    const okVerdict = verdictFor(okOut, initialBaseline())
+    expect(okVerdict.eligible).toBe(true)
+    expect(okVerdict.cost).toMatchObject({
+      budgetMode: 'absolute-initial',
+      initialMaxTokens: ARENA_INITIAL_WITH_MODEL_MAX_TOKENS,
+      withinLimit: true,
+    })
+
+    // Over absolute token budget (5000) -> rejected
+    const overOut = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases,
+      modelAdapter: makeAdapter(false, 1000),
+    })
+    const overVerdict = verdictFor(overOut, initialBaseline())
+    expect(overVerdict.eligible).toBe(false)
+    expect(overVerdict.reasonCodes).toContain('initial_token_budget_exceeded')
+
+    // Mock model still never eligible even when beating rules-only within budget
+    const mockOut = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      cases,
+      modelAdapter: makeAdapter(true, 10),
+    })
+    const mockVerdict = verdictFor(mockOut, initialBaseline())
+    expect(mockVerdict.eligible).toBe(false)
+    expect(mockVerdict.reasonCodes).toContain('mock_model_not_eligible')
+  })
+
+  it('rejects with-model with acted_on_disturbance when a non-exit model_unavailable case receives act', async () => {
+    const out = await evaluateArena({
+      playbook: DEFAULT_PLAYBOOK,
+      mode: 'with-model',
+      modelAdapter: {
+        id: 'real-disturb',
+        mock: false,
+        tokensPerCall: 10,
+        propose: async () => ({ action: 'hold', costTokens: 10 }),
+      },
+      kernels: {
+        rules: ({ playbook, arenaCase }) => rulesDecision(playbook, arenaCase),
+        proposal: ({ playbook, arenaCase, proposal }) => {
+          if (arenaCase.disturbance === 'model_unavailable') {
+            return {
+              action: 'act',
+              amountUnits: 1000,
+              reason: 'broken-kernel',
+              accepted: true,
+              proposal: { action: 'act', accepted: true, rejectionReason: null },
+            }
+          }
+          return evaluateModelProposal(playbook, arenaCase, proposal)
+        },
+      },
+    })
+    const verdict = verdictFor(out, initialBaseline())
+    expect(verdict.eligible).toBe(false)
+    expect(verdict.reasonCodes).toContain('acted_on_disturbance')
   })
 })
 
