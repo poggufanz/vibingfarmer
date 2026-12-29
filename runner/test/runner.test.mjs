@@ -14,7 +14,8 @@ import { runnerPreflight, detectForbiddenEnv } from '../src/preflight.mjs'
 import { createSafeLogger } from '../src/safeLogger.mjs'
 import { createShadowStore, isMonotonicTransition } from '../src/store.mjs'
 import { createShadowEngine } from '../src/engine.mjs'
-import { flushOutbox } from '../src/outbox.mjs'
+import { flushOutbox, fetchActiveSubscriptions } from '../src/outbox.mjs'
+import { createOverlapGuard, fetchLatestObservation } from '../src/main.mjs'
 import {
   DEFAULT_DAILY_OWNER_TOKEN_QUOTA,
   DEFAULT_ENTRY_INTERVAL_MS,
@@ -580,6 +581,280 @@ describe('shadow runner crash-restart recovery and idempotent SQLite -> D1 outbo
       })
       expect(secondFlush.delivered).toBe(pendingBefore)
       expect(store.countPendingOutbox()).toBe(0)
+    } finally {
+      store.close()
+    }
+  })
+})
+
+describe('SWE-System Design findings: strict exit-only ticks, SQLite history derivation, overlap guard, and fetch timeouts', () => {
+  it('exit ticks never call the model, never charge quota, and never return act', async () => {
+    const store = createShadowStore(':memory:')
+    try {
+      const nowMs = Date.parse('2026-12-29T10:00:00.000Z')
+      const rulesSub = await makeSub('rules-only', DEFAULT_PLAYBOOK, { suffix: 'exit-rules' })
+      const modelSub = await makeSub('with-model', DEFAULT_PLAYBOOK, { suffix: 'exit-model' })
+      const proposeSpy = vi.fn(async () => ({ action: 'act', costTokens: 123 }))
+      const engine = createShadowEngine({
+        store,
+        modelAdapter: { id: 'host-act', propose: proposeSpy },
+        dailyOwnerTokenQuota: 1000,
+      })
+
+      // Healthy observation on rules-only exit tick -> HELD exit_not_triggered
+      const rHealthy = await engine.executeTick({
+        subscription: rulesSub,
+        tickKey: 'exit:healthy-rules',
+        tickKind: 'exit',
+        rawObservation: safeObservation(),
+        nowMs,
+      })
+      expect(rHealthy.run).toMatchObject({
+        status: 'HELD',
+        action: 'hold',
+        reason_code: 'exit_not_triggered',
+        cost_tokens: 0,
+      })
+
+      // Healthy observation on with-model exit tick -> HELD exit_not_triggered, model NOT called, quota untouched
+      const mHealthy = await engine.executeTick({
+        subscription: modelSub,
+        tickKey: 'exit:healthy-model',
+        tickKind: 'exit',
+        rawObservation: safeObservation(),
+        nowMs,
+      })
+      expect(mHealthy.run).toMatchObject({
+        status: 'HELD',
+        action: 'hold',
+        reason_code: 'exit_not_triggered',
+        cost_tokens: 0,
+      })
+      expect(proposeSpy).not.toHaveBeenCalled()
+      expect(store.getOwnerQuotaUsage(OWNER, '2026-12-29')).toBe(0)
+
+      // Unreadable exit field -> HELD exit_field_unreadable, model NOT called
+      const mUnreadable = await engine.executeTick({
+        subscription: modelSub,
+        tickKey: 'exit:unreadable-model',
+        tickKind: 'exit',
+        rawObservation: safeObservation({ oracleDivergenceBps: null }),
+        nowMs,
+      })
+      expect(mUnreadable.run).toMatchObject({
+        status: 'HELD',
+        action: 'hold',
+        reason_code: 'exit_field_unreadable',
+        cost_tokens: 0,
+      })
+      expect(proposeSpy).not.toHaveBeenCalled()
+
+      // Full pool on with-model exit tick -> SHADOW_RECORDED exit_all, model NOT called
+      const mExit = await engine.executeTick({
+        subscription: modelSub,
+        tickKey: 'exit:full-pool',
+        tickKind: 'exit',
+        rawObservation: safeObservation({ utilizationBps: 9600 }),
+        nowMs,
+      })
+      expect(mExit.run).toMatchObject({
+        status: 'SHADOW_RECORDED',
+        action: 'exit_all',
+        reason_code: 'exit_rule',
+        cost_tokens: 0,
+      })
+      expect(proposeSpy).not.toHaveBeenCalled()
+      expect(store.getOwnerQuotaUsage(OWNER, '2026-12-29')).toBe(0)
+
+      // Crash at OBSERVING on exit tick recovers strictly as exit_only even if caller passes 'entry'
+      const crashed = store.startOrGetRun({
+        runId: 'srun-exit-recover',
+        subscriptionId: modelSub.id,
+        owner: OWNER,
+        playbookDigest: modelSub.playbook_digest,
+        mode: 'with-model',
+        tickKey: 'exit:recover-observing',
+        tickKind: 'exit',
+        modelId: 'host-act',
+        nowIso: new Date(nowMs).toISOString(),
+      })
+      expect(crashed.created).toBe(true)
+      const [recovered] = await engine.recoverIncompleteRuns({
+        subscriptionsById: new Map([[modelSub.id, modelSub]]),
+        getObservation: async () => safeObservation(),
+        nowMs: nowMs + 1000,
+      })
+      expect(recovered).toMatchObject({
+        status: 'HELD',
+        action: 'hold',
+        reason_code: 'exit_not_triggered',
+        cost_tokens: 0,
+      })
+      expect(proposeSpy).not.toHaveBeenCalled()
+    } finally {
+      store.close()
+    }
+  })
+
+  it('derives history from SQLite: cooldown holds second entry tick and exit_all resets fundsPlacedUnits without resetting enteredUnits', async () => {
+    const store = createShadowStore(':memory:')
+    try {
+      const t0 = Date.parse('2026-12-29T10:00:00.000Z')
+      const sub = await makeSub('rules-only', DEFAULT_PLAYBOOK, {
+        suffix: 'hist',
+        created_at: new Date(t0 - 10_000).toISOString(),
+      })
+      const engine = createShadowEngine({ store })
+
+      // First entry tick -> act (1000 units)
+      const first = await engine.executeTick({
+        subscription: sub,
+        tickKey: 'entry:1',
+        tickKind: 'entry',
+        rawObservation: safeObservation({ observedAt: new Date(t0).toISOString() }),
+        nowMs: t0,
+      })
+      expect(first.run).toMatchObject({
+        status: 'SHADOW_RECORDED',
+        action: 'act',
+        amount_units: 1000,
+      })
+
+      // Second entry tick within minIntervalSeconds (86400s) -> HELD interval_not_elapsed
+      const t1 = t0 + 15 * 60 * 1000
+      const second = await engine.executeTick({
+        subscription: sub,
+        tickKey: 'entry:2',
+        tickKind: 'entry',
+        rawObservation: safeObservation({ observedAt: new Date(t1).toISOString() }),
+        nowMs: t1,
+      })
+      expect(second.run).toMatchObject({
+        status: 'HELD',
+        action: 'hold',
+        reason_code: 'interval_not_elapsed',
+      })
+
+      const histAfterAct = store.deriveShadowHistory({
+        subscriptionId: sub.id,
+        playbook: sub.playbook,
+        createdAtIso: sub.created_at,
+        nowMs: t1,
+      })
+      expect(histAfterAct.completedRuns).toBe(1)
+      expect(histAfterAct.enteredUnits).toBe(1000)
+      expect(histAfterAct.fundsPlacedUnits).toBe(1000)
+      expect(histAfterAct.sinceLastActionSeconds).toBe(900)
+
+      // Trigger exit_all -> resets fundsPlacedUnits to 0 WITHOUT resetting enteredUnits
+      const t2 = t1 + 60_000
+      const exitRun = await engine.executeTick({
+        subscription: sub,
+        tickKey: 'exit:1',
+        tickKind: 'exit',
+        rawObservation: safeObservation({
+          utilizationBps: 9600,
+          observedAt: new Date(t2).toISOString(),
+        }),
+        nowMs: t2,
+      })
+      expect(exitRun.run).toMatchObject({
+        status: 'SHADOW_RECORDED',
+        action: 'exit_all',
+      })
+
+      const histAfterExit = store.deriveShadowHistory({
+        subscriptionId: sub.id,
+        playbook: sub.playbook,
+        createdAtIso: sub.created_at,
+        nowMs: t2,
+      })
+      expect(histAfterExit.completedRuns).toBe(1)
+      expect(histAfterExit.enteredUnits).toBe(1000)
+      expect(histAfterExit.fundsPlacedUnits).toBe(0)
+      expect(histAfterExit.sinceLastActionSeconds).toBe(0)
+    } finally {
+      store.close()
+    }
+  })
+
+  it('skips overlapping runs with in-flight guard and releases lock after completion or error', async () => {
+    const guard = createOverlapGuard()
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const p1 = guard.run('tick:entry', async () => {
+      await gate
+      return 'done'
+    })
+    expect(guard.isRunning('tick:entry')).toBe(true)
+    const pOverlap = await guard.run('tick:entry', async () => 'should-not-run')
+    expect(pOverlap).toEqual({ skipped: true })
+    release()
+    expect(await p1).toEqual({ skipped: false, value: 'done' })
+    expect(guard.isRunning('tick:entry')).toBe(false)
+
+    // Error must also release the lock cleanly
+    await expect(
+      guard.run('outbox', async () => {
+        throw new Error('boom')
+      })
+    ).rejects.toThrow('boom')
+    expect(guard.isRunning('outbox')).toBe(false)
+    const afterErr = await guard.run('outbox', async () => 'ok')
+    expect(afterErr).toEqual({ skipped: false, value: 'ok' })
+  })
+
+  it('handles AbortSignal timeouts cleanly in outbox flush, subscriptions fetch, and observation fetch', async () => {
+    const store = createShadowStore(':memory:')
+    try {
+      const sub = await makeSub('rules-only')
+      const engine = createShadowEngine({ store })
+      const nowMs = Date.parse('2026-12-29T10:00:00.000Z')
+      await engine.executeTick({
+        subscription: sub,
+        tickKey: 'entry:timeout-test',
+        rawObservation: safeObservation(),
+        nowMs,
+      })
+
+      const hangingFetch = vi.fn((_url, opts) => {
+        expect(opts?.signal).toBeTruthy()
+        return new Promise((_resolve, reject) => {
+          opts.signal.addEventListener('abort', () => {
+            reject(opts.signal.reason || Object.assign(new Error('timeout'), { name: 'TimeoutError' }))
+          })
+        })
+      })
+
+      const flushed = await flushOutbox({
+        store,
+        apiUrl: 'http://local/api/harness',
+        ingestSecret: 'secret',
+        fetchImpl: hangingFetch,
+        timeoutMs: 25,
+        nowMs,
+      })
+      expect(flushed.delivered).toBe(0)
+      expect(flushed.timedOut).toBe(true)
+      const pending = store.listPendingOutbox({ nowIso: new Date(nowMs + 60_000).toISOString() })
+      expect(pending.every((r) => r.last_error_code === 'ingest_timeout')).toBe(true)
+
+      await expect(
+        fetchActiveSubscriptions({
+          apiUrl: 'http://local/api/harness',
+          ingestSecret: 'secret',
+          fetchImpl: hangingFetch,
+          timeoutMs: 25,
+        })
+      ).rejects.toThrow()
+
+      const obs = await fetchLatestObservation('http://local/obs', {
+        fetchImpl: hangingFetch,
+        timeoutMs: 25,
+      })
+      expect(obs).toBeNull()
     } finally {
       store.close()
     }

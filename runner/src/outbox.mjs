@@ -4,10 +4,16 @@
 export const DEFAULT_OUTBOX_BATCH_SIZE = 20
 export const DEFAULT_BACKOFF_BASE_MS = 2_000
 export const DEFAULT_BACKOFF_MAX_MS = 5 * 60 * 1000
+export const DEFAULT_INGEST_TIMEOUT_MS = 10_000
+export const DEFAULT_SUBSCRIPTIONS_TIMEOUT_MS = 10_000
 
 export function computeBackoffMs(attempts, { baseMs = DEFAULT_BACKOFF_BASE_MS, maxMs = DEFAULT_BACKOFF_MAX_MS } = {}) {
   const safeAttempts = Math.max(0, Math.min(8, Number.isSafeInteger(attempts) ? attempts : 0))
   return Math.min(maxMs, baseMs * 2 ** safeAttempts)
+}
+
+function isTimeoutError(err) {
+  return err?.name === 'TimeoutError' || err?.name === 'AbortError'
 }
 
 export async function flushOutbox({
@@ -16,6 +22,7 @@ export async function flushOutbox({
   ingestSecret,
   fetchImpl = globalThis.fetch,
   batchSize = DEFAULT_OUTBOX_BATCH_SIZE,
+  timeoutMs = DEFAULT_INGEST_TIMEOUT_MS,
   nowMs = Date.now(),
   logger = null,
 }) {
@@ -42,6 +49,7 @@ export async function flushOutbox({
         Authorization: `Bearer ${ingestSecret}`,
       },
       body: JSON.stringify({ items }),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     if (!response || !response.ok) {
       const code = response?.status === 401 ? 'ingest_unauthorized' : `ingest_http_${response?.status || 0}`
@@ -64,15 +72,24 @@ export async function flushOutbox({
     )
     logger?.info?.('OUTBOX_FLUSH_OK', { component: 'outbox', delivered })
     return { delivered, failed: 0, pending: store.countPendingOutbox() }
-  } catch {
+  } catch (err) {
+    const timedOut = isTimeoutError(err)
     const maxAttempts = Math.max(...pending.map((r) => r.attempts || 0))
     const nextAttemptAt = new Date(nowMs + computeBackoffMs(maxAttempts)).toISOString()
     store.markOutboxRetry(
       pending.map((r) => r.id),
-      { nextAttemptAt, errorCode: 'ingest_network_error' }
+      { nextAttemptAt, errorCode: timedOut ? 'ingest_timeout' : 'ingest_network_error' }
     )
-    logger?.warn?.('OUTBOX_FLUSH_ERROR', { component: 'outbox', count: pending.length })
-    return { delivered: 0, failed: pending.length, pending: store.countPendingOutbox() }
+    logger?.warn?.(timedOut ? 'OUTBOX_FLUSH_TIMEOUT' : 'OUTBOX_FLUSH_ERROR', {
+      component: 'outbox',
+      count: pending.length,
+    })
+    return {
+      delivered: 0,
+      failed: pending.length,
+      pending: store.countPendingOutbox(),
+      ...(timedOut ? { timedOut: true } : {}),
+    }
   }
 }
 
@@ -80,12 +97,14 @@ export async function fetchActiveSubscriptions({
   apiUrl,
   ingestSecret,
   fetchImpl = globalThis.fetch,
+  timeoutMs = DEFAULT_SUBSCRIPTIONS_TIMEOUT_MS,
 }) {
   if (!apiUrl || !ingestSecret || typeof fetchImpl !== 'function') return []
   const endpoint = `${String(apiUrl).replace(/\/+$/, '')}/runner/subscriptions`
   const response = await fetchImpl(endpoint, {
     method: 'GET',
     headers: { Authorization: `Bearer ${ingestSecret}` },
+    signal: AbortSignal.timeout(timeoutMs),
   })
   if (!response || !response.ok) {
     throw new Error(`subscriptions fetch failed: ${response?.status || 0}`)

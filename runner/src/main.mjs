@@ -13,6 +13,9 @@ import {
 import { createShadowEngine } from './engine.mjs'
 import { fetchActiveSubscriptions, flushOutbox } from './outbox.mjs'
 
+export const DEFAULT_FETCH_TIMEOUT_MS = 10_000
+export const DEFAULT_OUTBOX_FLUSH_INTERVAL_MS = 15_000
+
 function envInt(name, fallback) {
   const raw = process.env[name]
   if (!raw) return fallback
@@ -20,11 +23,38 @@ function envInt(name, fallback) {
   return Number.isSafeInteger(n) && n > 0 ? n : fallback
 }
 
-async function fetchLatestObservation(url) {
-  if (!url) return null
+export function createOverlapGuard() {
+  const active = new Set()
+  return {
+    isRunning(key) {
+      return active.has(key)
+    },
+    async run(key, fn) {
+      if (active.has(key)) {
+        return { skipped: true }
+      }
+      active.add(key)
+      try {
+        const value = await fn()
+        return { skipped: false, value }
+      } finally {
+        active.delete(key)
+      }
+    },
+  }
+}
+
+export async function fetchLatestObservation(
+  url,
+  { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}
+) {
+  if (!url || typeof fetchImpl !== 'function') return null
   try {
-    const res = await fetch(url, { method: 'GET' })
-    if (!res.ok) return null
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!res || !res.ok) return null
     return await res.json()
   } catch {
     return null
@@ -47,7 +77,8 @@ export async function startRunner(env = process.env) {
   const entryIntervalMs = envInt('RUNNER_ENTRY_INTERVAL_MS', DEFAULT_ENTRY_INTERVAL_MS)
   const exitIntervalMs = envInt('RUNNER_EXIT_INTERVAL_MS', DEFAULT_EXIT_INTERVAL_MS)
   const modelTimeoutMs = envInt('RUNNER_MODEL_TIMEOUT_MS', DEFAULT_MODEL_TIMEOUT_MS)
-  const flushIntervalMs = envInt('RUNNER_OUTBOX_FLUSH_INTERVAL_MS', 15_000)
+  const fetchTimeoutMs = envInt('RUNNER_FETCH_TIMEOUT_MS', DEFAULT_FETCH_TIMEOUT_MS)
+  const flushIntervalMs = envInt('RUNNER_OUTBOX_FLUSH_INTERVAL_MS', DEFAULT_OUTBOX_FLUSH_INTERVAL_MS)
   const dailyOwnerTokenQuota = envInt(
     'RUNNER_DAILY_OWNER_TOKEN_QUOTA',
     DEFAULT_DAILY_OWNER_TOKEN_QUOTA
@@ -58,6 +89,7 @@ export async function startRunner(env = process.env) {
     url: env.RUNNER_HOST_AI_URL || '',
     apiKey: env.RUNNER_HOST_AI_KEY || '',
     model: env.RUNNER_HOST_AI_MODEL || 'deepseek-v4-flash',
+    timeoutMs: modelTimeoutMs,
   })
 
   const store = createShadowStore(dbPath)
@@ -68,55 +100,89 @@ export async function startRunner(env = process.env) {
     modelTimeoutMs,
     logger,
   })
+  const guard = createOverlapGuard()
 
   async function runTickKind(kind, intervalMs) {
-    const nowMs = Date.now()
-    let subscriptions = []
-    try {
-      subscriptions = await fetchActiveSubscriptions({ apiUrl, ingestSecret })
-    } catch {
-      logger.warn('SUBSCRIPTIONS_FETCH_FAILED', { component: 'http', tickKind: kind })
-      return
-    }
-    const rawObservation = await fetchLatestObservation(observationUrl)
-    const tickKey = tickKeyFor(kind, intervalMs, nowMs)
-    for (const sub of subscriptions) {
-      if (sub.status !== 'active') continue
+    const out = await guard.run(`tick:${kind}`, async () => {
+      const nowMs = Date.now()
+      let subscriptions = []
       try {
-        await engine.executeTick({
-          subscription: sub,
-          tickKey,
-          tickKind: kind,
-          rawObservation,
-          history: sub.history || {},
-          nowMs,
+        subscriptions = await fetchActiveSubscriptions({
+          apiUrl,
+          ingestSecret,
+          timeoutMs: fetchTimeoutMs,
         })
       } catch {
-        logger.error('SHADOW_TICK_FAILED', { component: 'runner', tickKind: kind })
+        logger.warn('SUBSCRIPTIONS_FETCH_FAILED', { component: 'http', tickKind: kind })
+        return
       }
+      const rawObservation = await fetchLatestObservation(observationUrl, {
+        timeoutMs: fetchTimeoutMs,
+      })
+      const tickKey = tickKeyFor(kind, intervalMs, nowMs)
+      for (const sub of subscriptions) {
+        if (sub.status !== 'active') continue
+        try {
+          await engine.executeTick({
+            subscription: sub,
+            tickKey,
+            tickKind: kind,
+            rawObservation,
+            history: sub.history !== undefined ? sub.history : undefined,
+            nowMs,
+          })
+        } catch {
+          logger.error('SHADOW_TICK_FAILED', { component: 'runner', tickKind: kind })
+        }
+      }
+    })
+    if (out.skipped) {
+      logger.warn('SHADOW_TICK_SKIPPED_OVERLAP', { component: 'runner', tickKind: kind })
     }
+    return out
+  }
+
+  async function runFlushOutbox() {
+    const out = await guard.run('outbox', () =>
+      flushOutbox({
+        store,
+        apiUrl,
+        ingestSecret,
+        timeoutMs: fetchTimeoutMs,
+        logger,
+      })
+    )
+    if (out.skipped) {
+      logger.warn('OUTBOX_FLUSH_SKIPPED_OVERLAP', { component: 'outbox' })
+    }
+    return out
   }
 
   // Recover incomplete runs persisted before a crash/restart.
   try {
-    const subs = apiUrl && ingestSecret
-      ? await fetchActiveSubscriptions({ apiUrl, ingestSecret })
-      : []
+    const subs =
+      apiUrl && ingestSecret
+        ? await fetchActiveSubscriptions({
+            apiUrl,
+            ingestSecret,
+            timeoutMs: fetchTimeoutMs,
+          })
+        : []
     const byId = new Map(subs.map((s) => [s.id, s]))
     await engine.recoverIncompleteRuns({
       subscriptionsById: byId,
-      getObservation: async () => fetchLatestObservation(observationUrl),
+      getObservation: async () => fetchLatestObservation(observationUrl, { timeoutMs: fetchTimeoutMs }),
     })
   } catch {
     logger.warn('RECOVERY_DEFERRED', { component: 'runner' })
   }
 
-  await flushOutbox({ store, apiUrl, ingestSecret, logger })
+  await runFlushOutbox()
 
   const timers = [
     setInterval(() => runTickKind('exit', exitIntervalMs), exitIntervalMs),
     setInterval(() => runTickKind('entry', entryIntervalMs), entryIntervalMs),
-    setInterval(() => flushOutbox({ store, apiUrl, ingestSecret, logger }), flushIntervalMs),
+    setInterval(() => runFlushOutbox(), flushIntervalMs),
   ]
 
   logger.info('RUNNER_STARTED', { component: 'runner', action: 'start' })
@@ -126,7 +192,7 @@ export async function startRunner(env = process.env) {
     store.close()
     logger.info('RUNNER_STOPPED', { component: 'runner', action: 'stop' })
   }
-  return { stop, store, engine }
+  return { stop, store, engine, runTickKind, runFlushOutbox }
 }
 
 const isDirect = import.meta.url === `file://${process.argv[1]}`

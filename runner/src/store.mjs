@@ -295,6 +295,82 @@ export function createShadowStore(dbPath = ':memory:') {
         .all(Math.max(1, Math.min(500, limit)))
     },
 
+    /** Deterministically derive Arena-compatible history from SHADOW_RECORDED
+     * runs in SQLite for a subscription. Matches Arena semantics: exit_all resets
+     * fundsPlacedUnits to 0 WITHOUT resetting enteredUnits or completedRuns. */
+    deriveShadowHistory({
+      subscriptionId,
+      playbook = null,
+      createdAtIso = null,
+      nowMs = Date.now(),
+      paused = false,
+      maxLevel = null,
+    }) {
+      const rows = db
+        .prepare(
+          `SELECT action, amount_units, created_at, updated_at
+             FROM shadow_runs
+            WHERE subscription_id = ? AND status = 'SHADOW_RECORDED'
+            ORDER BY created_at ASC, rowid ASC`
+        )
+        .all(subscriptionId)
+      let completedRuns = 0
+      let enteredUnits = 0
+      let fundsPlacedUnits = 0
+      let lastActionMs = null
+      let firstRunMs = null
+      for (const row of rows) {
+        const ts = Date.parse(row.updated_at || row.created_at)
+        if (firstRunMs === null && Number.isFinite(ts)) {
+          firstRunMs = ts
+        }
+        if (row.action === 'act') {
+          const amount =
+            Number.isSafeInteger(row.amount_units) && row.amount_units > 0 ? row.amount_units : 0
+          completedRuns += 1
+          enteredUnits += amount
+          fundsPlacedUnits += amount
+          if (Number.isFinite(ts)) lastActionMs = ts
+        } else if (row.action === 'exit_all') {
+          fundsPlacedUnits = 0
+          if (Number.isFinite(ts)) lastActionMs = ts
+        }
+      }
+      const createdMs = createdAtIso ? Date.parse(createdAtIso) : Number.NaN
+      const versionStartMs = Number.isFinite(createdMs)
+        ? createdMs
+        : firstRunMs !== null
+          ? firstRunMs
+          : nowMs
+      const versionAgeSeconds = Math.max(0, Math.floor((nowMs - versionStartMs) / 1000))
+      const sinceLastActionSeconds =
+        lastActionMs === null ? null : Math.max(0, Math.floor((nowMs - lastActionMs) / 1000))
+      let level = 1
+      const ladder = Array.isArray(playbook?.ladder) ? playbook.ladder : null
+      if (ladder && ladder.length > 0) {
+        let highestSatisfied = 0
+        for (let i = 0; i < ladder.length; i += 1) {
+          const step = ladder[i]
+          if (completedRuns >= step.minRuns && versionAgeSeconds >= step.minAgeSeconds) {
+            highestSatisfied = i + 1
+          }
+        }
+        level = Math.max(1, highestSatisfied)
+      }
+      if (Number.isSafeInteger(maxLevel) && maxLevel >= 1) {
+        level = Math.min(level, maxLevel)
+      }
+      return {
+        level,
+        completedRuns,
+        enteredUnits,
+        fundsPlacedUnits,
+        versionAgeSeconds,
+        sinceLastActionSeconds,
+        paused: paused === true,
+      }
+    },
+
     startOrGetRun({
       runId,
       subscriptionId,

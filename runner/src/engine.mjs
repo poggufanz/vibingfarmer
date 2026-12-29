@@ -15,6 +15,7 @@ import {
   callPlannerWithTimeout,
   checkShadowInvariants,
   computeDecisionDigest,
+  evaluateExitOnlyDecision,
   evaluatePreModelDecision,
   normalizeObservation,
   summarizeEvidence,
@@ -231,7 +232,7 @@ export function createShadowEngine({
     tickKey,
     tickKind = 'entry',
     rawObservation = null,
-    history = {},
+    history = undefined,
     nowMs = Date.now(),
   }) {
     const nowIso = new Date(nowMs).toISOString()
@@ -255,6 +256,7 @@ export function createShadowEngine({
       nowIso,
     })
     let run = started.run
+    const effectiveTickKind = run.tick_kind || tickKind
     if (started.created) {
       await notify('OBSERVING', run)
     }
@@ -276,6 +278,18 @@ export function createShadowEngine({
       return { run: held, resumed: !started.created, duplicate: false }
     }
     const playbook = compiled.playbook
+    const effectiveHistory =
+      history !== undefined
+        ? history
+        : typeof store.deriveShadowHistory === 'function'
+          ? store.deriveShadowHistory({
+              subscriptionId: subscription.id,
+              playbook,
+              createdAtIso: subscription.created_at ?? null,
+              nowMs,
+              paused: subscription.status === 'paused',
+            })
+          : {}
 
     if (run.status === 'VALIDATED') {
       const finished = await advanceFromValidated({ run, nowIso })
@@ -283,31 +297,80 @@ export function createShadowEngine({
     }
 
     if (run.status === 'PROPOSED') {
+      if (effectiveTickKind === 'exit') {
+        const exitOutcome = evaluateExitOnlyDecision({ playbook, observation })
+        if (exitOutcome.stage === 'exit') {
+          const decisionDigest = await computeDecisionDigest({
+            playbookDigest: subscription.playbook_digest,
+            evidenceSummary,
+            mode,
+            modelId,
+            action: 'exit_all',
+            amountUnits: 0,
+            reasonCode: 'exit_rule',
+          })
+          const validated = store.transitionRun({
+            runId: run.run_id,
+            status: 'VALIDATED',
+            action: 'exit_all',
+            amountUnits: 0,
+            reasonCode: 'exit_rule',
+            decisionDigest,
+            kernelDecisionJson: JSON.stringify({
+              action: 'exit_all',
+              amountUnits: 0,
+              reasonCode: 'exit_rule',
+              triggered: exitOutcome.triggered,
+              warnings: exitOutcome.warnings,
+              invariantViolations: [],
+            }),
+            nowIso,
+          })
+          await notify('VALIDATED', validated.run)
+          const finished = await advanceFromValidated({ run: validated.run, nowIso })
+          return { run: finished, resumed: true, duplicate: false }
+        }
+        const held = await finalizeHold({
+          run,
+          playbookDigest: subscription.playbook_digest,
+          evidenceSummary,
+          mode,
+          modelId,
+          reasonCode: exitOutcome.reasonCode,
+          warnings: exitOutcome.warnings,
+          nowIso,
+        })
+        return { run: held, resumed: true, duplicate: false }
+      }
       const finished = await advanceFromProposed({
         run,
         playbook,
         observation,
-        history,
+        history: effectiveHistory,
         decisionAtIso: run.created_at,
         nowIso,
       })
       return { run: finished, resumed: true, duplicate: false }
     }
 
-    // Status is OBSERVING: execute ordered checks (a)-(e).
-    const pre = evaluatePreModelDecision({
-      playbook,
-      observation,
-      history,
-      decisionAtIso: nowIso,
-    })
+    // Status is OBSERVING: exit ticks strictly check evidence freshness + exitRules only,
+    // never entry rules, never model proposals, and never owner AI quota.
+    const pre =
+      effectiveTickKind === 'exit'
+        ? evaluateExitOnlyDecision({ playbook, observation })
+        : evaluatePreModelDecision({
+            playbook,
+            observation,
+            history: effectiveHistory,
+            decisionAtIso: nowIso,
+          })
 
     if (pre.stage === 'exit') {
       // Step (b): deterministic exitRules ALWAYS win without calling the model.
       const violations = checkShadowInvariants({
         playbook,
         observation,
-        history,
+        history: effectiveHistory,
         decisionAtIso: nowIso,
         finalAction: 'exit_all',
         amountUnits: 0,
@@ -374,7 +437,7 @@ export function createShadowEngine({
       const violations = checkShadowInvariants({
         playbook,
         observation,
-        history,
+        history: effectiveHistory,
         decisionAtIso: nowIso,
         finalAction: 'act',
         amountUnits: pre.amountUnits,
@@ -442,7 +505,7 @@ export function createShadowEngine({
       return { run: held, resumed: !started.created, duplicate: false }
     }
 
-    const plannerView = buildPlannerInput(playbook, observation, history, nowIso)
+    const plannerView = buildPlannerInput(playbook, observation, effectiveHistory, nowIso)
     const modelOutcome = await callPlannerWithTimeout({
       modelAdapter,
       caseView: plannerView,
@@ -486,7 +549,7 @@ export function createShadowEngine({
       run,
       playbook,
       observation,
-      history,
+      history: effectiveHistory,
       decisionAtIso: nowIso,
       nowIso,
     })
@@ -496,7 +559,7 @@ export function createShadowEngine({
   async function recoverIncompleteRuns({
     subscriptionsById = new Map(),
     getObservation = async () => null,
-    getHistory = async () => ({}),
+    getHistory = undefined,
     nowMs = Date.now(),
   } = {}) {
     const incomplete = store.listIncompleteRuns()
@@ -523,7 +586,10 @@ export function createShadowEngine({
         continue
       }
       const rawObs = run.status === 'VALIDATED' ? null : await getObservation(sub, run)
-      const history = run.status === 'VALIDATED' ? {} : await getHistory(sub, run)
+      const history =
+        run.status === 'VALIDATED' || typeof getHistory !== 'function'
+          ? undefined
+          : await getHistory(sub, run)
       const out = await executeTick({
         subscription: sub,
         tickKey: run.tick_key,

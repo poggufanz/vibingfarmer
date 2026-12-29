@@ -139,6 +139,86 @@ function formatRunEvent(row) {
   }
 }
 
+async function verifyPlaybookEligibleForShadow({ store, owner, digest, mode }) {
+  const approved = await store.isPlaybookApprovedForMode({ owner, digest, mode })
+  if (approved) return null
+
+  const latestVerdict = await store.getLatestVerdictForPlaybook({
+    owner,
+    digest,
+    mode,
+    arenaVersion: ARENA_VERSION,
+    gateVersion: ARENA_GATE_VERSION,
+  })
+  if (!latestVerdict) {
+    return {
+      status: 409,
+      body: { error: 'Playbook must be eligible or approved before enabling shadow mode' },
+    }
+  }
+  const measurementRow = await store.getMeasurementById({
+    owner,
+    arenaId: latestVerdict.arena_id,
+  })
+  const parsed = parsedMeasurementRow(measurementRow)
+  if (!parsed) {
+    return {
+      status: 409,
+      body: {
+        error: 'Playbook verdict is stale or invalid; re-prove before enabling shadow mode',
+        reason_code: 'needs_recomparison',
+      },
+    }
+  }
+  const descriptor = await resolveBaselineDescriptor({
+    store,
+    owner,
+    mode: measurementRow.mode,
+    modelId: measurementRow.model_id,
+    candidateDigest: measurementRow.playbook_digest,
+    casesDigest: measurementRow.cases_digest,
+    cases: assessmentCasesFromPrivate(parsed.privateMeasurement),
+  })
+  if (latestVerdict.comparator_ref !== descriptor.comparatorRef) {
+    return {
+      status: 409,
+      body: {
+        error:
+          'Playbook verdict is stale against the active baseline; re-prove before enabling shadow mode',
+        reason_code: 'needs_recomparison',
+      },
+    }
+  }
+  if (latestVerdict.eligible !== 1) {
+    return {
+      status: 409,
+      body: { error: 'Playbook must be eligible or approved before enabling shadow mode' },
+    }
+  }
+  const storedVerdictRow = await store.getVerdictByKey({
+    arenaId: measurementRow.arena_id,
+    comparatorRef: descriptor.comparatorRef,
+    gateVersion: ARENA_GATE_VERSION,
+  })
+  const validVerdict = storedVerdictRow
+    ? validatedStoredVerdict(storedVerdictRow, {
+        measurement: parsed.measurement,
+        privateMeasurement: parsed.privateMeasurement,
+        descriptor,
+      })
+    : null
+  if (!validVerdict || validVerdict.eligible !== true) {
+    return {
+      status: 409,
+      body: {
+        error: 'Playbook verdict is stale or not eligible; re-prove before enabling shadow mode',
+        reason_code: 'needs_recomparison',
+      },
+    }
+  }
+  return null
+}
+
 export async function handleCreateShadowSubscription({ owner, body, store, now = Date.now() }) {
   if (!validOwner(owner))
     return { status: 403, body: { error: 'Account type is not supported yet' } }
@@ -158,83 +238,8 @@ export async function handleCreateShadowSubscription({ owner, body, store, now =
   try {
     const version = await store.getPlaybookVersion({ owner, digest })
     if (!version) return { status: 404, body: NOT_FOUND }
-    const approved = await store.isPlaybookApprovedForMode({ owner, digest, mode })
-    if (!approved) {
-      const latestVerdict = await store.getLatestVerdictForPlaybook({
-        owner,
-        digest,
-        mode,
-        arenaVersion: ARENA_VERSION,
-        gateVersion: ARENA_GATE_VERSION,
-      })
-      if (!latestVerdict) {
-        return {
-          status: 409,
-          body: { error: 'Playbook must be eligible or approved before enabling shadow mode' },
-        }
-      }
-      const measurementRow = await store.getMeasurementById({
-        owner,
-        arenaId: latestVerdict.arena_id,
-      })
-      const parsed = parsedMeasurementRow(measurementRow)
-      if (!parsed) {
-        return {
-          status: 409,
-          body: {
-            error: 'Playbook verdict is stale or invalid; re-prove before enabling shadow mode',
-            reason_code: 'needs_recomparison',
-          },
-        }
-      }
-      const descriptor = await resolveBaselineDescriptor({
-        store,
-        owner,
-        mode: measurementRow.mode,
-        modelId: measurementRow.model_id,
-        candidateDigest: measurementRow.playbook_digest,
-        casesDigest: measurementRow.cases_digest,
-        cases: assessmentCasesFromPrivate(parsed.privateMeasurement),
-      })
-      if (latestVerdict.comparator_ref !== descriptor.comparatorRef) {
-        return {
-          status: 409,
-          body: {
-            error:
-              'Playbook verdict is stale against the active baseline; re-prove before enabling shadow mode',
-            reason_code: 'needs_recomparison',
-          },
-        }
-      }
-      if (latestVerdict.eligible !== 1) {
-        return {
-          status: 409,
-          body: { error: 'Playbook must be eligible or approved before enabling shadow mode' },
-        }
-      }
-      const storedVerdictRow = await store.getVerdictByKey({
-        arenaId: measurementRow.arena_id,
-        comparatorRef: descriptor.comparatorRef,
-        gateVersion: ARENA_GATE_VERSION,
-      })
-      const validVerdict = storedVerdictRow
-        ? validatedStoredVerdict(storedVerdictRow, {
-            measurement: parsed.measurement,
-            privateMeasurement: parsed.privateMeasurement,
-            descriptor,
-          })
-        : null
-      if (!validVerdict || validVerdict.eligible !== true) {
-        return {
-          status: 409,
-          body: {
-            error:
-              'Playbook verdict is stale or not eligible; re-prove before enabling shadow mode',
-            reason_code: 'needs_recomparison',
-          },
-        }
-      }
-    }
+    const gateError = await verifyPlaybookEligibleForShadow({ store, owner, digest, mode })
+    if (gateError) return gateError
     const id = `ssub-${randomBytes(16).toString('hex')}`
     const nowIso = new Date(now).toISOString()
     const saved = await store.createOrActivateShadowSubscription({
@@ -274,6 +279,19 @@ export async function handleUpdateShadowSubscription({ owner, id, body, store, n
     return { status: 400, body: { error: 'Status must be active, paused, or stopped' } }
   }
   try {
+    // Verify existence and ownership BEFORE checking eligibility/freshness so
+    // non-owners always receive the identical generic 404 without leaking IDs.
+    const existing = await store.getShadowSubscriptionByIdForOwner({ owner, id })
+    if (!existing) return { status: 404, body: NOT_FOUND }
+    if (status === 'active') {
+      const gateError = await verifyPlaybookEligibleForShadow({
+        store,
+        owner,
+        digest: existing.playbook_digest,
+        mode: existing.mode,
+      })
+      if (gateError) return gateError
+    }
     const updated = await store.updateShadowSubscriptionStatus({
       owner,
       id,

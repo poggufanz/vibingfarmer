@@ -220,9 +220,7 @@ export function buildPlannerInput(playbook, observation, history, decisionAtIso)
   return modelCaseView(playbook, envelope)
 }
 
-/** Check steps (a)-(d): evidence freshness, deterministic exitRules,
- * unreadable exit fields, and rules-only kernel constraints. */
-export function evaluatePreModelDecision({ playbook, observation, history, decisionAtIso }) {
+function evaluateEvidenceAndExitRules({ playbook, observation }) {
   if (!observation || !observation.rpcAvailable || !observation.evidenceAvailable) {
     return {
       stage: 'hold',
@@ -268,6 +266,29 @@ export function evaluatePreModelDecision({ playbook, observation, history, decis
       warnings: exits.warnings,
     }
   }
+  return null
+}
+
+/** Strict exit-only evaluation for tickKind === 'exit'. Never runs entry checks,
+ * never permits 'act', and never calls a model. */
+export function evaluateExitOnlyDecision({ playbook, observation }) {
+  const preExit = evaluateEvidenceAndExitRules({ playbook, observation })
+  if (preExit) return preExit
+  return {
+    stage: 'hold',
+    action: 'hold',
+    amountUnits: 0,
+    reasonCode: 'exit_not_triggered',
+    triggered: [],
+    warnings: [],
+  }
+}
+
+/** Check steps (a)-(d): evidence freshness, deterministic exitRules,
+ * unreadable exit fields, and rules-only kernel constraints. */
+export function evaluatePreModelDecision({ playbook, observation, history, decisionAtIso }) {
+  const preExit = evaluateEvidenceAndExitRules({ playbook, observation })
+  if (preExit) return preExit
   const envelope = buildShadowCaseEnvelope({
     observation,
     history,
@@ -357,17 +378,28 @@ export async function callPlannerWithTimeout({ modelAdapter, caseView, timeoutMs
   }
 }
 
-export function buildHostModelAdapter({ url, apiKey, model = 'deepseek-v4-flash', fetchImpl = globalThis.fetch } = {}) {
+export function buildHostModelAdapter({
+  url,
+  apiKey,
+  model = 'deepseek-v4-flash',
+  timeoutMs = DEFAULT_MODEL_TIMEOUT_MS,
+  fetchImpl = globalThis.fetch,
+} = {}) {
   if (!url || typeof fetchImpl !== 'function') return null
   return {
     id: model,
     async propose({ caseView, signal }) {
       const headers = { 'Content-Type': 'application/json' }
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+      const timeoutSignal = AbortSignal.timeout(timeoutMs)
+      const combinedSignal =
+        signal && typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([signal, timeoutSignal])
+          : signal || timeoutSignal
       const res = await fetchImpl(url, {
         method: 'POST',
         headers,
-        signal,
+        signal: combinedSignal,
         body: JSON.stringify({
           model,
           response_format: { type: 'json_object' },
