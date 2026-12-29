@@ -7,6 +7,7 @@ name = "agent_account"
 version = "0.1.0"
 dependencies = [
  "autofarm_vault",
+ "ed25519-dalek",
  "soroban-sdk",
 ]
 
@@ -716,6 +717,10 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 name = "funding_router"
 version = "0.1.0"
 dependencies = [
+ "agent_account",
+ "autofarm_vault",
+ "ed25519-dalek",
+ "pool_guard",
  "soroban-sdk",
 ]
 
@@ -1072,6 +1077,14 @@ checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
  "der",
  "spki",
+]
+
+[[package]]
+name = "pool_guard"
+version = "0.1.0"
+dependencies = [
+ "soroban-sdk",
+ "stellar-contract-utils",
 ]
 
 [[package]]

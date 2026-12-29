@@ -1,4 +1,4 @@
-use soroban_sdk::{contracterror, contracttype, Address, BytesN};
+use soroban_sdk::{contracterror, contracttype, Address, BytesN, Vec};
 
 /// Wire-compatible mirror of `agent_account::types::AgentScope` (v3).
 ///
@@ -113,6 +113,90 @@ pub enum DataKey {
     /// checks this is absent before executing and sets it before the SEP-41 transfer_from, so a
     /// duplicate execution_id (from the SAME permission) can never be pulled twice.
     ExecutionUsedV3(BytesN<32>),
+    // --- Playbook Stage 3 harness namespace: strictly separated from V2 and V3 keys above. ---
+    /// Persistent: permission_id -> PermissionRecordH.
+    PermissionH(BytesN<32>),
+    /// Persistent: agent -> permission_id (immutable linkage set at `grant_h`).
+    LinkedAgentH(Address),
+    /// Persistent: sha256(permission_id, run_id, step_be) -> true. Idempotency guard for `enter`.
+    StepUsedH(BytesN<32>),
+}
+
+/// One rung of the on-chain authority ladder (max 4, strictly increasing).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LadderStep {
+    pub cap_bps: u32,
+    pub min_runs: u32,
+    pub min_age_s: u64,
+}
+
+/// Playbook enforcement parameters locked by `grant_h` / rotated by `set_playbook`.
+/// Note: `funding_router` never reads Blend internals — `pool` lives inside `guard`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Harness {
+    pub playbook: BytesN<32>,
+    pub guard: Address,
+    pub guardian: Address,
+    pub max_tranche: i128,
+    pub min_tranche: i128,
+    pub min_interval_s: u64,
+    pub max_util_bps: u32,
+    pub ladder: Vec<LadderStep>,
+}
+
+/// Per-agent init parameters for `grant_h`. Adds optional `exit_signer` (passed straight to
+/// `agent_account` v5 `__constructor` so exit rules work from the very first grant).
+#[contracttype]
+#[derive(Clone)]
+pub struct HarnessAgentInit {
+    pub signer: BytesN<32>,
+    pub exit_signer: Option<BytesN<32>>,
+    pub salt: BytesN<32>,
+    pub cap: i128,
+    pub token: Address,
+    pub target: Address,
+    pub kind: u32,
+    pub mint_recipient: BytesN<32>,
+    pub destination_domain: u32,
+    pub period_duration: u64,
+    pub expiry: u64,
+}
+
+/// Stored state for one harness permission (separate from V2 `Deployed` and V3 `PermissionV3`).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PermissionRecordH {
+    pub permission_id: BytesN<32>,
+    pub scope_id: BytesN<32>,
+    pub owner: Address,
+    pub token: Address,
+    pub vault: Address,
+    pub mandate_ceiling: i128,
+    pub confirmed_spent: i128,
+    pub live_until_ledger: u32,
+    pub revoked: bool,
+    pub paused: bool,
+    pub harness: Harness,
+    pub version_started_at: u64,
+    pub entered_in_version: i128,
+    pub completed_runs: u32,
+    pub last_enter_ts: u64,
+    pub max_level_cap: u32,
+    pub high_water_pps: i128,
+}
+
+/// Read-only view returned by `authority(permission_id)`.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Authority {
+    pub level: u32,
+    pub remaining_in_level: i128,
+    pub remaining_in_mandate: i128,
+    pub next_enter_ts: u64,
+    pub paused: bool,
+    pub revoked: bool,
 }
 
 #[contracterror]
@@ -162,4 +246,37 @@ pub enum RouterError {
     CeilingExceededV3 = 17,
     /// `execution_id` was already used for this `permission_id` (replay).
     DuplicateExecutionV3 = 18,
+    // --- Playbook Stage 3 harness errors — appended, existing discriminants unchanged. ---
+    /// Invalid tranche bounds or `max_util_bps > 10_000`.
+    InvalidHarness = 19,
+    /// Ladder empty, > 4 rungs, or not strictly increasing (or L0 not reachable at 0 runs/age).
+    InvalidLadder = 20,
+    /// Named harness `permission_id` does not exist.
+    UnknownPermissionH = 21,
+    /// Harness permission has been revoked via `revoke_h`.
+    RevokedH = 22,
+    /// Current ledger sequence is at/past `live_until_ledger`.
+    ExpiredH = 23,
+    /// Harness permission is paused (`pause`).
+    PausedH = 24,
+    /// `(permission_id, run_id, step)` was already executed (idempotency guard).
+    DuplicateStepH = 25,
+    /// `amount` outside `[min_tranche, max_tranche]`.
+    TrancheOutOfBoundsH = 26,
+    /// `min_interval_s` cooldown has not elapsed since last `enter`.
+    CooldownActiveH = 27,
+    /// `entered_in_version + amount` exceeds the active ladder rung's cap.
+    LevelCapExceededH = 28,
+    /// `confirmed_spent + amount` exceeds the cross-version `mandate_ceiling`.
+    MandateExceededH = 29,
+    /// `pool_guard.check` rejected or trapped (fail-closed).
+    GuardFailedH = 30,
+    /// Caller is neither owner nor guardian for this action.
+    UnauthorizedH = 31,
+    /// `lower` attempted to raise or keep `max_level_cap` instead of strictly lowering it.
+    InvalidLevelH = 32,
+    /// Reading vault `price_per_share` failed or returned a non-positive value.
+    VaultReadFailedH = 33,
+    /// `HarnessAgentInit.exit_signer` must differ from `signer` for role separation.
+    SameSignerH = 34,
 }

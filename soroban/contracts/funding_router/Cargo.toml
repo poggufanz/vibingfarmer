@@ -11,3 +11,7 @@ soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+agent_account = { path = "../agent_account" }
+autofarm_vault = { path = "../autofarm_vault" }
+pool_guard = { path = "../pool_guard" }
+ed25519-dalek = "2.2.0"

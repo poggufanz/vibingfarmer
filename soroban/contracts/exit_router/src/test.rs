@@ -21,7 +21,9 @@ fn setup() -> Fixture {
     let env = Env::default();
     let owner = Address::generate(&env);
     let admin = Address::generate(&env);
-    let token = env.register_stellar_asset_contract_v2(admin.clone()).address();
+    let token = env
+        .register_stellar_asset_contract_v2(admin.clone())
+        .address();
     let vault = env.register(
         autofarm_vault::AutofarmVault,
         (
@@ -68,14 +70,14 @@ fn agent_with(f: &Fixture, owner: &Address, seed: u8, funded: i128, deposited: i
             BytesN::from_array(&f.env, &[seed; 32]),
             scope,
             None::<Address>,
+            None::<BytesN<32>>,
         ),
     );
     if funded > 0 {
         soroban_sdk::token::StellarAssetClient::new(&f.env, &f.token).mint(&agent, &funded);
     }
     if deposited > 0 {
-        agent_account::vault_client::VaultClient::new(&f.env, &f.vault)
-            .deposit(&agent, &deposited);
+        agent_account::vault_client::VaultClient::new(&f.env, &f.vault).deposit(&agent, &deposited);
     }
     agent
 }
@@ -119,7 +121,10 @@ fn one_owner_auth_sweeps_every_agent() {
     let swept = ExitRouterClient::new(&f.env, &router).sweep(&f.owner, &agents, &f.owner);
 
     // a1 paid the vault's first-deposit dead-shares dust; a2 redeems at par.
-    assert_eq!(swept, vec![&f.env, 60_000_000 - VAULT_DEAD_SHARES, 30_000_000]);
+    assert_eq!(
+        swept,
+        vec![&f.env, 60_000_000 - VAULT_DEAD_SHARES, 30_000_000]
+    );
     assert_eq!(token_client.balance(&a1), 0);
     assert_eq!(token_client.balance(&a2), 0);
     assert_eq!(
@@ -148,7 +153,10 @@ fn a_failing_agent_does_not_abort_the_sweep() {
         "a failed agent reports 0, never blocks its neighbours"
     );
     let token_client = soroban_sdk::token::TokenClient::new(&f.env, &f.token);
-    assert_eq!(token_client.balance(&f.owner), 40_000_000 - VAULT_DEAD_SHARES);
+    assert_eq!(
+        token_client.balance(&f.owner),
+        40_000_000 - VAULT_DEAD_SHARES
+    );
     // The stranger's agent kept every cent: agent_account checks its OWN stored owner, so
     // exit_router grants no authority over an agent the caller does not own.
     assert_eq!(token_client.balance(&theirs), 25_000_000);
@@ -163,8 +171,8 @@ fn a_sweep_that_moves_nothing_errors() {
     let empty = agent_with(&f, &f.owner, 1, 0, 0);
     f.env.mock_all_auths();
 
-    let res = ExitRouterClient::new(&f.env, &router)
-        .try_sweep(&f.owner, &vec![&f.env, empty], &f.owner);
+    let res =
+        ExitRouterClient::new(&f.env, &router).try_sweep(&f.owner, &vec![&f.env, empty], &f.owner);
     assert_eq!(res, Err(Ok(crate::ExitError::NothingSwept)));
 }
 

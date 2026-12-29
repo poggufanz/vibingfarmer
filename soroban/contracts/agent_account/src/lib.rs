@@ -1,7 +1,9 @@
 #![no_std]
 use soroban_sdk::auth::{ContractContext, InvokerContractAuthEntry, SubContractInvocation};
 use soroban_sdk::token::TokenClient;
-use soroban_sdk::{contract, contractevent, contractimpl, vec, Address, BytesN, Env, IntoVal, Symbol};
+use soroban_sdk::{
+    contract, contractevent, contractimpl, vec, Address, BytesN, Env, IntoVal, Symbol,
+};
 
 mod account;
 mod test;
@@ -37,9 +39,7 @@ fn allowance_ttl_ledgers(env: &Env, scope_expiry: u64) -> u32 {
     let now = env.ledger().timestamp();
     let remaining = scope_expiry.saturating_sub(now);
     let needed = u32::try_from(remaining / LEDGER_SECS + BUFFER_LEDGERS).unwrap_or(u32::MAX);
-    needed
-        .max(APPROVE_TTL_LEDGERS)
-        .min(env.storage().max_ttl())
+    needed.max(APPROVE_TTL_LEDGERS).min(env.storage().max_ttl())
 }
 
 /// Constructor vault allowance for the agent's lifetime. Deposit agents
@@ -95,8 +95,9 @@ impl AgentAccount {
     /// scope; `signer` = the ephemeral ed25519 session pubkey the worker signs with.
     /// `router` = the funding_router factory that deployed this agent (`None` for
     /// legacy direct deploys). When set, the session key may additionally authorize
-    /// `pull` or `pull_v3` on that router — funding is bounded by the owner's SEP-41 allowance to
-    /// the router at the token level, never by (nor counted against) the deposit cap.
+    /// `pull`, `pull_v3`, or paired `enter` + `deposit` on that router.
+    /// `exit_signer` (v5) = optional ed25519 exit session pubkey stored from the very
+    /// first grant so exit rules are active immediately (`None` preserves v4 behavior).
     /// The constructor also self-approves the vault for an asset allowance covering
     /// every spending period the scope can still use (see `constructor_allowance`),
     /// so the deployed vault's `transfer_from(spender=vault, from=agent)` works without
@@ -108,12 +109,19 @@ impl AgentAccount {
         signer: BytesN<32>,
         scope: AgentScope,
         router: Option<Address>,
-    ) {
+        exit_signer: Option<BytesN<32>>,
+    ) -> Result<(), AccountError> {
+        if exit_signer.as_ref() == Some(&signer) {
+            return Err(AccountError::SameSigner);
+        }
         env.storage().instance().set(&DataKey::Owner, &owner);
         env.storage().instance().set(&DataKey::Signer, &signer);
         env.storage().instance().set(&DataKey::Scope, &scope);
         if let Some(ref r) = router {
             env.storage().instance().set(&DataKey::Router, r);
+        }
+        if let Some(ref ex) = exit_signer {
+            env.storage().instance().set(&DataKey::ExitSigner, ex);
         }
 
         // Invoker-contract auth: authorize THIS contract's own sub-invocation of token.approve.
@@ -122,8 +130,7 @@ impl AgentAccount {
         // The vault allowance must OUTLAST the scope, or deposits would brick after ~30 days
         // while __check_auth still authorizes them. Cover the scope's lifetime (≈5s/ledger)
         // plus a 1-day buffer, floored at the default 30-day TTL for legacy/short scopes.
-        let expiration_ledger =
-            env.ledger().sequence() + allowance_ttl_ledgers(&env, scope.expiry);
+        let expiration_ledger = env.ledger().sequence() + allowance_ttl_ledgers(&env, scope.expiry);
         let allowance = constructor_allowance(&env, &scope);
         env.authorize_as_current_contract(vec![
             &env,
@@ -148,6 +155,7 @@ impl AgentAccount {
             &allowance,
             &expiration_ledger,
         );
+        Ok(())
     }
 
     pub fn scope_of(env: Env) -> AgentScope {
@@ -275,6 +283,14 @@ impl AgentAccount {
             .get(&DataKey::Owner)
             .ok_or(AccountError::NotInit)?;
         owner.require_auth();
+        let signer: BytesN<32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Signer)
+            .ok_or(AccountError::NotInit)?;
+        if exit_signer == signer {
+            return Err(AccountError::SameSigner);
+        }
         env.storage()
             .instance()
             .set(&DataKey::ExitSigner, &exit_signer);
@@ -297,10 +313,9 @@ impl AgentAccount {
         env.storage().instance().get(&DataKey::Router)
     }
 
-    /// Generation constant (`AGENT_ACCOUNT_GENERATION`) this crate currently builds — 4 adds
-    /// `AgentScope.per_execution_max` on top of the v3 bridge-scope fields. Lets an on-chain
-    /// probe (and the frontend agent-creator manifest) tell fresh generation-4 agents apart from
-    /// the fresh-only V1-V3 ones without guessing from a wasm hash.
+    /// Generation constant (`AGENT_ACCOUNT_GENERATION`) this crate currently builds — 5 adds
+    /// constructor `exit_signer` and strict single-signature `router.enter` + `vault.deposit`
+    /// (+ paired `token.transfer`) auth on top of v4's `per_execution_max`.
     pub fn version(_env: Env) -> u32 {
         AGENT_ACCOUNT_GENERATION
     }
