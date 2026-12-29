@@ -1772,6 +1772,31 @@ describe('assertRelayableTransaction — funding_router Playbook Stage 3 harness
     ).resolves.toBeUndefined()
   })
 
+  it('rejects grant_h agent init missing exit_signer with extra key or exit_signer equal to signer', async () => {
+    const missingExitWithExtra = validAgentInit()
+    delete missingExitWithExtra.exit_signer
+    missingExitWithExtra.unexpected = true
+    await expect(
+      assertRelayableTransaction(
+        depositTx(ROUTER, 'grant_h', [
+          ...grantHArgs.slice(0, 5),
+          { __vec: [missingExitWithExtra] },
+        ]),
+        opts
+      )
+    ).rejects.toThrow(RelayError)
+
+    await expect(
+      assertRelayableTransaction(
+        depositTx(ROUTER, 'grant_h', [
+          ...grantHArgs.slice(0, 5),
+          { __vec: [validAgentInit({ signer: b32(9), exit_signer: b32(9) })] },
+        ]),
+        opts
+      )
+    ).rejects.toThrow(RelayError)
+  })
+
   it('rejects malformed enter, set_playbook, lower, pause, unpause, and revoke_h schemas', async () => {
     const cases = [
       ['enter', enterArgs.slice(0, 5)],

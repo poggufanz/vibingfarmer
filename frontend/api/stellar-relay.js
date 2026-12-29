@@ -101,12 +101,23 @@ function isValidHarnessStruct(harness) {
   return harness.ladder.every(isValidHarnessLadderStep)
 }
 
+function bytesEqual(a, b) {
+  if (a.byteLength !== b.byteLength) return false
+  for (let i = 0; i < a.byteLength; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 function isValidHarnessAgentInit(init) {
+  if (!isPlainObject(init) || Object.keys(init).length !== 11) return false
+  if (!Object.prototype.hasOwnProperty.call(init, 'exit_signer')) return false
+  if (!isBytes32(init.signer)) return false
+  if (init.exit_signer !== null && init.exit_signer !== undefined) {
+    if (!isBytes32(init.exit_signer)) return false
+    if (bytesEqual(init.exit_signer, init.signer)) return false
+  }
   return (
-    isPlainObject(init) &&
-    Object.keys(init).length === 11 &&
-    isBytes32(init.signer) &&
-    (init.exit_signer === null || init.exit_signer === undefined || isBytes32(init.exit_signer)) &&
     isBytes32(init.salt) &&
     isI128(init.cap) &&
     typeof init.token === 'string' &&
