@@ -44,14 +44,41 @@ export function createOverlapGuard() {
   }
 }
 
+export function resolveObservationUrl({ observationUrl = '', apiUrl = '' } = {}) {
+  const explicit = String(observationUrl || '').trim()
+  if (explicit) return explicit
+  const base = String(apiUrl || '').trim()
+  if (!base) return ''
+  return `${base.replace(/\/+$/, '')}/runner/observation`
+}
+
+export function shouldSendBearerForObservation(observationUrl, apiUrl) {
+  if (!observationUrl || !apiUrl) return false
+  try {
+    return new URL(observationUrl).origin === new URL(apiUrl).origin
+  } catch {
+    return false
+  }
+}
+
 export async function fetchLatestObservation(
   url,
-  { fetchImpl = globalThis.fetch, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}
+  {
+    fetchImpl = globalThis.fetch,
+    timeoutMs = DEFAULT_FETCH_TIMEOUT_MS,
+    apiUrl = '',
+    ingestSecret = '',
+  } = {}
 ) {
   if (!url || typeof fetchImpl !== 'function') return null
+  const headers = {}
+  if (ingestSecret && shouldSendBearerForObservation(url, apiUrl)) {
+    headers.Authorization = `Bearer ${ingestSecret}`
+  }
   try {
     const res = await fetchImpl(url, {
       method: 'GET',
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
       signal: AbortSignal.timeout(timeoutMs),
     })
     if (!res || !res.ok) return null
@@ -83,7 +110,10 @@ export async function startRunner(env = process.env) {
     'RUNNER_DAILY_OWNER_TOKEN_QUOTA',
     DEFAULT_DAILY_OWNER_TOKEN_QUOTA
   )
-  const observationUrl = env.RUNNER_OBSERVATION_URL || ''
+  const observationUrl = resolveObservationUrl({
+    observationUrl: env.RUNNER_OBSERVATION_URL,
+    apiUrl,
+  })
 
   const modelAdapter = buildHostModelAdapter({
     url: env.RUNNER_HOST_AI_URL || '',
@@ -118,6 +148,8 @@ export async function startRunner(env = process.env) {
       }
       const rawObservation = await fetchLatestObservation(observationUrl, {
         timeoutMs: fetchTimeoutMs,
+        apiUrl,
+        ingestSecret,
       })
       const tickKey = tickKeyFor(kind, intervalMs, nowMs)
       for (const sub of subscriptions) {
@@ -128,7 +160,7 @@ export async function startRunner(env = process.env) {
             tickKey,
             tickKind: kind,
             rawObservation,
-            history: sub.history !== undefined ? sub.history : undefined,
+            history: sub.history != null ? sub.history : undefined,
             nowMs,
           })
         } catch {
@@ -171,7 +203,12 @@ export async function startRunner(env = process.env) {
     const byId = new Map(subs.map((s) => [s.id, s]))
     await engine.recoverIncompleteRuns({
       subscriptionsById: byId,
-      getObservation: async () => fetchLatestObservation(observationUrl, { timeoutMs: fetchTimeoutMs }),
+      getObservation: async () =>
+        fetchLatestObservation(observationUrl, {
+          timeoutMs: fetchTimeoutMs,
+          apiUrl,
+          ingestSecret,
+        }),
     })
   } catch {
     logger.warn('RECOVERY_DEFERRED', { component: 'runner' })
