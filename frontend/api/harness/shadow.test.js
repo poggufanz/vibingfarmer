@@ -7,7 +7,13 @@ import { signJwt } from '../vf/_jwt.js'
 import harnessRoute from '../harness.js'
 import { createHarnessStore } from './store.js'
 import { handleArenaProve, handlePlaybookCompile } from './handler.js'
+import { floorDivBigInt, handleRunnerObservation } from './shadowHandler.js'
 import { DEFAULT_PLAYBOOK } from '../../src/strategy/playbookDefaults.js'
+import {
+  SOROBAN_ACTIVE_VAULT_ADDRESS,
+  SOROBAN_BLEND_POOL_ADDRESS,
+} from '../../src/stellar/config.js'
+import { normalizeObservation } from '../../../runner/src/decision.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const MIGRATIONS_DIR = join(__dirname, '..', '..', 'migrations')
@@ -1074,6 +1080,404 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         env: { VF_DB: db, VF_JWT_SECRET: JWT_SECRET },
       })
       expect(res.status).toBe(403)
+    } finally {
+      sqlite.close()
+    }
+  })
+
+  it('GET /api/harness/runner/observation enforces runnerAuthGate and handles empty, invalid, BigInt PPS floor, liquidity overflow, and normalizeObservation round-trip', async () => {
+    // Direct floorDivBigInt edge cases (negative fractional must floor toward -Infinity).
+    expect(floorDivBigInt(1n, 10n)).toBe(0n)
+    expect(floorDivBigInt(-1n, 10n)).toBe(-1n)
+    expect(floorDivBigInt(-10n, 10n)).toBe(-1n)
+    expect(floorDivBigInt(-11n, 10n)).toBe(-2n)
+    expect(floorDivBigInt(1n, -10n)).toBe(-1n)
+    expect(floorDivBigInt(-1n, -10n)).toBe(0n)
+
+    const { sqlite, db } = freshDb()
+    try {
+      const insertSql = `INSERT INTO pool_snapshots
+        (network_id, pool_address, vault_address, scheduled_at, observed_at, source,
+         utilization_bps, utilization_reason, free_balance_units, free_balance_decimals,
+         free_balance_reason, pps_units, pps_decimals, pps_reason, ledger_seq, ledger_reason, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      const pool = SOROBAN_BLEND_POOL_ADDRESS
+      const vault = SOROBAN_ACTIVE_VAULT_ADDRESS
+      const baseEnv = {
+        VF_DB: db,
+        HARNESS_RUNNER_INGEST_SECRET: RUNNER_SECRET,
+        AGENT_INDEX_INGEST_SECRET: AGENT_INDEX_SECRET,
+      }
+
+      // 503 when HARNESS_RUNNER_INGEST_SECRET is unset
+      const unsetRes = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runner/observation',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        env: { VF_DB: db, AGENT_INDEX_INGEST_SECRET: AGENT_INDEX_SECRET },
+      })
+      expect(unsetRes.status).toBe(503)
+
+      // 401 when bearer missing, wrong, or using AGENT_INDEX_INGEST_SECRET
+      for (const headers of [
+        {},
+        { Authorization: 'Bearer wrong-secret' },
+        { Authorization: `Bearer ${AGENT_INDEX_SECRET}` },
+      ]) {
+        const unauthRes = await callRoute({
+          method: 'GET',
+          path: '/api/harness/runner/observation',
+          headers,
+          env: baseEnv,
+        })
+        expect(unauthRes.status).toBe(401)
+      }
+
+      // 405 on wrong method
+      const methodRes = await callRoute({
+        method: 'POST',
+        path: '/api/harness/runner/observation',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        env: baseEnv,
+      })
+      expect(methodRes.status).toBe(405)
+
+      const failClosedNews = {
+        status: 'unknown',
+        riskType: 'unknown',
+        severity: 'unknown',
+        turbulence: 'unknown',
+        signals: ['news-unavailable'],
+      }
+
+      // Empty DB -> fail-closed
+      const emptyRes = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runner/observation',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        env: baseEnv,
+      })
+      expect(emptyRes.status).toBe(200)
+      expect(emptyRes.json).toEqual({
+        rpcAvailable: false,
+        evidenceAvailable: false,
+        observedAt: null,
+        evidenceAgeSeconds: null,
+        utilizationBps: null,
+        ppsChangeBps: null,
+        poolLiquidityUnits: null,
+        oracleDivergenceBps: null,
+        news: failClosedNews,
+      })
+      const emptyNorm = normalizeObservation(emptyRes.json, Date.parse('2026-12-29T10:00:00.000Z'))
+      expect(emptyNorm.rpcAvailable).toBe(false)
+      expect(emptyNorm.evidenceAvailable).toBe(false)
+      expect(emptyNorm.news).toEqual(failClosedNews)
+
+      // Snapshot for another pool must be ignored
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          'COTHERPOOL',
+          vault,
+          '2026-12-29T09:59:00.000Z',
+          '2026-12-29T09:59:05.000Z',
+          'keeper-cron',
+          9999,
+          null,
+          '12345',
+          7,
+          null,
+          '100000',
+          7,
+          null,
+          100,
+          null,
+          '2026-12-29T09:59:06.000Z'
+        )
+
+      const store = createHarnessStore(db)
+      const nowMs = Date.parse('2026-12-29T10:01:05.000Z')
+
+      // 1 snapshot -> valid utilization & liquidity, ppsChangeBps null
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T09:45:00.000Z',
+          '2026-12-29T09:45:05.000Z',
+          'keeper-cron',
+          4200,
+          null,
+          String(Number.MAX_SAFE_INTEGER),
+          7,
+          null,
+          '100000',
+          7,
+          null,
+          200,
+          null,
+          '2026-12-29T09:45:06.000Z'
+        )
+      const oneOut = await handleRunnerObservation({
+        secret: RUNNER_SECRET,
+        providedSecret: RUNNER_SECRET,
+        store,
+        now: nowMs,
+      })
+      expect(oneOut.status).toBe(200)
+      expect(oneOut.body).toEqual({
+        rpcAvailable: true,
+        evidenceAvailable: true,
+        observedAt: '2026-12-29T09:45:05.000Z',
+        evidenceAgeSeconds: 960,
+        utilizationBps: 4200,
+        ppsChangeBps: null,
+        poolLiquidityUnits: Number.MAX_SAFE_INTEGER,
+        oracleDivergenceBps: null,
+        news: failClosedNews,
+      })
+
+      // 2nd snapshot: negative fractional PPS change (-1n / 10n -> -1, NOT 0) + safe-int overflow liquidity
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T10:00:00.000Z',
+          '2026-12-29T10:00:05.000Z',
+          'keeper-cron',
+          5100,
+          null,
+          String(BigInt(Number.MAX_SAFE_INTEGER) + 1n),
+          7,
+          null,
+          '99999',
+          7,
+          null,
+          201,
+          null,
+          '2026-12-29T10:00:06.000Z'
+        )
+      const negFloorRes = await callRoute({
+        method: 'GET',
+        path: '/api/harness/runner/observation',
+        headers: { Authorization: `Bearer ${RUNNER_SECRET}` },
+        env: baseEnv,
+      })
+      expect(negFloorRes.status).toBe(200)
+      expect(negFloorRes.json.rpcAvailable).toBe(true)
+      expect(negFloorRes.json.evidenceAvailable).toBe(true)
+      expect(negFloorRes.json.utilizationBps).toBe(5100)
+      expect(negFloorRes.json.ppsChangeBps).toBe(-1)
+      expect(negFloorRes.json.poolLiquidityUnits).toBeNull()
+      expect(negFloorRes.json.oracleDivergenceBps).toBeNull()
+      expect(negFloorRes.json.news).toEqual(failClosedNews)
+
+      // Round-trip directly into runner normalizeObservation
+      const roundTrip = normalizeObservation(negFloorRes.json, nowMs)
+      expect(roundTrip).toEqual({
+        utilizationBps: 5100,
+        oracleDivergenceBps: null,
+        evidenceAgeSeconds: negFloorRes.json.evidenceAgeSeconds,
+        ppsChangeBps: -1,
+        poolLiquidityUnits: null,
+        rpcAvailable: true,
+        evidenceAvailable: true,
+        observedAt: '2026-12-29T10:00:05.000Z',
+        news: failClosedNews,
+      })
+
+      // Positive PPS change floor + future observedAt clamped to 0
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T10:15:00.000Z',
+          '2026-12-29T10:15:05.000Z',
+          'keeper-cron',
+          5300,
+          null,
+          '25000000',
+          7,
+          null,
+          '100020',
+          7,
+          null,
+          202,
+          null,
+          '2026-12-29T10:15:06.000Z'
+        )
+      const posOut = await handleRunnerObservation({
+        secret: RUNNER_SECRET,
+        providedSecret: RUNNER_SECRET,
+        store,
+        now: Date.parse('2026-12-29T10:10:00.000Z'),
+      })
+      // (100020 - 99999) * 10000 / 99999 = 210000 / 99999 = 2 (floor)
+      expect(posOut.body.ppsChangeBps).toBe(2)
+      expect(posOut.body.poolLiquidityUnits).toBe(25_000_000)
+      expect(posOut.body.evidenceAgeSeconds).toBe(0)
+
+      // Different pps_decimals -> ppsChangeBps: null
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T10:30:00.000Z',
+          '2026-12-29T10:30:05.000Z',
+          'keeper-cron',
+          5400,
+          null,
+          '26000000',
+          7,
+          null,
+          '100030',
+          6,
+          null,
+          203,
+          null,
+          '2026-12-29T10:30:06.000Z'
+        )
+      const diffDecOut = await handleRunnerObservation({
+        secret: RUNNER_SECRET,
+        providedSecret: RUNNER_SECRET,
+        store,
+        now: Date.parse('2026-12-29T10:31:05.000Z'),
+      })
+      expect(diffDecOut.body.ppsChangeBps).toBeNull()
+      expect(diffDecOut.body.evidenceAgeSeconds).toBe(60)
+
+      // prev pps_units = 0 -> ppsChangeBps: null
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T10:45:00.000Z',
+          '2026-12-29T10:45:05.000Z',
+          'keeper-cron',
+          5500,
+          null,
+          '27000000',
+          7,
+          null,
+          '0',
+          7,
+          null,
+          204,
+          null,
+          '2026-12-29T10:45:06.000Z'
+        )
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T11:00:00.000Z',
+          '2026-12-29T11:00:05.000Z',
+          'keeper-cron',
+          5600,
+          null,
+          '28000000',
+          7,
+          null,
+          '100000',
+          7,
+          null,
+          205,
+          null,
+          '2026-12-29T11:00:06.000Z'
+        )
+      const zeroPrevOut = await handleRunnerObservation({
+        secret: RUNNER_SECRET,
+        providedSecret: RUNNER_SECRET,
+        store,
+        now: Date.parse('2026-12-29T11:00:15.000Z'),
+      })
+      expect(zeroPrevOut.body.ppsChangeBps).toBeNull()
+      expect(zeroPrevOut.body.utilizationBps).toBe(5600)
+
+      // Latest row utilization_bps = null -> fail-closed (do NOT fall back to older snapshot)
+      sqlite
+        .prepare(insertSql)
+        .run(
+          'stellar-testnet',
+          pool,
+          vault,
+          '2026-12-29T11:15:00.000Z',
+          '2026-12-29T11:15:05.000Z',
+          'keeper-cron',
+          null,
+          'rpc-error',
+          '29000000',
+          7,
+          null,
+          '100010',
+          7,
+          null,
+          206,
+          null,
+          '2026-12-29T11:15:06.000Z'
+        )
+      const nullUtilOut = await handleRunnerObservation({
+        secret: RUNNER_SECRET,
+        providedSecret: RUNNER_SECRET,
+        store,
+        now: Date.parse('2026-12-29T11:15:15.000Z'),
+      })
+      expect(nullUtilOut.body).toEqual({
+        rpcAvailable: false,
+        evidenceAvailable: false,
+        observedAt: '2026-12-29T11:15:05.000Z',
+        evidenceAgeSeconds: 10,
+        utilizationBps: null,
+        ppsChangeBps: null,
+        poolLiquidityUnits: 29_000_000,
+        oracleDivergenceBps: null,
+        news: failClosedNews,
+      })
+
+      // Invalid observed_at string -> fail-closed with evidenceAgeSeconds: null
+      const invalidTimeOut = await handleRunnerObservation({
+        secret: RUNNER_SECRET,
+        providedSecret: RUNNER_SECRET,
+        store: {
+          async getLatestPoolSnapshots() {
+            return [
+              {
+                observed_at: 'not-a-timestamp',
+                utilization_bps: 5000,
+                free_balance_units: '100',
+                pps_units: '100',
+                pps_decimals: 7,
+              },
+            ]
+          },
+        },
+        now: Date.parse('2026-12-29T11:15:15.000Z'),
+      })
+      expect(invalidTimeOut.body).toEqual({
+        rpcAvailable: false,
+        evidenceAvailable: false,
+        observedAt: 'not-a-timestamp',
+        evidenceAgeSeconds: null,
+        utilizationBps: null,
+        ppsChangeBps: null,
+        poolLiquidityUnits: 100,
+        oracleDivergenceBps: null,
+        news: failClosedNews,
+      })
     } finally {
       sqlite.close()
     }

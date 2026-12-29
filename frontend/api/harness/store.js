@@ -147,6 +147,24 @@ export function createHarnessStore(db) {
         .first()
     },
 
+    async getLatestPoolSnapshots({ network, pool, vault, limit = 2 }) {
+      const safeLimit = Math.max(1, Math.min(10, Number.isSafeInteger(limit) ? limit : 2))
+      const res = await db
+        .prepare(
+          `SELECT id, network_id, pool_address, vault_address, scheduled_at, observed_at, source,
+                  utilization_bps, utilization_reason, free_balance_units, free_balance_decimals,
+                  free_balance_reason, pps_units, pps_decimals, pps_reason, ledger_seq,
+                  ledger_reason, created_at
+             FROM pool_snapshots
+            WHERE network_id = ? AND pool_address = ? AND vault_address = ?
+            ORDER BY observed_at DESC, scheduled_at DESC, id DESC
+            LIMIT ?`
+        )
+        .bind(network, pool, vault, safeLimit)
+        .all()
+      return Array.isArray(res?.results) ? res.results : []
+    },
+
     async getMeasurementMetadataById({ owner, arenaId }) {
       // Owner-scoped metadata projection: never selects or parses JSON blobs.
       return db
