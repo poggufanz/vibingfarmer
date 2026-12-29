@@ -110,10 +110,18 @@ AGENT_INDEX_REPORTER_SECRET=
 # Signs read-only owner pagination cursors. Server-only; use at least 32 random bytes.
 AGENT_INDEX_CURSOR_SECRET=
 
-# D1 binding: these routes need the `VF_DB` binding (see wrangler.jsonc) with migrations 0001-0011
+# ─── Shadow runner ingest & subscription feed (read by api/harness.js, checked in
+# api/harness/shadowHandler.js runnerAuthGate) ───
+# Dedicated bearer secret for GET /api/harness/runner/subscriptions and
+# POST /api/harness/runner/ingest. MUST be separate from AGENT_INDEX_INGEST_SECRET.
+# Constant-time compared. Server-only (never VITE_). FAILS CLOSED with 503 when unset.
+# Generate: openssl rand -hex 32
+HARNESS_RUNNER_INGEST_SECRET=
+
+# D1 binding: these routes need the `VF_DB` binding (see wrangler.jsonc) with migrations 0001-0015
 # applied. Migration 0007 adds the immutable membership guard and owner-page index. Migrations 0005
 # (execution receipts) and 0006 (base child intents) are required before a production relayer can
 # boot — see "Release prerequisites" in GETTING_STARTED.md. Migration 0010 adds the
 # vf_cross_rate_limits table (durable per-route limiter). Migration 0011 adds the
-# vf_faucet_daily_spend table (faucet daily cap); run `npx wrangler d1 migrations apply vf-gate --remote`
-# before prod deploy, otherwise the faucet fails closed with 503.
+# vf_faucet_daily_spend table (faucet daily cap). Migration 0015 adds shadow runner tables
+# (harness_shadow_subscriptions, harness_runs, harness_run_events).
