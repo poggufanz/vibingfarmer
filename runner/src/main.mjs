@@ -1,0 +1,150 @@
+// Shadow runner daemon entry point (opt-in compose profile: ["runner"]).
+// Fails fast if any Stellar signing secret env var is present.
+import { createSafeLogger } from './safeLogger.mjs'
+import { runnerPreflight } from './preflight.mjs'
+import { createShadowStore } from './store.mjs'
+import {
+  DEFAULT_DAILY_OWNER_TOKEN_QUOTA,
+  DEFAULT_ENTRY_INTERVAL_MS,
+  DEFAULT_EXIT_INTERVAL_MS,
+  DEFAULT_MODEL_TIMEOUT_MS,
+  buildHostModelAdapter,
+} from './decision.mjs'
+import { createShadowEngine } from './engine.mjs'
+import { fetchActiveSubscriptions, flushOutbox } from './outbox.mjs'
+
+function envInt(name, fallback) {
+  const raw = process.env[name]
+  if (!raw) return fallback
+  const n = Number(raw)
+  return Number.isSafeInteger(n) && n > 0 ? n : fallback
+}
+
+async function fetchLatestObservation(url) {
+  if (!url) return null
+  try {
+    const res = await fetch(url, { method: 'GET' })
+    if (!res.ok) return null
+    return await res.json()
+  } catch {
+    return null
+  }
+}
+
+function tickKeyFor(kind, intervalMs, nowMs) {
+  const bucket = Math.floor(nowMs / intervalMs) * intervalMs
+  return `${kind}:${new Date(bucket).toISOString()}`
+}
+
+export async function startRunner(env = process.env) {
+  const mode = env.NODE_ENV || 'development'
+  const logger = createSafeLogger({ mode })
+  runnerPreflight({ env, mode, logger })
+
+  const dbPath = env.RUNNER_DB_PATH || '/data/runner.db'
+  const apiUrl = env.HARNESS_API_URL || ''
+  const ingestSecret = env.HARNESS_RUNNER_INGEST_SECRET || ''
+  const entryIntervalMs = envInt('RUNNER_ENTRY_INTERVAL_MS', DEFAULT_ENTRY_INTERVAL_MS)
+  const exitIntervalMs = envInt('RUNNER_EXIT_INTERVAL_MS', DEFAULT_EXIT_INTERVAL_MS)
+  const modelTimeoutMs = envInt('RUNNER_MODEL_TIMEOUT_MS', DEFAULT_MODEL_TIMEOUT_MS)
+  const flushIntervalMs = envInt('RUNNER_OUTBOX_FLUSH_INTERVAL_MS', 15_000)
+  const dailyOwnerTokenQuota = envInt(
+    'RUNNER_DAILY_OWNER_TOKEN_QUOTA',
+    DEFAULT_DAILY_OWNER_TOKEN_QUOTA
+  )
+  const observationUrl = env.RUNNER_OBSERVATION_URL || ''
+
+  const modelAdapter = buildHostModelAdapter({
+    url: env.RUNNER_HOST_AI_URL || '',
+    apiKey: env.RUNNER_HOST_AI_KEY || '',
+    model: env.RUNNER_HOST_AI_MODEL || 'deepseek-v4-flash',
+  })
+
+  const store = createShadowStore(dbPath)
+  const engine = createShadowEngine({
+    store,
+    modelAdapter,
+    dailyOwnerTokenQuota,
+    modelTimeoutMs,
+    logger,
+  })
+
+  async function runTickKind(kind, intervalMs) {
+    const nowMs = Date.now()
+    let subscriptions = []
+    try {
+      subscriptions = await fetchActiveSubscriptions({ apiUrl, ingestSecret })
+    } catch {
+      logger.warn('SUBSCRIPTIONS_FETCH_FAILED', { component: 'http', tickKind: kind })
+      return
+    }
+    const rawObservation = await fetchLatestObservation(observationUrl)
+    const tickKey = tickKeyFor(kind, intervalMs, nowMs)
+    for (const sub of subscriptions) {
+      if (sub.status !== 'active') continue
+      try {
+        await engine.executeTick({
+          subscription: sub,
+          tickKey,
+          tickKind: kind,
+          rawObservation,
+          history: sub.history || {},
+          nowMs,
+        })
+      } catch {
+        logger.error('SHADOW_TICK_FAILED', { component: 'runner', tickKind: kind })
+      }
+    }
+  }
+
+  // Recover incomplete runs persisted before a crash/restart.
+  try {
+    const subs = apiUrl && ingestSecret
+      ? await fetchActiveSubscriptions({ apiUrl, ingestSecret })
+      : []
+    const byId = new Map(subs.map((s) => [s.id, s]))
+    await engine.recoverIncompleteRuns({
+      subscriptionsById: byId,
+      getObservation: async () => fetchLatestObservation(observationUrl),
+    })
+  } catch {
+    logger.warn('RECOVERY_DEFERRED', { component: 'runner' })
+  }
+
+  await flushOutbox({ store, apiUrl, ingestSecret, logger })
+
+  const timers = [
+    setInterval(() => runTickKind('exit', exitIntervalMs), exitIntervalMs),
+    setInterval(() => runTickKind('entry', entryIntervalMs), entryIntervalMs),
+    setInterval(() => flushOutbox({ store, apiUrl, ingestSecret, logger }), flushIntervalMs),
+  ]
+
+  logger.info('RUNNER_STARTED', { component: 'runner', action: 'start' })
+
+  const stop = () => {
+    for (const t of timers) clearInterval(t)
+    store.close()
+    logger.info('RUNNER_STOPPED', { component: 'runner', action: 'stop' })
+  }
+  return { stop, store, engine }
+}
+
+const isDirect = import.meta.url === `file://${process.argv[1]}`
+if (isDirect) {
+  startRunner().then(
+    ({ stop }) => {
+      process.once('SIGINT', () => {
+        stop()
+        process.exit(0)
+      })
+      process.once('SIGTERM', () => {
+        stop()
+        process.exit(0)
+      })
+    },
+    (err) => {
+      console.error(JSON.stringify({ level: 'error', code: err?.reasonCode || 'RUNNER_START_FAILED' }))
+      process.exit(1)
+    }
+  )
+}
