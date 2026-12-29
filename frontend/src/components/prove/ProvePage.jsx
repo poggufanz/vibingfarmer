@@ -364,7 +364,12 @@ function ResultSection({ title, result }) {
             ? `${countLabel(losingCases.length, 'losing case')} for the selected option.`
             : 'No losing cases for the selected option.'}
         </p>
-        <div className="prove-table-wrap">
+        <div
+          className="prove-table-wrap"
+          role="region"
+          aria-label={`${title} test cases table`}
+          tabIndex={0}
+        >
           <table className="prove-table">
             <caption>
               Each case shows its source and label, simulated net result, and action agreement

@@ -236,6 +236,23 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
       (el) => el.textContent.trim() === 'Outage'
     )
     const tableWrap = document.querySelector('.prove-table-wrap')
+    const table = tableWrap?.querySelector('.prove-table')
+    const lede = document.querySelector('.prove-plate-lede')
+    const digest = document.querySelector('.prove-digest')
+    const titles = [...document.querySelectorAll('.prove-case-title')]
+    const box = (el) => {
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      const style = getComputedStyle(el)
+      return {
+        left: r.left,
+        right: r.right,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        overflowWrap: style.overflowWrap,
+        wordBreak: style.wordBreak,
+      }
+    }
     return {
       scrollWidth: document.documentElement.scrollWidth,
       innerWidth: window.innerWidth,
@@ -245,8 +262,17 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
       pageClientWidth: pageEl.clientWidth,
       badgeWhiteSpace: badge ? getComputedStyle(badge).whiteSpace : null,
       badgeHeight: badge ? badge.getBoundingClientRect().height : null,
+      tableMinWidth: table ? parseFloat(getComputedStyle(table).minWidth) : null,
+      tableOverflowX: tableWrap ? getComputedStyle(tableWrap).overflowX : null,
+      tableTabIndex: tableWrap ? tableWrap.tabIndex : null,
+      tableAriaLabel: tableWrap ? tableWrap.getAttribute('aria-label') : null,
       tableScrollWidth: tableWrap ? tableWrap.scrollWidth : null,
       tableClientWidth: tableWrap ? tableWrap.clientWidth : null,
+      tableLeft: tableWrap ? tableWrap.getBoundingClientRect().left : null,
+      tableRight: tableWrap ? tableWrap.getBoundingClientRect().right : null,
+      lede: box(lede),
+      digest: box(digest),
+      titles: titles.map(box),
     }
   })
   expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth)
@@ -255,9 +281,59 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   expect(layout.pageScrollWidth).toBeLessThanOrEqual(layout.pageClientWidth)
   expect(layout.badgeWhiteSpace).toBe('nowrap')
   expect(layout.badgeHeight).toBeLessThan(32)
-  if (layout.innerWidth < 600) {
+  expect(layout.tableMinWidth).toBeGreaterThan(0)
+  expect(layout.tableOverflowX).toMatch(/auto|scroll/)
+  expect(layout.tableTabIndex).toBe(0)
+  expect(layout.tableAriaLabel).toMatch(/test cases table/)
+  expect(layout.tableLeft).toBeGreaterThanOrEqual(layout.pageLeft - 1)
+  expect(layout.tableRight).toBeLessThanOrEqual(layout.pageRight + 1)
+  for (const field of [layout.lede, layout.digest, ...layout.titles]) {
+    expect(field).not.toBeNull()
+    expect(field.left).toBeGreaterThanOrEqual(layout.pageLeft - 1)
+    expect(field.right).toBeLessThanOrEqual(layout.pageRight + 1)
+    expect(field.scrollWidth).toBeLessThanOrEqual(field.clientWidth + 1)
+  }
+  if (layout.tableClientWidth < layout.tableMinWidth) {
     expect(layout.tableScrollWidth).toBeGreaterThan(layout.tableClientWidth)
+    const scrolled = await page.evaluate(() => {
+      const tableWrap = document.querySelector('.prove-table-wrap')
+      tableWrap.scrollLeft = tableWrap.scrollWidth
+      const table = tableWrap.querySelector('.prove-table')
+      const headers = table.querySelectorAll('thead th')
+      const firstRowCells = table.querySelectorAll(
+        'tbody tr:first-child td, tbody tr:first-child th'
+      )
+      const lastHeader = headers[headers.length - 1]
+      const lastCell = firstRowCells[firstRowCells.length - 1]
+      const wrapRect = tableWrap.getBoundingClientRect()
+      const headerRect = lastHeader.getBoundingClientRect()
+      const cellRect = lastCell.getBoundingClientRect()
+      return {
+        scrollLeft: tableWrap.scrollLeft,
+        maxScrollLeft: tableWrap.scrollWidth - tableWrap.clientWidth,
+        wrapLeft: wrapRect.left,
+        wrapRight: wrapRect.right,
+        lastHeaderText: lastHeader.textContent.trim(),
+        lastHeaderLeft: headerRect.left,
+        lastHeaderRight: headerRect.right,
+        lastCellText: lastCell.textContent.trim(),
+        lastCellLeft: cellRect.left,
+        lastCellRight: cellRect.right,
+      }
+    })
+    expect(scrolled.scrollLeft).toBeGreaterThan(0)
+    expect(scrolled.scrollLeft).toBeCloseTo(scrolled.maxScrollLeft, 0)
+    expect(scrolled.lastHeaderText).toBe('Status')
+    expect(scrolled.lastHeaderLeft).toBeGreaterThanOrEqual(scrolled.wrapLeft - 1)
+    expect(scrolled.lastHeaderRight).toBeLessThanOrEqual(scrolled.wrapRight + 1)
+    expect(scrolled.lastCellText).toMatch(/Safe|Outage|Not assessed|Lost|Action mismatch/)
+    expect(scrolled.lastCellLeft).toBeGreaterThanOrEqual(scrolled.wrapLeft - 1)
+    expect(scrolled.lastCellRight).toBeLessThanOrEqual(scrolled.wrapRight + 1)
+    await page.evaluate(() => {
+      document.querySelector('.prove-table-wrap').scrollLeft = 0
+    })
   } else {
+    expect(layout.tableClientWidth).toBeGreaterThanOrEqual(layout.tableMinWidth)
     expect(layout.tableScrollWidth).toBeLessThanOrEqual(layout.tableClientWidth)
   }
 
