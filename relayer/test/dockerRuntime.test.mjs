@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   copyFileSync,
+  readdirSync,
+  statSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -15,6 +17,7 @@ import { loadDeploymentFacts } from '../src/deploymentFacts.mjs';
 
 const root = join(import.meta.dirname, '..', '..');
 const dockerfile = readFileSync(join(root, 'relayer', 'Dockerfile'), 'utf8');
+const runnerDockerfile = readFileSync(join(root, 'runner', 'Dockerfile'), 'utf8');
 const keeperDockerfile = readFileSync(join(root, 'keeper', 'Dockerfile'), 'utf8');
 const composeText = readFileSync(join(root, 'deploy', 'docker-compose.yml'), 'utf8');
 const relayerEnvText = readFileSync(join(root, 'deploy', 'relayer.env.example'), 'utf8');
@@ -169,6 +172,16 @@ describe('Task 16 container contract', () => {
     }
     expect(compose.relayer.volumes).toContain('relayer-data:/data');
     expect(compose.cloudflared.command).toContain('${CLOUDFLARED_TUNNEL_TOKEN}');
+  });
+
+  it('root dockerignore permits parsed COPY sources while denying secrets', () => {
+    const lines = readFileSync(join(root, '.dockerignore'), 'utf8').split(/\r?\n/).map((x) => x.trim()).filter((x) => x && !x.startsWith('#'));
+    const sources = (text) => text.split(/\r?\n/).flatMap((line) => { const m = line.match(/^COPY(?:\s+--[^ ]+)*\s+(.+)$/); return m ? m[1].trim().split(/\s+/).slice(0, -1) : []; });
+    const matches = (pattern, path) => { if (pattern.endsWith('/*') && path.startsWith(`${pattern.slice(0, -2)}/`)) return true; return pattern.includes('*') ? new RegExp(`^${pattern.split('*').map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`).test(path) : path === pattern || path.startsWith(`${pattern}/`); };
+    const allowed = (path) => { let included = false; for (const line of lines) { const negated = line.startsWith('!'); const pattern = (negated ? line.slice(1) : line).replace(/^\//, '').replace(/\/$/, ''); if (matches(pattern, path)) included = negated; } return included; };
+    const expanded = [...sources(dockerfile), ...sources(runnerDockerfile)].flatMap((source) => { const absolute = join(root, source); if (!existsSync(absolute) || !statSync(absolute).isDirectory()) return [source.replace(/\*$/, '')]; const child = readdirSync(absolute, { withFileTypes: true }).find((entry) => entry.isFile()); return [source, ...(child ? [join(source, child.name)] : [])]; });
+    for (const source of expanded) expect(allowed(source), source).toBe(true);
+    for (const denied of ['frontend/.env', 'frontend/.env.local', 'frontend/.dev.vars', 'frontend/node_modules/x.js', 'frontend/src/App.jsx', 'relayer/.env', 'relayer/.dev.vars', 'relayer/node_modules/x.js', 'relayer/test/x.mjs', 'runner/.env', 'runner/runner.env', 'runner/node_modules/x.js', 'runner/test/runner.test.mjs', 'deployments/secret.json', 'deploy/.env', 'deploy/relayer.env', 'deploy/runner.env', '.dev.vars']) expect(allowed(denied), denied).toBe(false);
   });
 
   it('root dockerignore whitelists only relayer build inputs and deployment facts', () => {

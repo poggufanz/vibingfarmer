@@ -1,15 +1,33 @@
-# deploy/docker-compose.yml builds the relayer image with `context: ..` (repository root).
-# Whitelist only the relayer build inputs and the two deployment records it copies; never
-# send deploy/.env, .dev.vars, node_modules, tests, or unrelated trees to the daemon/cache.
+# Root context starts denied. Opened folders are immediately denied again so only explicit COPY inputs pass.
 *
 !relayer
-!deployments
 relayer/*
 !relayer/Dockerfile
 !relayer/package.json
 !relayer/package-lock.json
 !relayer/server-runner.mjs
 !relayer/src
+!deployments
 deployments/*
 !deployments/stellar-testnet.json
 !deployments/base-sepolia.json
+!runner
+runner/*
+!runner/Dockerfile
+!runner/package.json
+!runner/package-lock.json
+!runner/src
+!frontend
+frontend/*
+!frontend/package.json
+!frontend/src
+frontend/src/*
+!frontend/src/strategy
+frontend/src/strategy/*
+!frontend/src/strategy/playbookCompiler.js
+!frontend/src/strategy/playbookDefaults.js
+!frontend/src/strategy/arena.js
+!frontend/src/strategy/arenaCases.js
+!frontend/src/strategy/arenaInvariants.js
+!frontend/src/strategy/newsSignal.js
+!frontend/src/strategy/sha256.js
