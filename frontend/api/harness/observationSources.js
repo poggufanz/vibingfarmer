@@ -21,10 +21,10 @@ export async function retryRead(fn, retries = OBSERVATION_RETRY_COUNT) {
 }
 
 
-export function createFetchChainReader({ rpcUrl, pool, vault, oracleAddress, fetchImpl = fetch }) {
+export function createFetchChainReader({ rpcUrl, pool, vault, oracleAddress, fetchImpl = fetch, transportFactory }) {
   let serverPromise
   const server = async () => {
-    if (!serverPromise) serverPromise = rpcUrl ? import('@stellar/stellar-sdk').then(({ rpc }) => new rpc.Server(rpcUrl, { allowHttp: false })) : rpcServer()
+    if (!serverPromise) serverPromise = transportFactory ? transportFactory({ rpcUrl, fetchImpl }) : (rpcUrl ? import('@stellar/stellar-sdk').then(({ rpc }) => new rpc.Server(rpcUrl, { allowHttp: false })) : rpcServer())
     return serverPromise
   }
   return async (name, addresses = {}) => {
@@ -68,8 +68,8 @@ export function oracleDivergenceBps(oracle, reference) { if (!(oracle > 0) || !(
 
 export async function fetchNews({ fetchImpl = fetch, cache, apiKey, now = Date.now(), deadline = Infinity }) {
   const cacheKey = typeof Request !== 'undefined' ? new Request('https://vf-cache.invalid/news-risk-v1') : null
-  if (cache?.match && cacheKey) { try { const hit = await cache.match(cacheKey); if (hit) { const entry = await hit.json(); const ttl = entry.ok ? NEWS_CACHE_TTL_SECONDS : NEWS_FAILURE_TTL_SECONDS; if (Number.isFinite(entry.at) && entry.at <= now && now - entry.at <= ttl * 1000 && entry.value && typeof entry.value === 'object' && (entry.value.status === 'known' || entry.value.status === 'unknown')) return entry.value } } catch {} }
+  if (cache?.match && cacheKey) { try { const hit = await cache.match(cacheKey); if (hit) { const entry = await hit.json(); const ttl = entry.ok ? NEWS_CACHE_TTL_SECONDS : NEWS_FAILURE_TTL_SECONDS; if (Number.isFinite(entry.fetchedAt) && entry.fetchedAt <= now && entry.ttl === ttl && now - entry.fetchedAt <= ttl * 1000 && entry.value && typeof entry.value === 'object' && (entry.value.status === 'known' || entry.value.status === 'unknown')) return entry.value } } catch {} }
   const unknown = { status: 'unknown', riskType: 'unknown', severity: 'unknown', turbulence: 'unknown', signals: ['news-unavailable'] }
   if (!apiKey) return { news: unknown, reason: 'news-unavailable' }
-  try { if (Date.now() >= deadline) throw Error('deadline'); const r = await withTimeout((signal) => fetchImpl('https://api.tavily.com/search', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ api_key: apiKey, query: NEWS_QUERY }) }), 1500); if (!r.ok) throw Error(String(r.status)); const value = typedNewsFromSearchData(await r.json(), { now, source: 'tavily' }); if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: true, at: now, value }), { headers: { 'cache-control': `max-age=${NEWS_CACHE_TTL_SECONDS}` } })); return { news: value, reason: null } } catch { if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: false, at: now, value: unknown }), { headers: { 'cache-control': `max-age=${NEWS_FAILURE_TTL_SECONDS}` } })); return { news: unknown, reason: 'news-unavailable' } }
+  try { if (Date.now() >= deadline) throw Error('deadline'); const r = await withTimeout((signal) => fetchImpl('https://api.tavily.com/search', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ api_key: apiKey, query: NEWS_QUERY }) }), 1500); if (!r.ok) throw Error(String(r.status)); const value = typedNewsFromSearchData(await r.json(), { now, source: 'tavily' }); if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: true, fetchedAt: now, ttl: NEWS_CACHE_TTL_SECONDS, value }), { headers: { 'cache-control': `max-age=${NEWS_CACHE_TTL_SECONDS}` } })); return { news: value, reason: null } } catch { if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: false, fetchedAt: now, ttl: NEWS_FAILURE_TTL_SECONDS, value: unknown }), { headers: { 'cache-control': `max-age=${NEWS_FAILURE_TTL_SECONDS}` } })); return { news: unknown, reason: 'news-unavailable' } }
 }
