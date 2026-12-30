@@ -23,10 +23,15 @@ async function request(fetchImpl, url, body, signal) {
     headers: { 'Content-Type': 'application/json' },
     body,
     signal,
-    redirect: 'error',
+    redirect: 'manual',
   })
-  if (signal.aborted) return null
-  if (!response.ok) return [408, 429, 500, 502, 503, 504].includes(response.status) ? RETRY : null
+  if (signal.aborted || response.status !== 200) {
+    // Release the connection without waiting for a discarded body or retrying a redirect.
+    response.body?.cancel().catch(() => {})
+    return !signal.aborted && [408, 429, 500, 502, 503, 504].includes(response.status)
+      ? RETRY
+      : null
+  }
   const reply = await response.json()
   if (reply?.jsonrpc !== '2.0' || reply.id !== 1) return null
   const { result, error } = reply

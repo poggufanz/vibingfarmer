@@ -35,7 +35,7 @@ function run(
     signal: controller.signal,
     now,
   })
-  return { calls, promise, controller }
+  return { calls, promise, controller, fetchImpl }
 }
 it('simulates four parallel unsigned reads then two SEP-40 reads with exact arguments', async () => {
   const { calls, promise } = run({ lastprice: price(now) })
@@ -145,7 +145,7 @@ it('aborts hanging fetch and body reads without retry', async () => {
   const hang = () => new Promise(() => {})
   const json = vi.fn(hang)
   const { calls, promise, controller } = run({}, (name) =>
-    name === 'balance' ? hang() : { ok: true, json }
+    name === 'balance' ? hang() : { status: 200, ok: true, json }
   )
   await vi.waitFor(() => expect(json).toHaveBeenCalled())
   controller.abort()
@@ -205,3 +205,34 @@ it('rejects a different reserve asset and config masquerading as utilization', a
   }).promise
   expect(result.utilizationBps).toBeNull()
 })
+
+it('uses manual redirects on every RPC request including retries', async () => {
+  const { fetchImpl, promise } = run({}, (_, __, index) =>
+    index === 1 ? new Response(null, { status: 503 }) : undefined
+  )
+  await promise
+  expect(fetchImpl).toHaveBeenCalledTimes(7)
+  for (const [url, init] of fetchImpl.mock.calls) {
+    expect(url).toBe(rpcUrl)
+    expect(init.redirect).toBe('manual')
+  }
+})
+
+it.each([201, 206, 301, 302, 303, 307, 308])(
+  'discards HTTP %i without following or retrying',
+  async (status) => {
+    const responses = []
+    const { fetchImpl, promise } = run({}, () => {
+      const response = new Response('unused', {
+        status,
+        headers: { Location: 'https://other.invalid/' },
+      })
+      responses.push(vi.spyOn(response.body, 'cancel'))
+      return response
+    })
+    expect(await promise).toMatchObject({ utilizationBps: null, oracle: null })
+    expect(fetchImpl).toHaveBeenCalledTimes(4)
+    for (const [url] of fetchImpl.mock.calls) expect(url).toBe(rpcUrl)
+    for (const cancel of responses) expect(cancel).toHaveBeenCalledOnce()
+  }
+)
