@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { oracleDivergenceBps, readChain, referencePrice, retryRead } from './observationSources.js'
+import { createFetchChainReader, oracleDivergenceBps, readChain, referencePrice, retryRead } from './observationSources.js'
 
 describe('live observation sources', () => {
   it('retries transient reads once and runs chain calls in parallel', async () => {
@@ -18,6 +18,11 @@ describe('live observation sources', () => {
 
 it('createFetchChainReader uses injected transport factory and decodes calls', async () => {
   const calls = []
-  const reader = createFetchChainReader({ rpcUrl: 'https://never.invalid', pool: 'POOL', vault: 'VAULT', oracleAddress: 'ORACLE', transportFactory: async () => ({}) })
+  const transportFactory = vi.fn(async ({ rpcUrl, fetchImpl }) => { calls.push({ rpcUrl, fetchImpl }); return { simulateTransaction: vi.fn() } })
+  const reader = createFetchChainReader({ rpcUrl: 'https://never.invalid', pool: 'POOL', vault: 'VAULT', oracleAddress: 'ORACLE', fetchImpl: vi.fn(), transportFactory })
   expect(reader).toBeDefined()
+  expect(transportFactory).not.toHaveBeenCalled()
+  await expect(reader('get_reserve', { pool: 'POOL', vault: 'VAULT' })).rejects.toThrow()
+  expect(transportFactory).toHaveBeenCalledTimes(1)
+  expect(calls[0].rpcUrl).toBe('https://never.invalid')
 })
