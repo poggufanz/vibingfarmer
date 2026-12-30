@@ -695,7 +695,11 @@ export async function handleRunnerObservation({
     const divergence = oracleDivergenceBps(oracle, ref.value)
     const newsResult = await fetchNews({ fetchImpl, cache, apiKey: tavilyApiKey, now })
     const valid = utilization !== null && effectiveObserved !== null
-    return { status: 200, body: { rpcAvailable: Boolean(live), evidenceAvailable: valid, source, observedAt: effectiveObserved, evidenceAgeSeconds, utilizationBps: utilization, ppsChangeBps: live ? null : computePpsChangeBps(latest, prev), poolLiquidityUnits: live?.poolBalance ?? parseSafeNonNegativeInt(latest?.free_balance_units), oracleDivergenceBps: divergence, oracleReason: ref.reason, news: newsResult.news, newsReason: newsResult.reason } }
+    const stale = !live && (evidenceAgeSeconds === null || evidenceAgeSeconds > 900)
+    const newsRisk = newsResult.news?.status === 'known' && newsResult.news.severity === 'high'
+    const action = !valid || stale ? 'evidence_stale' : utilization >= 9500 || (divergence !== null && divergence >= 2500) ? 'exit_all' : newsRisk ? 'hold' : 'act'
+    const status = stale ? 'HELD' : newsRisk ? 'HELD' : 'SHADOW_RECORDED'
+    return { status: 200, body: { rpcAvailable: Boolean(live), evidenceAvailable: valid && !stale, source, observedAt: effectiveObserved, evidenceAgeSeconds, utilizationBps: utilization, ppsChangeBps: live ? null : computePpsChangeBps(latest, prev), poolLiquidityUnits: live?.poolBalance ?? parseSafeNonNegativeInt(latest?.free_balance_units), oracleDivergenceBps: divergence, oracleReason: ref.reason, news: newsResult.news, newsReason: newsResult.reason || (newsResult.news?.status === 'unknown' ? 'news-unavailable' : null), action, status } }
   } catch { return { status: 503, body: { error: 'Harness store unavailable' } } }
 }
 
