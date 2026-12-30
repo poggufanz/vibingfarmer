@@ -136,6 +136,8 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
         providedSecret,
         store,
         tavilyApiKey: req.env?.TAVILY_API_KEY,
+        rpcUrl: req.env?.SOROBAN_RPC_URL,
+        oracleAddress: req.env?.SOROBAN_ORACLE_ADDRESS,
         ...target,
       })
       return json(res, out.status, out.body)

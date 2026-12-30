@@ -7,7 +7,7 @@ import {
   SOROBAN_ACTIVE_VAULT_ADDRESS,
   SOROBAN_BLEND_POOL_ADDRESS,
 } from '../../src/stellar/config.js'
-import { readChain, referencePrice, oracleDivergenceBps, fetchNews } from './observationSources.js'
+import { readChain, referencePrice, oracleDivergenceBps, fetchNews, createFetchChainReader } from './observationSources.js'
 import {
   assessmentCasesFromPrivate,
   parsedMeasurementRow,
@@ -672,7 +672,7 @@ export async function handleRunnerIngest({ secret, providedSecret, body, store }
 export async function handleRunnerObservation({
   secret, providedSecret, store, network = DEFAULT_OBSERVATION_NETWORK,
   pool = SOROBAN_BLEND_POOL_ADDRESS, vault = SOROBAN_ACTIVE_VAULT_ADDRESS,
-  now = Date.now(), chainReader, fetchImpl = fetch, cache, tavilyApiKey,
+  now = Date.now(), chainReader, fetchImpl = fetch, cache, tavilyApiKey, rpcUrl, oracleAddress,
 }) {
   const gate = runnerAuthGate({ secret, providedSecret })
   if (gate) return gate
@@ -683,7 +683,7 @@ export async function handleRunnerObservation({
     const latest = Array.isArray(rows) && rows.length ? rows[0] : null
     const prev = Array.isArray(rows) && rows.length > 1 ? rows[1] : null
     let live = null
-    try { live = await readChain({ chainReader, network, pool, vault }) } catch { live = null }
+    try { live = await readChain({ chainReader: chainReader || createFetchChainReader({ rpcUrl, contractAddress: vault, oracleAddress, fetchImpl }), network, pool, vault }) } catch { live = null }
     const ageOf = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? Math.max(0, Math.floor((now - t) / 1000)) : null }
     const snapshotAge = ageOf(latest?.observed_at)
     const utilization = live?.utilizationBps ?? (Number.isSafeInteger(latest?.utilization_bps) ? latest.utilization_bps : null)

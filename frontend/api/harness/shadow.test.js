@@ -1167,6 +1167,11 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         ppsChangeBps: null,
         poolLiquidityUnits: null,
         oracleDivergenceBps: null,
+        oracleReason: 'oracle-unavailable',
+        source: 'snapshot',
+        newsReason: 'news-unavailable',
+        action: 'evidence_stale',
+        status: 'HELD',
         news: failClosedNews,
       })
       const emptyNorm = normalizeObservation(emptyRes.json, Date.parse('2026-12-29T10:00:00.000Z'))
