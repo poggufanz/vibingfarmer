@@ -54,3 +54,10 @@ describe('news classifier safe terms', () => {
       })
   )
 })
+it.each(['de‑peg', 'de−peg', 'de﹣peg'])('classifies Unicode hyphen %s as depeg', (term) => {
+  expect(classify('USDC ' + term + 's')).toMatchObject({
+    riskType: 'depeg',
+    severity: 'high',
+    turbulence: 'turbulent',
+  })
+})

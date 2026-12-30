@@ -86,7 +86,7 @@ function classifyCorpus(text) {
   let lower = String(text || '').toLowerCase()
   for (const term of SAFE_NEWS_TERMS) lower = lower.split(term).join(' ')
   lower = lower
-    .replace(/de[-–—\s]+peg(?:s|ged)?/g, 'depeg')
+    .replace(/de[-–—‑−﹣\s]+peg(?:s|ged)?/g, 'depeg')
     .replace(/collaps(?:e|ed|ing)/g, 'collapse')
   const turbulent = TURBULENT_KEYWORDS.filter((k) => lower.includes(k))
   const elevated = ELEVATED_KEYWORDS.filter((k) => lower.includes(k))
