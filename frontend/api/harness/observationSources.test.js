@@ -1,6 +1,9 @@
 import { it, expect, vi } from 'vitest'
 import { handleRunnerObservation } from './shadowHandler.js'
-import { OBSERVATION_DEADLINE_MS as budget } from './observationSources.js'
+import {
+  createObservationDeadline,
+  OBSERVATION_DEADLINE_MS as budget,
+} from './observationSources.js'
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const auth = { secret: 'test', providedSecret: 'test', tavilyApiKey: 'test-key' }
@@ -151,4 +154,134 @@ it('lets Pages finish a bounded news refresh without changing the returned evide
   await background
   expect(writes.some((entry) => entry.ttl === 7200)).toBe(true)
   expect(JSON.stringify(result)).toBe(before)
+})
+
+const title = 'PRIVATE_SYNTHETIC_ARTICLE'
+function newsTicks(reply = () => Response.json({ results: [{ title }] })) {
+  const entries = new Map()
+  const cache = {
+    async match(request) {
+      const entry = entries.get(request.url)
+      return entry && Response.json(entry)
+    },
+    async put(request, response) {
+      entries.set(request.url, await response.json())
+    },
+  }
+  const tavily = vi.fn(async (signal) => {
+    await delay(2000)
+    if (signal.aborted) throw new Error('aborted')
+    return reply()
+  })
+  function tick(deadline, poolMs = 0) {
+    const tasks = []
+    const result = handleRunnerObservation({
+      ...auth,
+      deadline,
+      cache,
+      waitUntil: (task) => tasks.push(task),
+      store: { getLatestPoolSnapshots: async () => [] },
+      readPool: async () => {
+        if (poolMs) await delay(poolMs)
+        return live
+      },
+      fetchImpl: async (url, { signal }) =>
+        String(url).includes('tavily') ? tavily(signal) : Response.json({}),
+    })
+    return { result, tasks }
+  }
+  return { tick, tavily, entries }
+}
+
+it.each([0, 50])(
+  'shares a two-second background news refresh across cold ticks %i ms apart',
+  async (gap) => {
+    vi.useFakeTimers()
+    try {
+      const { tick, tavily, entries } = newsTicks()
+      const first = tick()
+      if (gap) await vi.advanceTimersByTimeAsync(gap)
+      const second = tick()
+      await vi.advanceTimersByTimeAsync(0)
+      const cold = await Promise.all([first.result, second.result])
+      for (const result of cold)
+        expect(result.body).toMatchObject({ source: 'live', news: { status: 'unknown' } })
+      const before = JSON.stringify(cold)
+      expect(first.tasks).toHaveLength(1)
+      const finished = vi.fn()
+      const background = Promise.all([...first.tasks, ...second.tasks]).then(finished)
+      await vi.advanceTimersByTimeAsync(1999 - gap)
+      expect(finished).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await background
+      expect(tavily).toHaveBeenCalledOnce()
+      expect([...entries.values()]).toContainEqual(
+        expect.objectContaining({ ttl: 7200, news: expect.objectContaining({ status: 'known' }) })
+      )
+      // Both requests can finish cache reads before the simulated pool RPC.
+      const warm = [tick(undefined, 10), tick(undefined, 10)]
+      await vi.advanceTimersByTimeAsync(10)
+      const results = await Promise.all(warm.map((request) => request.result))
+      await Promise.all(warm.flatMap((request) => request.tasks))
+      expect(results.map((result) => result.body.news.status)).toEqual(['known', 'known'])
+      expect(tavily).toHaveBeenCalledOnce()
+      expect(JSON.stringify(cold)).toBe(before)
+      const exposed = JSON.stringify([results, cold, [...entries]])
+      for (const value of [title, auth.tavilyApiKey]) expect(exposed).not.toContain(value)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
+it.each([200, 503])(
+  'caches unknown news after empty or failed search (%i) for one hour',
+  async (status) => {
+    vi.useFakeTimers()
+    try {
+      const { tick, tavily, entries } = newsTicks(() => Response.json({ results: [] }, { status }))
+      const cold = tick()
+      await vi.advanceTimersByTimeAsync(2000)
+      await Promise.all(cold.tasks)
+      expect([...entries.values()]).toContainEqual(
+        expect.objectContaining({ ttl: 3600, news: expect.objectContaining({ status: 'unknown' }) })
+      )
+      await vi.advanceTimersByTimeAsync(3597999)
+      const warm = tick()
+      await vi.advanceTimersByTimeAsync(0)
+      expect((await warm.result).body.news.status).toBe('unknown')
+      expect(tavily).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1)
+      const expired = tick()
+      await vi.advanceTimersByTimeAsync(2000)
+      await Promise.all([...warm.tasks, ...expired.tasks])
+      expect(tavily).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+)
+
+it('limits background news to the remaining shared budget', async () => {
+  vi.useFakeTimers()
+  try {
+    const { tick, tavily, entries } = newsTicks()
+    const deadline = createObservationDeadline()
+    await vi.advanceTimersByTimeAsync(budget - 500)
+    const cold = tick(deadline)
+    await vi.advanceTimersByTimeAsync(499)
+    expect((await cold.result).body.news.status).toBe('unknown')
+    expect(cold.tasks).toHaveLength(1)
+    const signal = tavily.mock.calls[0][0]
+    expect(signal.aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(signal.aborted).toBe(true)
+    await Promise.all(cold.tasks)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(entries.size).toBe(0)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })
