@@ -1,3 +1,4 @@
+import { typedNewsFromSearchData } from '../../src/strategy/newsSignal.js'
 import { afterEach, expect, it, vi } from 'vitest'
 import { computeDivergenceBps, getReferencePrice, getTypedNews } from './observationExternal.js'
 const now = 1750000000000
@@ -107,16 +108,16 @@ it('I caches only typed news for two hours and rejects poisoned records', async 
   await read(7200000)
   expect(fetchImpl).toHaveBeenCalledTimes(4)
 })
-it('G caches unavailable news for ten minutes and never leaks failures', async () => {
+it('G caches unavailable news for one hour and never leaks failures', async () => {
   const cache = memory(),
     fetchImpl = vi.fn(async () => {
       throw Error('Bearer private-token')
     })
   const read = (offset) => getTypedNews({ now: now + offset, apiKey, fetchImpl, cache })
   expect((await read(0)).news.status).toBe('unknown')
-  await read(599999)
+  await read(3599999)
   expect(fetchImpl).toHaveBeenCalledTimes(1)
-  expect(JSON.stringify([await read(600000), cache.read()])).not.toMatch(/Bearer|private-token/)
+  expect(JSON.stringify([await read(3600000), cache.read()])).not.toMatch(/Bearer|private-token/)
   expect(fetchImpl).toHaveBeenCalledTimes(2)
 })
 it('skips missing credentials and rejects empty or failed news', async () => {
@@ -141,7 +142,7 @@ it('bounds cache, fetch and body stalls independently and launches sources toget
   })
   await vi.advanceTimersByTimeAsync(200)
   expect(fetchImpl).toHaveBeenCalledTimes(3)
-  await vi.advanceTimersByTimeAsync(1500)
+  await vi.advanceTimersByTimeAsync(5200)
   expect((await price).value).toBe(1)
   expect(fetchImpl.mock.calls[0][1].signal.aborted).toBe(true)
   expect((await news).news.status).toBe('unknown')
@@ -175,21 +176,20 @@ it('treats throwing cache operations as misses', async () => {
     reason: null,
   })
   expect(
-    (await getTypedNews({ now, cache, apiKey, fetchImpl: async () => reply({ answer: 'quiet' }) }))
-      .news.status
+    (await getTypedNews({ now, cache, apiKey, fetchImpl: async () => reply(tavily) })).news.status
   ).toBe('known')
 })
 it('never serves stale known news after a failed refresh', async () => {
   const cache = memory()
   const fetchImpl = vi
     .fn()
-    .mockResolvedValueOnce(reply({ answer: 'quiet' }))
+    .mockResolvedValueOnce(reply(tavily))
     .mockResolvedValueOnce(new Response('private-token', { status: 500 }))
   await getTypedNews({ now, cache, apiKey, fetchImpl })
   expect((await getTypedNews({ now: now + 7200000, cache, apiKey, fetchImpl })).news.status).toBe(
     'unknown'
   )
-  expect(cache.read().ttl).toBe(600)
+  expect(cache.read().ttl).toBe(3600)
   expect(cache.read().news.status).toBe('unknown')
 })
 it('cancels stalled price and cache readers even after the stream is locked', async () => {
@@ -288,4 +288,140 @@ it.each([
   ['1.' + '0'.repeat(100), '0', '1', 'reference-unavailable'],
 ])('checks raw CoinGecko %s against both string feeds', async (usd, b, c, reason) => {
   expect((await getReferencePrice({ now, fetchImpl: rawPrices(usd, b, c) })).reason).toBe(reason)
+})
+
+const tavily = {
+  query: 'USDC',
+  answer: null,
+  results: [
+    {
+      title: 'Circle update',
+      content: 'USDC on Stellar',
+      url: 'https://example.org/item',
+      score: 0.9,
+      published_date: 'Mon, 01 Jun 2026 12:00:00 GMT',
+    },
+  ],
+}
+it('bypasses the old cache namespace', async () => {
+  const legacy = memory()
+  const fetchImpl = vi.fn(async () => reply(tavily))
+  await getTypedNews({ now, apiKey, fetchImpl, cache: legacy })
+  const cache = {
+    match: vi.fn(async (key) => (key.url.endsWith('/news') ? reply(legacy.read()) : null)),
+    put: vi.fn(),
+  }
+  await getTypedNews({ now, apiKey, fetchImpl, cache })
+  expect(fetchImpl).toHaveBeenCalledTimes(2)
+})
+it('posts a neutral weekly news search', async () => {
+  const fetchImpl = vi.fn(async () => reply(tavily))
+  await getTypedNews({ now, apiKey, fetchImpl })
+  const [url, init] = fetchImpl.mock.calls[0]
+  expect(url).toBe('https://api.tavily.com/search')
+  expect(init).toMatchObject({
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
+  })
+  const body = JSON.parse(init.body)
+  const { query } = body
+  for (const word of ['USDC', 'Circle', 'Stellar', 'Blend']) expect(query).toContain(word)
+  expect(typedNewsFromSearchData({ results: [{ title: query }] })).toMatchObject({
+    riskType: 'none',
+    severity: 'none',
+    signals: [],
+  })
+  expect(body).toEqual({
+    query,
+    time_range: 'week',
+    filter_by_published_date: true,
+    topic: 'news',
+    search_depth: 'basic',
+    max_results: 5,
+  })
+})
+it.each([[], [null, { title: ' ', content: 3 }], undefined])(
+  'requires usable search results despite an answer (%j)',
+  async (results) => {
+    const cache = memory()
+    const out = await getTypedNews({
+      now,
+      apiKey,
+      cache,
+      fetchImpl: async () => reply({ results, answer: 'private-token depeg' }),
+    })
+    expect(out.news.status).toBe('unknown')
+    expect(cache.read().ttl).toBe(3600)
+  }
+)
+it('aborts stalled Tavily at five seconds independently of price timeouts', async () => {
+  vi.useFakeTimers()
+  const fetchImpl = vi.fn(hang)
+  const pending = getTypedNews({ now, apiKey, fetchImpl })
+  const price = getReferencePrice({ now, fetchImpl })
+  await vi.advanceTimersByTimeAsync(1199)
+  expect(fetchImpl.mock.calls.every(([, init]) => !init.signal.aborted)).toBe(true)
+  await vi.advanceTimersByTimeAsync(1)
+  expect((await price).value).toBeNull()
+  await vi.advanceTimersByTimeAsync(3799)
+  const signal = fetchImpl.mock.calls.find(([url]) => url.includes('tavily'))[1].signal
+  expect(signal.aborted).toBe(false)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(signal.aborted).toBe(true)
+  expect((await pending).news.status).toBe('unknown')
+})
+it('coalesces before delayed cache misses across wrappers and retries after failure TTL', async () => {
+  vi.useFakeTimers()
+  const cache = memory()
+  const fetchImpl = vi.fn(async () => reply(tavily)).mockRejectedValueOnce(Error('offline'))
+  const read = (offset, delay) =>
+    getTypedNews({
+      now: now + offset,
+      apiKey,
+      fetchImpl,
+      cache: {
+        ...cache,
+        match: async (key) => {
+          const hit = await cache.match(key)
+          await new Promise((resolve) => setTimeout(resolve, delay))
+          return hit
+        },
+      },
+    })
+  const ticks = Promise.all([read(0, 40), read(1, 5)])
+  await vi.advanceTimersByTimeAsync(50)
+  expect((await ticks).map((r) => r.news.status)).toEqual(['unknown', 'unknown'])
+  expect(fetchImpl).toHaveBeenCalledTimes(1)
+  const retry = read(3600000, 0)
+  await vi.advanceTimersByTimeAsync(1)
+  expect((await retry).news.status).toBe('known')
+  expect(fetchImpl).toHaveBeenCalledTimes(2)
+})
+it('isolates origins, ignores follower cancellation and releases aborted leaders', async () => {
+  const leader = new AbortController(),
+    follower = new AbortController()
+  const fetchImpl = vi.fn(async () => reply(tavily)).mockImplementationOnce(hang)
+  const read = (signal, origin) => getTypedNews({ now, apiKey, fetchImpl, signal, origin })
+  const first = read(leader.signal)
+  await Promise.resolve()
+  const second = read(follower.signal)
+  await Promise.resolve()
+  follower.abort()
+  expect((await second).news.status).toBe('unknown')
+  expect((await read(undefined, 'https://other.invalid')).news.status).toBe('known')
+  leader.abort()
+  expect((await first).news.status).toBe('unknown')
+  expect((await read()).news.status).toBe('known')
+  expect(fetchImpl).toHaveBeenCalledTimes(3)
+})
+
+it('serves simultaneous warm ticks from independent cache reads', async () => {
+  const cache = memory()
+  const fetchImpl = vi.fn(async () => reply(tavily))
+  const read = () => getTypedNews({ now, apiKey, fetchImpl, cache: { ...cache } })
+  const warm = await read()
+  expect(warm.news.status).toBe('known')
+  expect(await Promise.all([read(), read()])).toEqual([warm, warm])
+  expect(fetchImpl).toHaveBeenCalledOnce()
+  expect(cache.match).toHaveBeenCalledTimes(3)
 })

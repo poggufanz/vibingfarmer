@@ -6,7 +6,10 @@ import {
 
 const PRICE_TTL = 60
 const NEWS_TTL = 7200
-const FAILURE_TTL = 600
+const FAILURE_TTL = 3600
+const NEWS_KEY = 'news-v2'
+// Per-isolate markers only. Never share request-bound I/O between Pages events.
+const refreshingNews = new Set()
 const positive = (n) => Number.isFinite(n) && n > 0
 
 // Provider strings never accept exponents. Only finite JS numbers and the
@@ -118,8 +121,8 @@ async function json(response, signal, reviver) {
   }
 }
 
-function request({ fetchImpl = fetch, signal }, url, init = {}, reviver) {
-  return bounded(signal, 1200, async (local) =>
+function request({ fetchImpl = fetch, signal }, url, { timeoutMs = 1200, ...init } = {}, reviver) {
+  return bounded(signal, timeoutMs, async (local) =>
     json(await fetchImpl(url, { ...init, redirect: 'manual', signal: local }), local, reviver)
   )
 }
@@ -240,25 +243,43 @@ function cachedNews(entry) {
 }
 
 export async function getTypedNews(options) {
+  const { apiKey, signal } = options
+  const unknown = unknownNewsRecord({ now: options.now })
+  if (typeof apiKey !== 'string' || !apiKey.trim() || signal?.aborted) return newsResult(unknown)
+  const marker = key(options, NEWS_KEY).url
+  const leader = !refreshingNews.has(marker)
+  if (leader) refreshingNews.add(marker)
+  try {
+    const cached = cachedNews(await read(options, NEWS_KEY))
+    if (cached) return newsResult(cached)
+    if (!leader) return newsResult(unknown)
+    return await refreshNews(options, unknown)
+  } finally {
+    if (leader) refreshingNews.delete(marker)
+  }
+}
+
+async function refreshNews(options, unknown) {
   const { now, apiKey, signal } = options
-  const unknown = unknownNewsRecord({ now })
-  if (typeof apiKey !== 'string' || !apiKey.trim()) return newsResult(unknown)
-  const cached = cachedNews(await read(options, 'news'))
-  if (cached) return newsResult(cached)
   const data = await request(options, 'https://api.tavily.com/search', {
+    timeoutMs: 5000,
     method: 'POST',
     headers: { Authorization: 'Bearer ' + apiKey, 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      query: 'USDC depeg Stellar Blend Protocol exploits lending market risk',
+      query: 'USDC Circle Stellar Blend Protocol updates',
+      time_range: 'week',
+      filter_by_published_date: true,
+      search_depth: 'basic',
       topic: 'news',
       max_results: 5,
     }),
   })
-  const typed = typedNewsFromSearchData(data, { now })
+  // Require actual article text. A standalone generated answer is not evidence.
+  const typed = typedNewsFromSearchData({ results: data?.results }, { now })
   const news =
     typed.status === 'known' && !signal?.aborted
       ? { ...typed, sources: [], sourceCount: 0 }
       : unknown
-  await write(options, 'news', news.status === 'known' ? NEWS_TTL : FAILURE_TTL, { news })
+  await write(options, NEWS_KEY, news.status === 'known' ? NEWS_TTL : FAILURE_TTL, { news })
   return newsResult(news)
 }
