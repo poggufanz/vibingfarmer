@@ -137,8 +137,13 @@ function relevantArticleText(title, content) {
   // Tavily can join unrelated excerpts. Only a direct mention carries over
   // to the following sentence, and never past a gap or line break.
   for (const chunk of content.split(/\[\.\.\.\]|[\r\n\u2028\u2029]+/)) {
+    if (!RUNNER_NEWS_ENTITY.test(chunk)) continue
+    // “U.S. dollar” stays together, but “in the U.S. Volume rose.” still splits.
+    const sentences = chunk
+      .replace(/\b([A-Za-z]\.[A-Za-z])\.(?=\s+[a-z])/g, '$1')
+      .split(/(?<=[.!?])["'”’)\]]*\s+/)
     let previousMention = false
-    for (const sentence of chunk.split(/(?<=[.!?])["'”’)\]]*\s+/)) {
+    for (const sentence of sentences) {
       const mentionsEntity = RUNNER_NEWS_ENTITY.test(sentence)
       if (mentionsEntity || previousMention) selected.push(sentence)
       previousMention = mentionsEntity

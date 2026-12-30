@@ -141,6 +141,8 @@ describe('runner news relevance', () => {
     ['Attackers steal $20M in USDC from Drift', ''],
     ['Monthly report', 'Circle issued $1.2M. Attackers drained a wallet.'],
     ['Daily report', 'Circle issued $1.2M. Stellar reacted. Attackers drained a wallet.'],
+    ['Currency markets', 'USDC tracks the U.S. dollar. An exploit drained reserves.'],
+    ['Exchange report', 'USDC was stable. A U.S. exchange was hacked.'],
   ])('retains risk from the relevant title or body in "%s"', (title, content) => {
     expect(forRunner({ title, content }, { title: 'Other stablecoin depegged' })).toMatchObject({
       status: 'known',
@@ -173,5 +175,12 @@ describe('runner news relevance', () => {
     expect(forRunner({ content: 'A note on USDC' }, { content: 'Drift hacked.' })).toMatchObject(
       calm
     )
+  })
+
+  it.each([
+    'Stellar expanded in the U.S. Volume grew. Drift hacked.',
+    'Stellar grew. volume rose. drift hacked.',
+  ])('does not carry relevance past a second sentence in "%s"', (content) => {
+    expect(forRunner({ content })).toMatchObject(calm)
   })
 })
