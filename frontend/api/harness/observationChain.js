@@ -11,7 +11,7 @@ import { utilizationBps } from '../../../keeper/src/apr.js'
 import { STELLAR_NETWORK, SOROBAN_BLEND_USDC_ADDRESS as usdc } from '../../src/stellar/config.js'
 
 // Two sequential stages (config -> oracle), each with at most two attempts.
-// Leave room for the handler to use partial results before its 7500 ms deadline.
+// The shared deadline may cut any attempt short, leaving other fields intact.
 const ATTEMPT_MS = 1500
 const RETRY = Symbol('retry')
 const SOURCE = 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF'
@@ -61,16 +61,19 @@ async function attempt(fetchImpl, url, body, signal) {
   const abort = () => controller.abort()
   signal.addEventListener('abort', abort, { once: true })
   const timer = setTimeout(abort, ATTEMPT_MS)
+  let onAbort
   try {
     // Some injected transports ignore abort while consuming the body.
-    const expired = new Promise((resolve) =>
-      controller.signal.addEventListener('abort', () => resolve(RETRY), { once: true })
-    )
+    const expired = new Promise((resolve) => {
+      onAbort = () => resolve(RETRY)
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+    })
     return await Promise.race([expired, request(fetchImpl, url, body, controller.signal)])
   } catch (error) {
     return error instanceof SyntaxError || error?.name === 'AbortError' ? null : RETRY
   } finally {
     clearTimeout(timer)
+    controller.signal.removeEventListener('abort', onAbort)
     signal.removeEventListener('abort', abort)
   }
 }
@@ -159,6 +162,7 @@ export async function readLivePool({ rpcUrl, network, pool, vault, fetchImpl, si
     }
     for (let i = 0; i < 2 && !signal.aborted; i++) {
       const value = await attempt(fetchImpl, rpcUrl, body, signal)
+      if (signal.aborted) return null
       if (value !== RETRY) return value
     }
     return null

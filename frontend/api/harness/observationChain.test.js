@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events'
 import { it, expect, vi } from 'vitest'
 import { nativeToScVal, xdr } from '@stellar/stellar-sdk/base'
 import {
@@ -166,6 +167,8 @@ it('limits a hanging oracle independently of the handler deadline', async () => 
     await vi.runAllTimersAsync()
     expect(await promise).toMatchObject({ utilizationBps: 4999, oracle: null })
     expect(controller.signal.aborted).toBe(false)
+    expect(getEventListeners(controller.signal, 'abort')).toHaveLength(0)
+    for (const call of calls) expect(getEventListeners(call.at(-1), 'abort')).toHaveLength(0)
     expect(calls.filter(([name]) => name === 'lastprice')).toHaveLength(2)
   } finally {
     vi.useRealTimers()

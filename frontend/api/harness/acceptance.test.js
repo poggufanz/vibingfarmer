@@ -383,3 +383,99 @@ it('GET runs unsigned XDR simulations and preserves atomic PPS precision through
   for (const value of [secret, apiKey, raw, rpc])
     expect(JSON.stringify([body, run, p.entries])).not.toContain(value)
 })
+
+it.each([
+  'lastprice',
+  'decimals',
+  'get_config',
+  'balance',
+  'price_per_share',
+  'get_reserve',
+  'D1',
+  'cache',
+  'prices',
+])('Pages keeps completed reserve evidence when %s stalls', async (stalled) => {
+  const { createChainFixture, reserve, int } = await import('./observationChain.fixture.js')
+  vi.useFakeTimers({ now })
+  const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const late = Promise.withResolvers()
+  const { calls, fetchImpl } = createChainFixture({
+    now,
+    overrides: {
+      get_reserve: reserve({ b_supply: int(100n), d_supply: int(190n) }),
+      balance: int(42n),
+      price_per_share: int(10000000n),
+    },
+    intercept: (method) => (method === stalled ? late.promise : undefined),
+  })
+  const p = pages({
+    limit: () => delay(5000),
+    rows:
+      stalled === 'D1'
+        ? pending
+        : async () => [
+            {
+              observed_at: iso(1200),
+              utilization_bps: 5000,
+              pps_units: '10000000',
+              pps_decimals: 7,
+            },
+          ],
+    fetchImpl: async (url, init) => {
+      if (url === rpc) {
+        await delay(10)
+        return fetchImpl(url, init)
+      }
+      if (url.includes('tavily')) return Response.json({ results: [{ title: 'calm' }] })
+      if (stalled === 'prices') return pending()
+      return Response.json({
+        'usd-coin': { usd: 1 },
+        error: [],
+        result: { USDCUSD: { c: ['1'] } },
+        data: { base: 'USDC', currency: 'USD', amount: '1' },
+      })
+    },
+  })
+  if (stalled === 'cache') p.cache.match.mockImplementation(pending)
+  const done = vi.fn()
+  p.response.then(done)
+  await vi.advanceTimersByTimeAsync(7500)
+  expect(done).toHaveBeenCalledOnce()
+  const res = await p.response
+  expect(res.status).toBe(200)
+  const body = await res.json()
+  const run = await decide(body)
+  if (stalled === 'get_reserve') {
+    expect(body).toMatchObject({
+      source: 'snapshot',
+      observedAt: iso(1200),
+      evidenceAgeSeconds: 1207,
+      oracleDivergenceBps: null,
+    })
+    expect(run.reason_code).toBe('evidence_stale')
+  } else {
+    expect(run.action, run.reason_code).toBe('exit_all')
+    expect(body).toMatchObject({
+      source: 'live',
+      observedAt: iso(-5),
+      utilizationBps: 9500,
+      poolLiquidityUnits: stalled === 'balance' ? null : 42,
+      ppsChangeBps: ['price_per_share', 'D1'].includes(stalled) ? null : 0,
+      oracleDivergenceBps: ['balance', 'price_per_share', 'D1', 'cache'].includes(stalled)
+        ? 0
+        : null,
+    })
+    if (['lastprice', 'decimals', 'get_config'].includes(stalled))
+      expect(body.oracleReason).toBe('oracle-unavailable')
+  }
+  const attempts = calls.filter(([method]) => method === stalled)
+  if (!['D1', 'prices', 'cache'].includes(stalled)) {
+    expect(attempts).toHaveLength(2)
+    for (const call of attempts) expect(call.at(-1).aborted).toBe(true)
+  }
+  const count = calls.length
+  late.resolve(new Response(null, { status: 503 }))
+  await vi.advanceTimersByTimeAsync(3000)
+  expect(calls).toHaveLength(count)
+  expect(vi.getTimerCount()).toBe(0)
+})

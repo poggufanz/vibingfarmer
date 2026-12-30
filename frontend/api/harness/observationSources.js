@@ -55,8 +55,12 @@ export async function collectObservation({
     const snapshots = bounded(() =>
       store.getLatestPoolSnapshots({ network, pool, vault, limit: 2, signal, observedAt })
     ).catch(() => null)
-    const chain = bounded(() =>
-      readPool({ rpcUrl, network, pool, vault, fetchImpl, signal, now })
+    const poolOptions = { rpcUrl, network, pool, vault, fetchImpl, signal, now }
+    // Native RPC attempts race the shared signal individually. Racing the aggregate
+    // would discard completed fields while aborted attempts settle to null.
+    // Custom readers may ignore cancellation and still need an outer bound.
+    const chain = (
+      readPool === readLivePool ? readLivePool(poolOptions) : bounded(() => readPool(poolOptions))
     ).catch(() => null)
     const prices = bounded(() => getReferencePrice(shared)).catch(() => null)
     let news = null
