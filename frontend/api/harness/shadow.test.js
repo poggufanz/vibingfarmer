@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
+vi.mock('./observationChain.js', () => ({ readLivePool: async () => null }))
+vi.mock('./observationExternal.js', () => ({
+  getReferencePrice: async () => null,
+  getTypedNews: async () => null,
+  computeDivergenceBps: vi.fn(),
+}))
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1231,6 +1237,9 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         ppsChangeBps: null,
         poolLiquidityUnits: null,
         oracleDivergenceBps: null,
+        source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
         news: failClosedNews,
       })
       const emptyNorm = normalizeObservation(emptyRes.json, Date.parse('2026-12-29T10:00:00.000Z'))
@@ -1302,6 +1311,9 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         ppsChangeBps: null,
         poolLiquidityUnits: Number.MAX_SAFE_INTEGER,
         oracleDivergenceBps: null,
+        source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
         news: failClosedNews,
       })
 
@@ -1356,7 +1368,7 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         news: failClosedNews,
       })
 
-      // Positive PPS change floor + future observedAt clamped to 0
+      // Ignore the future row until its observation time, then check positive PPS floor.
       sqlite
         .prepare(insertSql)
         .run(
@@ -1378,11 +1390,22 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
           null,
           '2026-12-29T10:15:06.000Z'
         )
-      const posOut = await handleRunnerObservation({
+      const before = await handleRunnerObservation({
         secret: RUNNER_SECRET,
         providedSecret: RUNNER_SECRET,
         store,
         now: Date.parse('2026-12-29T10:10:00.000Z'),
+      })
+      expect(before.body).toMatchObject({
+        observedAt: '2026-12-29T10:00:05.000Z',
+        evidenceAgeSeconds: 595,
+        ppsChangeBps: null,
+      })
+      const posOut = await handleRunnerObservation({
+        secret: RUNNER_SECRET,
+        providedSecret: RUNNER_SECRET,
+        store,
+        now: Date.parse('2026-12-29T10:15:05.000Z'),
       })
       // (100020 - 99999) * 10000 / 99999 = 210000 / 99999 = 2 (floor)
       expect(posOut.body.ppsChangeBps).toBe(2)
@@ -1509,6 +1532,9 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         ppsChangeBps: null,
         poolLiquidityUnits: 29_000_000,
         oracleDivergenceBps: null,
+        source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
         news: failClosedNews,
       })
 
@@ -1540,6 +1566,9 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         ppsChangeBps: null,
         poolLiquidityUnits: 100,
         oracleDivergenceBps: null,
+        source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
         news: failClosedNews,
       })
     } finally {
