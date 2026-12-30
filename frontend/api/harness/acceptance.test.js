@@ -16,3 +16,21 @@ describe('observation acceptance A-I',()=>{
  it('H auth before dependencies',async()=>{const c=chain();const f=fetcher();const b=await handleRunnerObservation({secret:'s',providedSecret:'bad',store:store(snap(1)),chainReader:c,fetchImpl:f});expect(b.status).toBe(401);expect(c).not.toHaveBeenCalled();expect(f).not.toHaveBeenCalled()})
  it('I output excludes credentials and raw news',async()=>{const b=(await run(snap(1,100),chain(true,100),fetcher())).body;expect(JSON.stringify(b)).not.toContain('markets calm');expect(JSON.stringify(b)).not.toContain('markets calm')})
 })
+
+describe('production validation and deadline boundaries', () => {
+  it('malformed live payload falls back to snapshot', async () => {
+    const bad = vi.fn(async n => n === 'get_config' ? { utilizationBps: 5000 } : n === 'oracleLastPrice' ? { value: -1, timestamp: new Date().toISOString() } : {})
+    const b = (await run(snap(10, 4000), bad)).body
+    expect(b.source).toBe('snapshot')
+  })
+  it('invalid utilization does not drive a decision', async () => {
+    const bad = chain(true, 20000)
+    const b = (await run(snap(10, 4000), bad)).body
+    expect(b.utilizationBps).toBeNull()
+    expect(b.action).toBe('evidence_stale')
+  })
+  it('slow dependencies respect deadline', async () => {
+    const slow = vi.fn(() => new Promise(resolve => setTimeout(() => resolve({ utilizationBps: 100 }), 3000)))
+    const started = Date.now(); const b = await run(snap(10, 100), slow); expect(Date.now() - started).toBeLessThan(2800); expect(b.body.source).toBe('snapshot')
+  })
+})

@@ -699,6 +699,12 @@ export async function handleRunnerObservation({
       const valid = Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && Number.isFinite(oracleValue) && oracleValue > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && Number.isFinite(oracleAt) && oracleAge <= 600 && oracleAge >= -60 && live.pps != null && live.poolBalance != null
       if (!valid) live = null
     }
+    if (live) {
+      const ov = Number(live.oraclePrice?.value ?? live.oraclePrice)
+      const ot = Date.parse(live.oraclePrice?.timestamp || '')
+      const age = Number.isFinite(ot) ? (now - ot) / 1000 : Infinity
+      if (!(Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && ov > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && age <= 600 && age >= -60 && live.pps != null && live.poolBalance != null)) live = null
+    }
     const ref = live?.oraclePrice ? await referencePrice({ fetchImpl, cache, now, deadline }) : { value: null, reason: 'oracle-unavailable' }
     const oracle = live?.oraclePrice == null ? null : Number(live.oraclePrice?.value ?? live.oraclePrice)
     const divergence = oracleDivergenceBps(oracle, ref.value)
