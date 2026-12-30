@@ -61,3 +61,19 @@ it.each(['de‑peg', 'de−peg', 'de﹣peg'])('classifies Unicode hyphen %s as d
     turbulence: 'turbulent',
   })
 })
+it.each(['the USDe pegged token grows', 'code pegged to USD', 'side pegs'])(
+  'does not classify embedded peg %s as depeg',
+  (term) => {
+    expect(classify(term)).toMatchObject({ riskType: 'none', severity: 'none', turbulence: 'calm' })
+  }
+)
+it.each(['USDC de-pegs', 'de‑pegged', 'USDC de pegged', '(de-peg)', 'usdc-de-peg'])(
+  'keeps valid depeg %s',
+  (term) => {
+    expect(classify(term)).toMatchObject({
+      riskType: 'depeg',
+      severity: 'high',
+      turbulence: 'turbulent',
+    })
+  }
+)
