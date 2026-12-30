@@ -1,7 +1,8 @@
 import { typedNewsFromSearchData } from '../../src/strategy/newsSignal.js'
 import { readContract, rpcServer } from '../../src/stellar/client.js'
 
-export const OBSERVATION_TIMEOUT_MS = 2500
+export const OBSERVATION_TIMEOUT_MS = 1500
+export const OBSERVATION_DEADLINE_MS = 2200
 export const OBSERVATION_RETRY_COUNT = 1
 export const ORACLE_MAX_AGE_SECONDS = 600
 export const ORACLE_MAX_FUTURE_SECONDS = 60
@@ -34,10 +35,10 @@ export function createFetchChainReader({ rpcUrl, pool, vault, oracleAddress, fet
     return value
   }
 }
-export async function readChain({ chainReader, network, pool, vault }) {
+export async function readChain({ chainReader, network, pool, vault, deadlineMs = OBSERVATION_DEADLINE_MS }) {
   if (!chainReader) throw new Error('chain reader unavailable')
   const calls = ['get_reserve', 'poolBalance', 'price_per_share', 'get_config', 'oracleLastPrice', 'oracleDecimals']
-  const values = await Promise.all(calls.map((name) => retryRead(() => chainReader(name, { network, pool, vault }))))
+  const values = await Promise.race([Promise.all(calls.map((name) => retryRead(() => chainReader(name, { network, pool, vault })))), new Promise((_, reject) => setTimeout(() => reject(new Error('observation deadline')), deadlineMs))])
   const [reserve, poolBalance, pps, config, oraclePrice, oracleDecimals] = values
   const utilizationBps = Number.isSafeInteger(config?.utilizationBps) ? config.utilizationBps :
     Number.isSafeInteger(reserve?.utilizationBps) ? reserve.utilizationBps : null

@@ -686,7 +686,8 @@ export async function handleRunnerObservation({
     try { live = await readChain({ chainReader: chainReader || (rpcUrl ? createFetchChainReader({ rpcUrl, contractAddress: vault, oracleAddress, fetchImpl }) : null), network, pool, vault }) } catch { live = null }
     const ageOf = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? Math.max(0, Math.floor((now - t) / 1000)) : null }
     const snapshotAge = ageOf(latest?.observed_at)
-    const utilization = live?.utilizationBps ?? (Number.isSafeInteger(latest?.utilization_bps) ? latest.utilization_bps : null)
+    const rawUtilization = live?.utilizationBps ?? (Number.isSafeInteger(latest?.utilization_bps) ? latest.utilization_bps : null)
+    const utilization = Number.isInteger(rawUtilization) && rawUtilization >= 0 && rawUtilization <= 10000 ? rawUtilization : null
     const source = live ? 'live' : 'snapshot'
     const effectiveObserved = live ? observedAt : (latest?.observed_at || null)
     const evidenceAgeSeconds = live ? 0 : snapshotAge
@@ -695,7 +696,9 @@ export async function handleRunnerObservation({
     const divergence = oracleDivergenceBps(oracle, ref.value)
     const newsResult = await fetchNews({ fetchImpl, cache, apiKey: tavilyApiKey, now })
     const valid = utilization !== null && effectiveObserved !== null
-    const stale = !live && (evidenceAgeSeconds === null || evidenceAgeSeconds > 900)
+    const snapshotMs = Date.parse(latest?.observed_at || '')
+    const futureInvalid = !live && Number.isFinite(snapshotMs) && snapshotMs - now > 60_000
+    const stale = !live && (futureInvalid || evidenceAgeSeconds === null || evidenceAgeSeconds > 900)
     const newsRisk = newsResult.news?.status === 'known' && newsResult.news.severity === 'high'
     const action = !valid || stale ? 'evidence_stale' : utilization >= 9500 || (divergence !== null && divergence >= 2500) ? 'exit_all' : newsRisk ? 'hold' : 'act'
     const status = stale ? 'HELD' : newsRisk ? 'HELD' : 'SHADOW_RECORDED'
