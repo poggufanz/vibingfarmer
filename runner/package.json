@@ -10,5 +10,8 @@
   },
   "devDependencies": {
     "vitest": "4.1.10"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "16.4.1"
   }
 }

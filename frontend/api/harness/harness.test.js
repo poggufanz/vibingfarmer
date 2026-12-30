@@ -1954,12 +1954,12 @@ describe('D1 additive migration 0014, constraints, rollback, race, and corrupt r
     for (const name of names) sqlite.exec(readFileSync(join(MIGRATIONS_DIR, name), 'utf8'))
   }
 
-  it('applies the clean 0001..0015 chain with one canonical arena_results table and constraints', () => {
+  it('applies the clean 0001..0016 chain with one canonical arena_results table and constraints', () => {
     const sqlite = new DatabaseSync(':memory:')
     try {
       applyMigrationFiles(sqlite, ALL_MIGRATIONS)
       expect(ALL_MIGRATIONS.map((n) => n.slice(0, 4))).toEqual(
-        Array.from({ length: 15 }, (_, i) => String(i + 1).padStart(4, '0'))
+        Array.from({ length: 16 }, (_, i) => String(i + 1).padStart(4, '0'))
       )
       for (const table of [
         'playbook_versions',

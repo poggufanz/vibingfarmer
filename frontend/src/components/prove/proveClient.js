@@ -81,7 +81,28 @@ export async function readShadowRun(jwt, runId) {
   })
 }
 
+function live(jwt, path, body) {
+  return jfetch(BASE + path, {
+    headers: authed(jwt),
+    ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
+  })
+}
 export const defaultProveApi = {
+  issueSigners: (jwt, body) => live(jwt, '/signers', body),
+  registerGrant: (jwt, body) => live(jwt, '/grants', body),
+  listGrants: (jwt) => live(jwt, '/grants'),
+  checkPlaybook: (jwt, id, { playbook_digest, mode }) =>
+    jfetch(
+      `${BASE}/grants/${encodeURIComponent(id)}/playbook-eligibility?${new URLSearchParams({ playbook_digest, mode })}`,
+      {
+        headers: { Authorization: `Bearer ${jwt}` },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(10000),
+      }
+    ),
+  syncAction: (jwt, id, body) =>
+    live(jwt, '/grants/' + encodeURIComponent(id) + '/sync-action', body),
   signIn: signInForProve,
   compile: compileDraft,
   prove: provePlaybook,

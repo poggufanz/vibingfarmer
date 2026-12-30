@@ -13,3 +13,26 @@ relayer/*
 deployments/*
 !deployments/stellar-testnet.json
 !deployments/base-sepolia.json
+
+# Runner image inputs only.
+!runner
+runner/*
+!runner/Dockerfile
+!runner/package.json
+!runner/package-lock.json
+!runner/src
+!frontend
+frontend/*
+!frontend/package.json
+!frontend/src
+frontend/src/*
+!frontend/src/strategy
+frontend/src/strategy/*
+!frontend/src/strategy/playbookCompiler.js
+!frontend/src/strategy/playbookDefaults.js
+!frontend/src/strategy/arena.js
+!frontend/src/strategy/arenaCases.js
+!frontend/src/strategy/arenaInvariants.js
+!frontend/src/strategy/newsSignal.js
+!frontend/src/strategy/sha256.js
+!frontend/src/strategy/liveLimits.js

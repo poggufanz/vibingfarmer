@@ -6,6 +6,7 @@ import { useRef, useState } from 'react'
 import { DEFAULT_PLAYBOOK } from '../../strategy/playbookDefaults.js'
 import { connectWallet } from '../../developers/walletSign.js'
 import { defaultProveApi } from './proveClient.js'
+import { LivePanel } from './LivePanel.jsx'
 import './prove.css'
 
 const defaultWallet = {
@@ -957,7 +958,7 @@ export function ProvePage({
       if (runSeqRef.current !== runId) return
       const model = await api.prove(jwt, compiled.digest, 'with-model')
       if (runSeqRef.current !== runId) return
-      setOutput({ compiled, rules, model })
+      setOutput({ compiled, rules, model, playbook: parsed })
       await refreshShadow(jwt, runId)
     } catch (err) {
       if (runSeqRef.current !== runId) return
@@ -1053,6 +1054,13 @@ export function ProvePage({
         ) : null}
       </section>
 
+      <LivePanel
+        key={verifiedAccount}
+        api={api}
+        owner={verifiedAccount}
+        jwt={jwtToken}
+        output={output}
+      />
       {output ? (
         <>
           <ResultSection title="Rules-only" result={output.rules} />

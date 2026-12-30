@@ -207,7 +207,7 @@ function formatRunEvent(row) {
   }
 }
 
-async function verifyPlaybookEligibleForShadow({ store, owner, digest, mode }) {
+export async function verifyPlaybookEligibleForShadow({ store, owner, digest, mode }) {
   const approved = await store.isPlaybookApprovedForMode({ owner, digest, mode })
   if (approved) return null
 

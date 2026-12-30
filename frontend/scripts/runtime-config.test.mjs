@@ -221,10 +221,10 @@ describe('runtime commands and Wrangler bindings', () => {
 })
 
 describe('ordered migrations', () => {
-  it('requires contiguous 0001 through 0015 and applies the real chain', () => {
+  it('requires contiguous 0001 through 0016 and applies the real chain', () => {
     const files = migrationFiles()
     const numbers = files.map((name) => Number(name.slice(0, 4)))
-    expect(numbers).toEqual(Array.from({ length: 15 }, (_, index) => index + 1))
+    expect(numbers).toEqual(Array.from({ length: 16 }, (_, index) => index + 1))
     const db = new DatabaseSync(':memory:')
     apply(db, files)
     const row = db
@@ -239,8 +239,8 @@ describe('ordered migrations', () => {
     expect(
       db.prepare("SELECT name FROM sqlite_master WHERE name = 'vault_position_events'").get()
     ).toBeTruthy()
-    // 0013 (pool snapshots), 0014 (playbook/arena), and 0015 (shadow runner) apply
-    // additively in the same chain.
+    // 0013 (pool snapshots), 0014 (playbook/arena), 0015 (shadow runner) and
+    // 0016 (testnet grants and live runs) apply additively.
     for (const table of [
       'pool_snapshots',
       'playbook_versions',
@@ -251,9 +251,14 @@ describe('ordered migrations', () => {
       'harness_shadow_subscriptions',
       'harness_runs',
       'harness_run_events',
+      'harness_signer_sets',
+      'harness_grants',
+      'harness_grant_actions',
+      'harness_live_runs',
+      'harness_live_run_events',
     ]) {
       expect(
-        db.prepare('SELECT name FROM sqlite_master WHERE name = ?').get(table),
+        db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table),
         table
       ).toBeTruthy()
     }

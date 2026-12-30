@@ -142,9 +142,11 @@ describe('ProvePage real walletSign boundary and busy handling', () => {
       <ProvePage wallet={wallet} api={api} initialPlaybook={DEFAULT_PLAYBOOK} />
     )
     fireEvent.click(screen.getByRole('button', { name: 'Run proof' }))
-    await waitFor(() => expect(screen.getByRole('button').textContent).toBe('Running...'))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Running...' }).textContent).toBe('Running...')
+    )
     fireEvent.change(screen.getByLabelText('Playbook JSON'), { target: { value: '{bad' } })
-    fireEvent.click(screen.getByRole('button'))
+    fireEvent.click(screen.getByRole('button', { name: 'Running...' }))
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/invalid/i))
     expect(container.querySelector('button.pc-button--primary').textContent).toBe('Run proof')
     resolveConnect({ address: 'GOWNER123', signChallenge: vi.fn() })

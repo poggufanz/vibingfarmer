@@ -1,7 +1,7 @@
-// Shadow runner fail-fast preflight.
-// Hard security boundary: the shadow runner must NEVER hold Stellar signing keys,
-// session signers, relayer secrets, or user BYOK AI keys. Startup fails immediately
-// if any forbidden env variable or Stellar secret seed value is detected.
+import { parseSecretKeyring } from '../../relayer/src/secretEnvelope.mjs'
+
+// Both modes reject raw Stellar seeds and user credentials.
+// Only testnet mode accepts the session keyring and enables signing.
 
 const STELLAR_SECRET_SEED_RE = /^S[A-Z2-7]{55}$/
 const FORBIDDEN_KEY_PATTERNS = [
@@ -34,7 +34,11 @@ export function detectForbiddenEnv(env = process.env) {
   for (const key of Object.keys(env)) {
     const raw = env[key]
     if (!hasValue(raw)) continue
-    if (FORBIDDEN_KEY_PATTERNS.some((re) => re.test(key))) {
+    if (
+      (/^RUNNER_SESSION_KEY_ENCRYPTION_KEYS$/i.test(key) && env.RUNNER_MODE !== 'testnet') ||
+      (env.RUNNER_MODE === 'testnet' && /^(RELAYER|KEEPER|USER)_/i.test(key)) ||
+      FORBIDDEN_KEY_PATTERNS.some((re) => re.test(key))
+    ) {
       violations.push({ key, reason: 'FORBIDDEN_SIGNER_ENV_VAR' })
       continue
     }
@@ -64,6 +68,34 @@ export function runnerPreflight({
       count: forbidden.length,
     })
     throw new RunnerPreflightError(reasonCode)
+  }
+
+  const runnerMode = env.RUNNER_MODE ?? 'shadow'
+  if (!['shadow', 'testnet'].includes(runnerMode))
+    throw new RunnerPreflightError('INVALID_RUNNER_MODE')
+  if (runnerMode === 'testnet') {
+    const testnet = 'Test SDF Network ; September 2015'
+    if (
+      env.STELLAR_NETWORK_ID !== 'stellar-testnet' ||
+      (env.STELLAR_NETWORK !== undefined && env.STELLAR_NETWORK !== 'testnet') ||
+      [env.NETWORK_PASSPHRASE, env.STELLAR_NETWORK_PASSPHRASE].some(
+        (v) => v !== undefined && v !== testnet
+      )
+    ) {
+      throw new RunnerPreflightError('TESTNET_REQUIRED')
+    }
+    try {
+      parseSecretKeyring(env.RUNNER_SESSION_KEY_ENCRYPTION_KEYS)
+    } catch {
+      throw new RunnerPreflightError('INVALID_RUNNER_KEYRING')
+    }
+    if (
+      !hasValue(env.RUNNER_PROXY_KEY) ||
+      env.RUNNER_PROXY_KEY.trim() !== env.RUNNER_PROXY_KEY ||
+      env.RUNNER_PROXY_KEY === env.HARNESS_RUNNER_INGEST_SECRET?.trim()
+    ) {
+      throw new RunnerPreflightError('INVALID_RUNNER_PROXY_KEY')
+    }
   }
 
   const production = mode === 'production' || mode === 'staging'
