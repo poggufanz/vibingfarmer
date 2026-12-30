@@ -7,6 +7,17 @@
 
 export const NEWS_SCHEMA = 'vf.news/1'
 
+const SAFE_NEWS_TERMS = [
+  'hackathon',
+  'hackathons',
+  'hack-a-thon',
+  'hackerone',
+  'hackernoon',
+  'hacker news',
+  'hacker house',
+  'hacker houses',
+  'drainage',
+]
 const TURBULENT_KEYWORDS = ['exploit', 'hack', 'depeg', 'collapse', 'insolven', 'drain', 'attack']
 const ELEVATED_KEYWORDS = [
   'volatil',
@@ -72,7 +83,11 @@ export function sanitizeHttpsUrl(value) {
 }
 
 function classifyCorpus(text) {
-  const lower = String(text || '').toLowerCase()
+  let lower = String(text || '').toLowerCase()
+  for (const term of SAFE_NEWS_TERMS) lower = lower.split(term).join(' ')
+  lower = lower
+    .replace(/(?<![a-z0-9])de[-–—‑−﹣\s]+peg(?:s|ged)?/g, 'depeg')
+    .replace(/collaps(?:e|ed|ing)/g, 'collapse')
   const turbulent = TURBULENT_KEYWORDS.filter((k) => lower.includes(k))
   const elevated = ELEVATED_KEYWORDS.filter((k) => lower.includes(k))
   const governance = GOVERNANCE_KEYWORDS.filter((k) => lower.includes(k))
