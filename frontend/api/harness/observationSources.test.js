@@ -145,7 +145,7 @@ it('lets Pages finish a bounded news refresh without changing the returned evide
     fetchImpl: async (url) => {
       if (!String(url).includes('tavily')) return Response.json({})
       await delay(60)
-      return Response.json({ results: [{ title: 'calm' }] })
+      return Response.json({ results: [{ title: 'Stellar markets calm' }] })
     },
   })
   const before = JSON.stringify(result)
@@ -156,7 +156,7 @@ it('lets Pages finish a bounded news refresh without changing the returned evide
   expect(JSON.stringify(result)).toBe(before)
 })
 
-const title = 'PRIVATE_SYNTHETIC_ARTICLE'
+const title = 'Stellar PRIVATE_SYNTHETIC_ARTICLE'
 function newsTicks(reply = () => Response.json({ results: [{ title }] })) {
   const entries = new Map()
   const cache = {

@@ -86,7 +86,7 @@ it('I caches only typed news for two hours and rejects poisoned records', async 
       reply({
         results: [
           {
-            title: 'secret headline depeg',
+            title: 'secret headline USDC depeg',
             content: 'secret body',
             url: 'https://example.org/private-token',
           },
@@ -303,16 +303,61 @@ const tavily = {
     },
   ],
 }
-it('bypasses the old cache namespace', async () => {
-  const legacy = memory()
-  const fetchImpl = vi.fn(async () => reply(tavily))
-  await getTypedNews({ now, apiKey, fetchImpl, cache: legacy })
-  const cache = {
-    match: vi.fn(async (key) => (key.url.endsWith('/news') ? reply(legacy.read()) : null)),
-    put: vi.fn(),
+it('bypasses the old cache namespaces and stores only relevant typed news in news-v3', async () => {
+  const legacy = {
+    news: typedNewsFromSearchData({ results: [{ title: 'Other stablecoin depegged' }] }, { now }),
+    fetchedAt: now,
+    ttl: 7200,
   }
-  await getTypedNews({ now, apiKey, fetchImpl, cache })
+  const fetchImpl = vi.fn(async () =>
+    reply({
+      results: [
+        { title: 'Drift hacked PRIVATE_TITLE' },
+        {
+          title: 'Stellar update',
+          content: 'PRIVATE_BODY',
+          url: 'https://example.org/PRIVATE_URL',
+        },
+      ],
+    })
+  )
+  const current = memory()
+  const cache = {
+    match: vi.fn(async (key) =>
+      key.url.endsWith('/news-v3') ? current.match(key) : reply(legacy)
+    ),
+    put: current.put,
+  }
+  const read = () => getTypedNews({ now, apiKey, fetchImpl, cache })
+  const out = await read()
+  expect(out.news).toMatchObject({ status: 'known', turbulence: 'calm', sources: [] })
+  expect(await read()).toEqual(out)
+  expect(fetchImpl).toHaveBeenCalledOnce()
+  expect(cache.match.mock.calls.map(([key]) => new URL(key.url).pathname)).toEqual([
+    '/__shadow/v1/news-v3',
+    '/__shadow/v1/news-v3',
+  ])
+  expect(cache.put.mock.calls[0][0].url).toMatch(/\/news-v3$/)
+  expect(JSON.stringify([out, current.read()])).not.toContain('PRIVATE_')
+})
+it('caches no relevant evidence as unknown for one hour and rejects forged reason codes', async () => {
+  const cache = memory()
+  const fetchImpl = vi.fn(async () => reply({ results: [{ title: 'Drift hacked' }] }))
+  const read = (offset = 0) => getTypedNews({ now: now + offset, apiKey, fetchImpl, cache })
+  const cold = await read()
+  expect(cold.news).toMatchObject({
+    status: 'unknown',
+    reasonCode: 'no-relevant-news',
+    signals: ['news-unavailable'],
+  })
+  expect(cache.read().ttl).toBe(3600)
+  expect(await read(3599999)).toEqual(cold)
+  expect(fetchImpl).toHaveBeenCalledOnce()
+  cache.read().news.reasonCode = 'PRIVATE_BODY'
+  expect(await read()).toEqual(cold)
   expect(fetchImpl).toHaveBeenCalledTimes(2)
+  await read(3600000)
+  expect(fetchImpl).toHaveBeenCalledTimes(3)
 })
 it('posts a neutral weekly news search', async () => {
   const fetchImpl = vi.fn(async () => reply(tavily))

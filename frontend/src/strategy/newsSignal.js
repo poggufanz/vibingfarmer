@@ -6,6 +6,11 @@
 // 'calm'.
 
 export const NEWS_SCHEMA = 'vf.news/1'
+export const NO_RELEVANT_NEWS = 'no-relevant-news'
+
+// Unicode word edges keep names embedded in words like “préBlend” out.
+const RUNNER_NEWS_ENTITY =
+  /(?<!\p{ID_Continue})(?:USDC|USD[\p{Zs}\t]+Coin|Circle|Stellar|XLM|Soroban|Blend|BLND|YieldBlox)(?!\p{ID_Continue})/iu
 
 const SAFE_NEWS_TERMS = [
   'hackathon',
@@ -125,20 +130,50 @@ function classifyCorpus(text) {
   return { riskType: 'none', severity: 'none', turbulence: 'calm', signals: [] }
 }
 
+function relevantArticleText(title, content) {
+  if (RUNNER_NEWS_ENTITY.test(title)) return title + '. ' + content
+
+  const selected = []
+  // Tavily can join unrelated excerpts. Only a direct mention carries over
+  // to the following sentence, and never past a gap or line break.
+  for (const chunk of content.split(/\[\.\.\.\]|[\r\n\u2028\u2029]+/)) {
+    let previousMention = false
+    for (const sentence of chunk.split(/(?<=[.!?])["'”’)\]]*\s+/)) {
+      const mentionsEntity = RUNNER_NEWS_ENTITY.test(sentence)
+      if (mentionsEntity || previousMention) selected.push(sentence)
+      previousMention = mentionsEntity
+    }
+  }
+  return selected.join('. ')
+}
+
 /** Convert raw search payload (Tavily-shaped) into a typed record, dropping all raw prose. */
-export function typedNewsFromSearchData(data, { now = Date.now(), source = 'tavily' } = {}) {
+export function typedNewsFromSearchData(
+  data,
+  { now = Date.now(), source = 'tavily', runnerRelevantOnly = false } = {}
+) {
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     return unknownNewsRecord({ now, reason: 'malformed', source })
   }
   const results = Array.isArray(data.results) ? data.results : []
   const parts = []
-  if (typeof data.answer === 'string') parts.push(data.answer)
+  if (!runnerRelevantOnly && typeof data.answer === 'string') parts.push(data.answer)
   for (const r of results.slice(0, 5)) {
-    if (typeof r?.title === 'string') parts.push(r.title)
-    if (typeof r?.content === 'string') parts.push(r.content)
+    const title = typeof r?.title === 'string' ? r.title : ''
+    const content = typeof r?.content === 'string' ? r.content : ''
+    if (runnerRelevantOnly) parts.push(relevantArticleText(title, content))
+    else parts.push(title, content)
   }
-  const corpus = parts.filter(Boolean).join(' ').trim()
-  if (!corpus) return unknownNewsRecord({ now, reason: 'empty', source })
+  const corpus = parts
+    .filter(Boolean)
+    .join(runnerRelevantOnly ? '. ' : ' ')
+    .trim()
+  if (!corpus)
+    return unknownNewsRecord({
+      now,
+      reason: runnerRelevantOnly ? NO_RELEVANT_NEWS : 'empty',
+      source,
+    })
   const cls = classifyCorpus(corpus)
   const sources = [...new Set(results.map((r) => sanitizeHttpsUrl(r?.url)).filter(Boolean))].slice(
     0,
