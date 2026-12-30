@@ -1,0 +1,50 @@
+import { typedNewsFromSearchData } from '../../src/strategy/newsSignal.js'
+
+export const OBSERVATION_TIMEOUT_MS = 2500
+export const OBSERVATION_RETRY_COUNT = 1
+export const ORACLE_MAX_AGE_SECONDS = 600
+export const ORACLE_MAX_FUTURE_SECONDS = 60
+export const PRICE_CACHE_TTL_SECONDS = 60
+export const NEWS_CACHE_TTL_SECONDS = 7200
+export const NEWS_FAILURE_TTL_SECONDS = 600
+export const NEWS_QUERY = 'USDC stablecoin market risk depeg exploit'
+
+const transient = (e) => e?.name === 'AbortError' || /timeout|network|temporar|503|502|429/i.test(String(e?.message || e))
+const withTimeout = async (fn, ms = OBSERVATION_TIMEOUT_MS) => {
+  const c = new AbortController(); const timer = setTimeout(() => c.abort(), ms)
+  try { return await fn(c.signal) } finally { clearTimeout(timer) }
+}
+export async function retryRead(fn, retries = OBSERVATION_RETRY_COUNT) {
+  for (let i = 0; ; i += 1) { try { return await fn() } catch (e) { if (i >= retries || !transient(e)) throw e } }
+}
+
+export async function readChain({ chainReader, network, pool, vault }) {
+  if (!chainReader) throw new Error('chain reader unavailable')
+  const calls = ['get_reserve', 'poolBalance', 'price_per_share', 'get_config', 'oracleLastPrice', 'oracleDecimals']
+  const values = await Promise.all(calls.map((name) => retryRead(() => chainReader(name, { network, pool, vault }))))
+  const [reserve, poolBalance, pps, config, oraclePrice, oracleDecimals] = values
+  const utilizationBps = Number.isSafeInteger(config?.utilizationBps) ? config.utilizationBps :
+    Number.isSafeInteger(reserve?.utilizationBps) ? reserve.utilizationBps : null
+  return { reserve, poolBalance, pps, config, oraclePrice, oracleDecimals, utilizationBps }
+}
+
+export function median(values) { const a = [...values].sort((x, y) => x - y); return a[Math.floor(a.length / 2)] }
+export async function referencePrice({ fetchImpl = fetch, cache, now = Date.now() }) {
+  const sources = [
+    ['coingecko', 'https://api.coingecko.com/api/v3/simple/price?ids=usd-coin&vs_currencies=usd'],
+    ['kraken', 'https://api.kraken.com/0/public/Ticker?pair=USDCUSD'],
+    ['coinbase', 'https://api.coinbase.com/v2/prices/USDC-USD/spot'],
+  ]
+  const vals = await Promise.all(sources.map(async ([name, url]) => { try {
+    const r = await withTimeout((signal) => fetchImpl(url, { signal }), 1200); if (!r.ok) throw Error(String(r.status)); const j = await r.json()
+    const n = Number(j?.usd ?? j?.result?.USDCUSD?.c?.[0] ?? j?.data?.amount); return Number.isFinite(n) && n > 0 ? { name, value: n } : null
+  } catch { return null } }))
+  const valid = vals.filter(Boolean).map((x) => x.value); if (valid.length < 2) return { value: null, reason: 'insufficient-reference-sources' }
+  const med = median(valid); const rangeBps = ((Math.max(...valid) - Math.min(...valid)) / med) * 10000
+  return rangeBps <= 100 ? { value: med, reason: null } : { value: null, reason: 'reference-disagreement' }
+}
+export function oracleDivergenceBps(oracle, reference) { if (!(oracle > 0) || !(reference > 0)) return null; return Math.ceil(Math.abs(oracle - reference) / reference * 10000) }
+
+export async function fetchNews({ fetchImpl = fetch, cache, apiKey, now = Date.now() }) {
+  try { const r = await withTimeout((signal) => fetchImpl('https://api.tavily.com/search', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ api_key: apiKey, query: NEWS_QUERY }) }), 1500); if (!r.ok) throw Error(String(r.status)); return { news: typedNewsFromSearchData(await r.json(), { now, source: 'tavily' }), reason: null } } catch { return { news: { status: 'unknown', riskType: 'unknown', severity: 'unknown', turbulence: 'unknown', signals: ['news-unavailable'] }, reason: 'news-unavailable' } }
+}

@@ -7,6 +7,7 @@ import {
   SOROBAN_ACTIVE_VAULT_ADDRESS,
   SOROBAN_BLEND_POOL_ADDRESS,
 } from '../../src/stellar/config.js'
+import { readChain, referencePrice, oracleDivergenceBps, fetchNews } from './observationSources.js'
 import {
   assessmentCasesFromPrivate,
   parsedMeasurementRow,
@@ -669,73 +670,32 @@ export async function handleRunnerIngest({ secret, providedSecret, body, store }
 }
 
 export async function handleRunnerObservation({
-  secret,
-  providedSecret,
-  store,
-  network = DEFAULT_OBSERVATION_NETWORK,
-  pool = SOROBAN_BLEND_POOL_ADDRESS,
-  vault = SOROBAN_ACTIVE_VAULT_ADDRESS,
-  now = Date.now(),
+  secret, providedSecret, store, network = DEFAULT_OBSERVATION_NETWORK,
+  pool = SOROBAN_BLEND_POOL_ADDRESS, vault = SOROBAN_ACTIVE_VAULT_ADDRESS,
+  now = Date.now(), chainReader, fetchImpl = fetch, cache, tavilyApiKey,
 }) {
   const gate = runnerAuthGate({ secret, providedSecret })
   if (gate) return gate
-  if (!store || typeof store.getLatestPoolSnapshots !== 'function') {
-    return { status: 503, body: { error: 'Harness store unavailable' } }
-  }
+  if (!store || typeof store.getLatestPoolSnapshots !== 'function') return { status: 503, body: { error: 'Harness store unavailable' } }
+  const observedAt = new Date(now).toISOString()
   try {
     const rows = await store.getLatestPoolSnapshots({ network, pool, vault, limit: 2 })
-    const latest = Array.isArray(rows) && rows.length > 0 ? rows[0] : null
+    const latest = Array.isArray(rows) && rows.length ? rows[0] : null
     const prev = Array.isArray(rows) && rows.length > 1 ? rows[1] : null
-    const observedAt =
-      typeof latest?.observed_at === 'string' && latest.observed_at.trim()
-        ? latest.observed_at
-        : null
-    const observedAtMs = observedAt ? Date.parse(observedAt) : Number.NaN
-    const evidenceAgeSeconds = Number.isFinite(observedAtMs)
-      ? Math.max(0, Math.floor((now - observedAtMs) / 1000))
-      : null
-    const utilizationBps =
-      Number.isSafeInteger(latest?.utilization_bps) &&
-      latest.utilization_bps >= 0 &&
-      latest.utilization_bps <= 10_000
-        ? latest.utilization_bps
-        : null
-    const poolLiquidityUnits = parseSafeNonNegativeInt(latest?.free_balance_units)
-    const hasValidLatest =
-      Boolean(latest) && Number.isFinite(observedAtMs) && utilizationBps !== null
-
-    if (!hasValidLatest) {
-      return {
-        status: 200,
-        body: {
-          rpcAvailable: false,
-          evidenceAvailable: false,
-          observedAt,
-          evidenceAgeSeconds,
-          utilizationBps: null,
-          ppsChangeBps: null,
-          poolLiquidityUnits,
-          oracleDivergenceBps: null,
-          news: failClosedNews(),
-        },
-      }
-    }
-
-    return {
-      status: 200,
-      body: {
-        rpcAvailable: true,
-        evidenceAvailable: true,
-        observedAt,
-        evidenceAgeSeconds,
-        utilizationBps,
-        ppsChangeBps: computePpsChangeBps(latest, prev),
-        poolLiquidityUnits,
-        oracleDivergenceBps: null,
-        news: failClosedNews(),
-      },
-    }
-  } catch {
-    return { status: 503, body: { error: 'Harness store unavailable' } }
-  }
+    let live = null
+    try { live = await readChain({ chainReader, network, pool, vault }) } catch { live = null }
+    const ageOf = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? Math.max(0, Math.floor((now - t) / 1000)) : null }
+    const snapshotAge = ageOf(latest?.observed_at)
+    const utilization = live?.utilizationBps ?? (Number.isSafeInteger(latest?.utilization_bps) ? latest.utilization_bps : null)
+    const source = live ? 'live' : 'snapshot'
+    const effectiveObserved = live ? observedAt : (latest?.observed_at || null)
+    const evidenceAgeSeconds = live ? 0 : snapshotAge
+    const ref = live?.oraclePrice ? await referencePrice({ fetchImpl, cache, now }) : { value: null, reason: 'oracle-unavailable' }
+    const oracle = live?.oraclePrice == null ? null : Number(live.oraclePrice)
+    const divergence = oracleDivergenceBps(oracle, ref.value)
+    const newsResult = await fetchNews({ fetchImpl, cache, apiKey: tavilyApiKey, now })
+    const valid = utilization !== null && effectiveObserved !== null
+    return { status: 200, body: { rpcAvailable: Boolean(live), evidenceAvailable: valid, source, observedAt: effectiveObserved, evidenceAgeSeconds, utilizationBps: utilization, ppsChangeBps: live ? null : computePpsChangeBps(latest, prev), poolLiquidityUnits: live?.poolBalance ?? parseSafeNonNegativeInt(latest?.free_balance_units), oracleDivergenceBps: divergence, oracleReason: ref.reason, news: newsResult.news, newsReason: newsResult.reason } }
+  } catch { return { status: 503, body: { error: 'Harness store unavailable' } } }
 }
+
