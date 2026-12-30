@@ -4,9 +4,11 @@
 // C-account owners are explicitly unsupported until a C-account proof exists.
 import { requireJwt } from './vf/_vfauth.js'
 import { durableRateLimit } from './durableRateLimit.js'
+import { createObservationDeadline } from './harness/observationSources.js'
 import { createHarnessStore } from './harness/store.js'
 import { handleArenaProve, handleArenaRead, handlePlaybookCompile } from './harness/handler.js'
 import {
+  runnerAuthGate,
   extractBearerToken,
   handleCreateShadowSubscription,
   handleListShadowRuns,
@@ -95,6 +97,53 @@ function harnessQuery(req) {
 
 export const HARNESS_RATE_LIMIT = Object.freeze({ max: 60, windowMs: 60_000, bucket: 'harness' })
 
+async function observationRoute(req, res, rateLimitImpl) {
+  const runnerSecret = req.env?.HARNESS_RUNNER_INGEST_SECRET || ''
+  const providedSecret = extractBearerToken(req.headers)
+  const gate = runnerAuthGate({ secret: runnerSecret, providedSecret })
+  if (gate) return json(res, gate.status, gate.body)
+
+  // Buffer limiter writes so a late D1 completion cannot overwrite a timeout.
+  const deadline = createObservationDeadline()
+  const headers = new Map()
+  const limited = {
+    setHeader: (key, value) => headers.set(key, value),
+    end(body) {
+      this.body = body
+    },
+  }
+  let allowed
+  try {
+    allowed = await deadline.bounded(() => rateLimitImpl(req, limited, HARNESS_RATE_LIMIT))
+  } catch {
+    deadline.finish()
+    res.setHeader('Retry-After', '60')
+    return json(res, 503, { error: 'Rate limit unavailable' })
+  }
+  if (!allowed) {
+    deadline.finish()
+    res.statusCode = limited.statusCode
+    for (const [key, value] of headers) res.setHeader(key, value)
+    return res.end(limited.body)
+  }
+  const store = req.env?.VF_DB ? createHarnessStore(req.env.VF_DB) : null
+  if (!store) deadline.finish()
+  const target = resolveObservationTarget(req.env)
+  const out = await handleRunnerObservation({
+    secret: runnerSecret,
+    providedSecret,
+    store,
+    deadline,
+    waitUntil: req.waitUntil,
+    tavilyApiKey: req.env?.TAVILY_API_KEY,
+    rpcUrl:
+      req.env?.SOROBAN_RPC_URL ||
+      (target.network === 'stellar-testnet' ? 'https://soroban-testnet.stellar.org' : null),
+    ...target,
+  })
+  return json(res, out.status, out.body)
+}
+
 export default async function harnessRoute(req, res, { rateLimitImpl = durableRateLimit } = {}) {
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS')
@@ -104,12 +153,15 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
     return res.end('')
   }
 
+  const sub = harnessSubPath(req)
+  if (req.method === 'GET' && sub === '/runner/observation')
+    return observationRoute(req, res, rateLimitImpl)
+
   // Durable/IP-aware limiter runs before auth so floods are bounded before crypto work.
   if (!(await rateLimitImpl(req, res, HARNESS_RATE_LIMIT))) return
 
   if (bodyTooLarge(req)) return json(res, 413, { error: 'Request body too large' })
 
-  const sub = harnessSubPath(req)
   const store = req.env?.VF_DB ? createHarnessStore(req.env.VF_DB) : null
 
   // Runner endpoints use the dedicated HARNESS_RUNNER_INGEST_SECRET bearer
@@ -126,21 +178,6 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
         secret: runnerSecret,
         providedSecret,
         store,
-      })
-      return json(res, out.status, out.body)
-    }
-    if (req.method === 'GET' && sub === '/runner/observation') {
-      const target = resolveObservationTarget(req.env)
-      const out = await handleRunnerObservation({
-        secret: runnerSecret,
-        providedSecret,
-        store,
-        waitUntil: req.waitUntil,
-        tavilyApiKey: req.env?.TAVILY_API_KEY,
-        rpcUrl:
-          req.env?.SOROBAN_RPC_URL ||
-          (target.network === 'stellar-testnet' ? 'https://soroban-testnet.stellar.org' : null),
-        ...target,
       })
       return json(res, out.status, out.body)
     }

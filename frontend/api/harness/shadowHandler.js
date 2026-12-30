@@ -679,6 +679,7 @@ export async function handleRunnerObservation({
   vault = SOROBAN_ACTIVE_VAULT_ADDRESS,
   now = Date.now(),
   readPool,
+  deadline,
   waitUntil,
   fetchImpl = fetch,
   cache,
@@ -692,6 +693,7 @@ export async function handleRunnerObservation({
   const observedAt = new Date(now).toISOString()
   const started = Date.now()
   const { rows, live, reference, news } = await collectObservation({
+    deadline,
     store,
     network,
     pool,
@@ -705,7 +707,9 @@ export async function handleRunnerObservation({
     readPool,
     waitUntil,
   })
-  const latest = rows?.[0]
+  // Future rows cannot be evidence or a baseline. Keep older usable rows.
+  const snapshots = rows?.filter((row) => !(Date.parse(row?.observed_at) > now))
+  const latest = snapshots?.[0]
   const validUtil = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 10000
   const fresh = validUtil(live?.utilizationBps)
   if (!fresh && !rows) return { status: 503, body: { error: 'Harness store unavailable' } }
@@ -723,6 +727,7 @@ export async function handleRunnerObservation({
     fresh && live.oracle && reference?.value
       ? computeDivergenceBps(live.oracle, reference.value)
       : null
+  const baseline = fresh ? latest : snapshots?.[1]
   const pps = fresh ? { pps_units: live.ppsUnits, pps_decimals: 7 } : latest
   return {
     status: 200,
@@ -733,7 +738,10 @@ export async function handleRunnerObservation({
       observedAt: timestamp,
       evidenceAgeSeconds: age,
       utilizationBps: fresh ? live.utilizationBps : valid ? latest.utilization_bps : null,
-      ppsChangeBps: valid ? computePpsChangeBps(pps, fresh ? latest : rows?.[1]) : null,
+      ppsChangeBps:
+        valid && Date.parse(baseline?.observed_at) <= now
+          ? computePpsChangeBps(pps, baseline)
+          : null,
       poolLiquidityUnits: parseSafeNonNegativeInt(
         fresh ? live.freeBalanceUnits : latest?.free_balance_units
       ),

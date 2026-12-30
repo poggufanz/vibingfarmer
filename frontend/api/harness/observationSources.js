@@ -6,7 +6,26 @@ const CACHE_ORIGIN = 'https://vibing-farmer.pages.dev'
 
 // One timer covers D1, RPC, external fetches, parsing and cache I/O.
 // D1 and Cache API calls may finish after abort. Never consume their late results.
+export function createObservationDeadline() {
+  const controller = new AbortController()
+  const { signal } = controller
+  const expired = new Promise((resolve) => signal.addEventListener('abort', () => resolve(null)))
+  const timer = setTimeout(() => controller.abort(), OBSERVATION_DEADLINE_MS)
+  const bounded = async (fn) => {
+    signal.throwIfAborted()
+    const result = await Promise.race([expired, fn()])
+    signal.throwIfAborted()
+    return result
+  }
+  const finish = () => {
+    clearTimeout(timer)
+    controller.abort()
+  }
+  return { signal, bounded, finish }
+}
+
 export async function collectObservation({
+  deadline = createObservationDeadline(),
   store,
   network,
   pool,
@@ -20,16 +39,7 @@ export async function collectObservation({
   waitUntil,
   readPool = readLivePool,
 }) {
-  const controller = new AbortController()
-  const { signal } = controller
-  const expired = new Promise((resolve) => signal.addEventListener('abort', () => resolve(null)))
-  const timer = setTimeout(() => controller.abort(), OBSERVATION_DEADLINE_MS)
-  const bounded = async (fn) => {
-    signal.throwIfAborted()
-    const result = await Promise.race([expired, fn()])
-    signal.throwIfAborted()
-    return result
-  }
+  const { signal, bounded, finish } = deadline
   const shared = {
     now,
     signal,
@@ -41,10 +51,6 @@ export async function collectObservation({
     },
   }
   let background = false
-  const finish = () => {
-    clearTimeout(timer)
-    controller.abort()
-  }
   try {
     const snapshots = bounded(() =>
       store.getLatestPoolSnapshots({ network, pool, vault, limit: 2, signal, observedAt })

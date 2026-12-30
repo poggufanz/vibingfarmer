@@ -1,4 +1,5 @@
-import { it, expect, vi } from 'vitest'
+import { onRequest } from '../../functions/api/harness/[[path]].js'
+import { afterEach, it, expect, vi } from 'vitest'
 import { createShadowEngine } from '../../../runner/src/engine.mjs'
 import { createShadowStore } from '../../../runner/src/store.mjs'
 import { normalizeObservation } from '../../../runner/src/decision.mjs'
@@ -197,59 +198,188 @@ it('oracle and PPS failures preserve live utilization', async () => {
   })
 })
 
+const rpc = 'https://trusted-testnet.example/rpc'
+const pending = () => new Promise(() => {})
+function pages({
+  key = secret,
+  token = secret,
+  count = 1,
+  limit = async () => {},
+  rows = async () => [],
+  fetchImpl = pending,
+} = {}) {
+  const prepare = vi.fn((sql) => ({
+    bind: (route_bucket, client_ip, window_start_ms, updated_at_ms) => {
+      if (sql.includes('INSERT INTO vf_cross_rate_limits'))
+        return {
+          first: async () => {
+            await limit()
+            return { route_bucket, client_ip, window_start_ms, updated_at_ms, request_count: count }
+          },
+        }
+      if (sql.includes('FROM pool_snapshots'))
+        return { all: async () => ({ results: await rows() }) }
+      throw Error('unexpected query')
+    },
+  }))
+  const entries = []
+  const cache = {
+    match: vi.fn(async () => null),
+    put: vi.fn(async (key, response) => entries.push([key.url ?? key, await response.text()])),
+  }
+  const network = vi.fn(fetchImpl)
+  vi.stubGlobal('fetch', network)
+  vi.stubGlobal('caches', { default: cache })
+  const tasks = []
+  const waitUntil = vi.fn((task) => tasks.push(task))
+  const response = onRequest({
+    request: new Request('https://app.example/api/harness/runner/observation', {
+      headers: {
+        'CF-Connecting-IP': '192.0.2.1',
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+    }),
+    env: {
+      VF_DB: { prepare, batch: vi.fn() },
+      HARNESS_RUNNER_INGEST_SECRET: key,
+      SOROBAN_RPC_URL: rpc,
+      TAVILY_API_KEY: apiKey,
+    },
+    waitUntil,
+  })
+  return { response, prepare, cache, network, entries, tasks, waitUntil }
+}
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+it.each([
+  ['', secret, 503],
+  [secret, 'wrong', 401],
+  [secret, '', 401],
+])('Pages authenticates before I/O %#', async (key, token, status) => {
+  const p = pages({ key, token, count: 61 })
+  expect((await p.response).status).toBe(status)
+  for (const spy of [p.prepare, p.network, p.cache.match, p.cache.put, p.waitUntil])
+    expect(spy).not.toHaveBeenCalled()
+})
+it('Pages preserves authorized rate limiting', async () => {
+  const p = pages({ count: 61 })
+  const res = await p.response
+  expect(res.status).toBe(429)
+  expect(res.headers.has('Retry-After')).toBe(true)
+  expect(p.prepare).toHaveBeenCalledTimes(1)
+  expect(p.network).not.toHaveBeenCalled()
+  expect(p.cache.match).not.toHaveBeenCalled()
+})
+it('Pages stops after a rejected limiter query', async () => {
+  const p = pages({
+    limit: async () => {
+      throw Error('D1 unavailable')
+    },
+  })
+  expect((await p.response).status).toBe(503)
+  expect(p.prepare).toHaveBeenCalledTimes(1)
+  expect(p.network).not.toHaveBeenCalled()
+  expect(p.cache.match).not.toHaveBeenCalled()
+})
+it.each(['limit', 'sources', 'snapshot'])(
+  'Pages bounds stalled %s within 7500ms',
+  async (stage) => {
+    vi.useFakeTimers()
+    const late = Promise.withResolvers()
+    const start = Date.now()
+    const p = pages({
+      limit:
+        stage === 'limit'
+          ? () => late.promise
+          : () => new Promise((resolve) => setTimeout(resolve, stage === 'snapshot' ? 5000 : 3000)),
+      rows:
+        stage === 'sources'
+          ? pending
+          : async () => [
+              { observed_at: new Date(start - 600000).toISOString(), utilization_bps: 9500 },
+            ],
+    })
+    const done = vi.fn()
+    p.response.then(done)
+    await vi.advanceTimersByTimeAsync(7499)
+    expect(done).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(done).toHaveBeenCalledOnce()
+    const res = await p.response
+    expect(res.status).toBe(stage === 'snapshot' ? 200 : 503)
+    if (stage === 'snapshot')
+      expect(await res.json()).toMatchObject({
+        evidenceAgeSeconds: 607,
+        observedAt: new Date(start - 600000).toISOString(),
+      })
+    if (stage === 'limit') {
+      expect(res.headers.get('Retry-After')).toBe('60')
+      late.resolve()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(p.prepare).toHaveBeenCalledTimes(1)
+      expect(p.network).not.toHaveBeenCalled()
+      expect(p.cache.match).not.toHaveBeenCalled()
+    } else expect(p.network.mock.calls.some(([url]) => url === rpc)).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  }
+)
+it('future evidence cannot trigger exit or supply a PPS baseline', async () => {
+  const { body } = await observe({ pool: null, age: -86400 })
+  expect(body).toMatchObject({
+    evidenceAvailable: false,
+    evidenceAgeSeconds: null,
+    utilizationBps: null,
+  })
+  expect((await decide(body)).action).not.toBe('exit_all')
+  expect((await observe({ age: -86400 })).body.ppsChangeBps).toBeNull()
+})
 it('GET runs unsigned XDR simulations and preserves atomic PPS precision through normalization', async () => {
   const { createChainFixture } = await import('./observationChain.fixture.js')
-  const { default: route } = await import('../harness.js')
+  const news = Promise.withResolvers()
   const { calls, fetchImpl } = createChainFixture({ now: Math.floor(Date.now() / 1000) * 1000 })
-  const db = {
-    batch: vi.fn(),
-    prepare: () => ({
-      bind: () => ({
-        all: async () => ({ results: [{ pps_units: '900719925474099312347', pps_decimals: 7 }] }),
-      }),
-    }),
-  }
-  const rpc = 'https://soroban-testnet.stellar.org'
-  vi.stubGlobal('fetch', async (url, init) =>
-    url === rpc
-      ? fetchImpl(url, init)
-      : Response.json({
-          'usd-coin': { usd: 1 },
-          error: [],
-          result: { USDCUSD: { c: ['1'] } },
-          data: { base: 'USDC', currency: 'USD', amount: '1' },
-        })
-  )
-  try {
-    const res = { setHeader: vi.fn(), end: vi.fn() }
-    await route(
-      {
-        url: '/api/harness/runner/observation',
-        method: 'GET',
-        headers: { authorization: 'Bearer ' + secret },
-        env: { VF_DB: db, HARNESS_RUNNER_INGEST_SECRET: secret },
-      },
-      res,
-      { rateLimitImpl: async () => true }
-    )
-    expect(res.statusCode).toBe(200)
-    expect(calls.map((c) => c[0]).sort()).toEqual([
-      'balance',
-      'decimals',
-      'get_config',
-      'get_reserve',
-      'lastprice',
-      'price_per_share',
-    ])
-    const body = JSON.parse(res.end.mock.calls[0][0])
-    expect(body.source).toBe('live')
-    expect(normalizeObservation(body, Date.now())).toMatchObject({
-      utilizationBps: 4999,
-      ppsChangeBps: -1,
-      poolLiquidityUnits: null,
-      oracleDivergenceBps: 0,
-    })
-  } finally {
-    vi.unstubAllGlobals()
-  }
+  const p = pages({
+    rows: async () => [
+      { observed_at: iso(600), pps_units: '900719925474099312347', pps_decimals: 7 },
+    ],
+    fetchImpl: async (url, init) => {
+      if (url === rpc) return fetchImpl(url, init)
+      if (url.includes('tavily')) return news.promise
+      return Response.json({
+        'usd-coin': { usd: 1 },
+        error: [],
+        result: { USDCUSD: { c: ['1'] } },
+        data: { base: 'USDC', currency: 'USD', amount: '1' },
+      })
+    },
+  })
+  const res = await p.response
+  expect(res.status).toBe(200)
+  expect(p.waitUntil).toHaveBeenCalledOnce()
+  news.resolve(Response.json({ results: [{ title: raw, content: 'markets calm' }] }))
+  await Promise.all(p.tasks)
+  expect(p.prepare).toHaveBeenCalledTimes(2)
+  expect(p.entries.length).toBeGreaterThanOrEqual(2)
+  expect(p.network.mock.calls.some(([url]) => url.includes('tavily'))).toBe(true)
+  expect(calls.map((c) => c[0]).sort()).toEqual([
+    'balance',
+    'decimals',
+    'get_config',
+    'get_reserve',
+    'lastprice',
+    'price_per_share',
+  ])
+  const body = await res.json()
+  expect(body.source).toBe('live')
+  expect(normalizeObservation(body, Date.now())).toMatchObject({
+    utilizationBps: 4999,
+    ppsChangeBps: -1,
+    poolLiquidityUnits: null,
+    oracleDivergenceBps: 0,
+  })
+  const run = await decide(body)
+  expect(run.action).not.toBe('exit_all')
+  for (const value of [secret, apiKey, raw, rpc])
+    expect(JSON.stringify([body, run, p.entries])).not.toContain(value)
 })
