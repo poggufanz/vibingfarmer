@@ -254,3 +254,38 @@ it.each([201, 302, 307])('uses manual redirects on Pages and rejects HTTP %i', a
     if (!url.includes('tavily')) expect(init.headers?.Authorization).toBeUndefined()
   }
 })
+
+function rawPrices(usd, kraken = 1, coinbase = 1) {
+  return prices(1, kraken, coinbase).mockImplementationOnce(
+    async () => new Response(`{"usd-coin":{"usd":2,"usd":${usd}},"other":{"usd":3}}`)
+  )
+}
+
+it.each([
+  ['0.99999999999999999', 2500],
+  ['9.9999999999999999E-1', 2500],
+  ['1', 2499],
+])('preserves raw CoinGecko %s with Kraken on cache miss and hit', async (usd, expected) => {
+  const cache = memory()
+  const fetchImpl = rawPrices(usd)
+    .mockImplementationOnce(async () =>
+      reply({ error: [], result: { USDCUSD: { c: ['1', '2'] } } })
+    )
+    .mockRejectedValueOnce(Error('offline'))
+  for (const offset of [0, 1]) {
+    const reference = await getReferencePrice({ now: now + offset, cache, fetchImpl })
+    expect(computeDivergenceBps({ ...oracle, price: '12499000' }, reference.value)).toBe(expected)
+  }
+  expect(fetchImpl).toHaveBeenCalledTimes(3)
+})
+
+it.each([
+  ['0.995', '1', '1.005', null],
+  ['0.994999999999999999', '1', '1.005', 'reference-disagreement'],
+  ['1.005000000000000001', '0.995', '1', 'reference-disagreement'],
+  ['"1"', '0', '1', 'reference-unavailable'],
+  ['1e999999999', '0', '1', 'reference-unavailable'],
+  ['1.' + '0'.repeat(100), '0', '1', 'reference-unavailable'],
+])('checks raw CoinGecko %s against both string feeds', async (usd, b, c, reason) => {
+  expect((await getReferencePrice({ now, fetchImpl: rawPrices(usd, b, c) })).reason).toBe(reason)
+})

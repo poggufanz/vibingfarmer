@@ -78,7 +78,7 @@ async function bounded(parent, ms, work) {
   }
 }
 
-async function json(response, signal) {
+async function json(response, signal, reviver) {
   if (!response) return null
   let reader
   const cancel = async () => {
@@ -97,14 +97,14 @@ async function json(response, signal) {
   try {
     // Cache responses are independent of fetch's AbortSignal. Keep the reader
     // so an abort can also stop a locked stream, and bound untrusted payloads.
-    if (!response.body?.getReader) return await response.json()
+    if (!response.body?.getReader) return reviver ? null : await response.json()
     reader = response.body.getReader()
     const decoder = new TextDecoder()
     let text = ''
     let bytes = 0
     while (!signal.aborted) {
       const { done, value } = await reader.read()
-      if (done) return signal.aborted ? null : JSON.parse(text + decoder.decode())
+      if (done) return signal.aborted ? null : JSON.parse(text + decoder.decode(), reviver)
       bytes += value.byteLength
       if (bytes > 512 * 1024) {
         void cancel()
@@ -118,9 +118,9 @@ async function json(response, signal) {
   }
 }
 
-function request({ fetchImpl = fetch, signal }, url, init = {}) {
+function request({ fetchImpl = fetch, signal }, url, init = {}, reviver) {
   return bounded(signal, 1200, async (local) =>
-    json(await fetchImpl(url, { ...init, redirect: 'manual', signal: local }), local)
+    json(await fetchImpl(url, { ...init, redirect: 'manual', signal: local }), local, reviver)
   )
 }
 
@@ -160,9 +160,14 @@ async function write(options, kind, ttl, data) {
 const feeds = [
   [
     'https://api.coingecko.com/api/v3/simple/price?ids=usd-coin&vs_currencies=usd',
-    (d) => {
-      const usd = d?.['usd-coin']?.usd
-      return positive(usd) ? usd : null
+    (d) => d?.['usd-coin']?.usd ?? null,
+    // Only a positive finite JSON number can supply a source token. Together
+    // with the length cap this bounds the exponent used by units().
+    (key, value, context) => {
+      if (key !== 'usd') return value
+      if (!positive(value)) return null
+      const token = context?.source ?? String(value)
+      return token.length <= 96 ? token.toLowerCase() : null
     },
   ],
   [
@@ -186,11 +191,11 @@ const feeds = [
 ]
 
 export async function getReferencePrice(options) {
-  const cached = await read(options, 'price-v2')
+  const cached = await read(options, 'price-v3')
   if (cached?.ttl === PRICE_TTL && referenceAmount(cached.value))
     return { value: cached.value, reason: null }
   const samples = await Promise.all(
-    feeds.map(async ([url, parse]) => parse(await request(options, url)))
+    feeds.map(async ([url, parse, reviver]) => parse(await request(options, url, {}, reviver)))
   )
   const valid = samples.filter((sample) => sample !== null)
   if (valid.length < 2 || options.signal?.aborted)
@@ -209,7 +214,7 @@ export async function getReferencePrice(options) {
     atoms: [exact, roundTrip],
   } = units([decimal, numeric])
   const value = exact === roundTrip ? numeric : { decimal }
-  await write(options, 'price-v2', PRICE_TTL, { value })
+  await write(options, 'price-v3', PRICE_TTL, { value })
   return { value, reason: null }
 }
 
