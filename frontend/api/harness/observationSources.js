@@ -30,6 +30,8 @@ export async function readChain({ chainReader, network, pool, vault }) {
 
 export function median(values) { const a = [...values].sort((x, y) => x - y); return a[Math.floor(a.length / 2)] }
 export async function referencePrice({ fetchImpl = fetch, cache, now = Date.now() }) {
+  const cacheKey = typeof Request !== 'undefined' ? new Request('https://vf-cache.invalid/usdc-reference-v1') : null
+  if (cache?.match && cacheKey) { const hit = await cache.match(cacheKey); if (hit) return await hit.json() }
   const sources = [
     ['coingecko', 'https://api.coingecko.com/api/v3/simple/price?ids=usd-coin&vs_currencies=usd'],
     ['kraken', 'https://api.kraken.com/0/public/Ticker?pair=USDCUSD'],
@@ -41,10 +43,13 @@ export async function referencePrice({ fetchImpl = fetch, cache, now = Date.now(
   } catch { return null } }))
   const valid = vals.filter(Boolean).map((x) => x.value); if (valid.length < 2) return { value: null, reason: 'insufficient-reference-sources' }
   const med = median(valid); const rangeBps = ((Math.max(...valid) - Math.min(...valid)) / med) * 10000
-  return rangeBps <= 100 ? { value: med, reason: null } : { value: null, reason: 'reference-disagreement' }
+  const out = rangeBps <= 100 ? { value: med, reason: null } : { value: null, reason: 'reference-disagreement' }
+  if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify(out), { headers: { 'cache-control': `max-age=${PRICE_CACHE_TTL_SECONDS}` } }))
+  return out
 }
 export function oracleDivergenceBps(oracle, reference) { if (!(oracle > 0) || !(reference > 0)) return null; return Math.ceil(Math.abs(oracle - reference) / reference * 10000) }
 
 export async function fetchNews({ fetchImpl = fetch, cache, apiKey, now = Date.now() }) {
+  if (!apiKey) return { news: { status: 'unknown', riskType: 'unknown', severity: 'unknown', turbulence: 'unknown', signals: ['news-unavailable'] }, reason: 'news-unavailable' }
   try { const r = await withTimeout((signal) => fetchImpl('https://api.tavily.com/search', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ api_key: apiKey, query: NEWS_QUERY }) }), 1500); if (!r.ok) throw Error(String(r.status)); return { news: typedNewsFromSearchData(await r.json(), { now, source: 'tavily' }), reason: null } } catch { return { news: { status: 'unknown', riskType: 'unknown', severity: 'unknown', turbulence: 'unknown', signals: ['news-unavailable'] }, reason: 'news-unavailable' } }
 }
