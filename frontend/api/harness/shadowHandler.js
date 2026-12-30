@@ -696,14 +696,14 @@ export async function handleRunnerObservation({
       const oracleValue = Number(live.oraclePrice?.value ?? live.oraclePrice)
       const oracleAt = Date.parse(live.oraclePrice?.timestamp || live.oraclePrice?.updatedAt || '')
       const oracleAge = Number.isFinite(oracleAt) ? (now - oracleAt) / 1000 : Infinity
-      const valid = Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && Number.isFinite(oracleValue) && oracleValue > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && Number.isFinite(oracleAt) && oracleAge <= 600 && oracleAge >= -60 && Number.isFinite(Number(live.pps)) && Number.isFinite(Number(live.poolBalance)) && live.reserve != null
+      const valid = Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && Number.isFinite(oracleValue) && oracleValue > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && Number.isFinite(oracleAt) && oracleAge <= 600 && oracleAge >= -60 && Number.isFinite(Number(live.pps)) && Number.isFinite(Number(live.poolBalance)) && live.reserve && typeof live.reserve === 'object' && Object.keys(live.reserve).length > 0
       if (!valid) live = null
     }
     if (live) {
       const ov = Number(live.oraclePrice?.value ?? live.oraclePrice)
       const ot = Date.parse(live.oraclePrice?.timestamp || '')
       const age = Number.isFinite(ot) ? (now - ot) / 1000 : Infinity
-      if (!(Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && ov > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && age <= 600 && age >= -60 && Number.isFinite(Number(live.pps)) && Number.isFinite(Number(live.poolBalance)) && live.reserve != null)) live = null
+      if (!(Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && ov > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && age <= 600 && age >= -60 && Number.isFinite(Number(live.pps)) && Number.isFinite(Number(live.poolBalance)) && live.reserve && typeof live.reserve === 'object' && Object.keys(live.reserve).length > 0)) live = null
     }
     const sourceFinal = live ? 'live' : 'snapshot'
     const ref = live?.oraclePrice ? await referencePrice({ fetchImpl, cache, now, deadline }) : { value: null, reason: 'oracle-unavailable' }
