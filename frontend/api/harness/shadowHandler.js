@@ -696,15 +696,16 @@ export async function handleRunnerObservation({
       const oracleValue = Number(live.oraclePrice?.value ?? live.oraclePrice)
       const oracleAt = Date.parse(live.oraclePrice?.timestamp || live.oraclePrice?.updatedAt || '')
       const oracleAge = Number.isFinite(oracleAt) ? (now - oracleAt) / 1000 : Infinity
-      const valid = Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && Number.isFinite(oracleValue) && oracleValue > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && Number.isFinite(oracleAt) && oracleAge <= 600 && oracleAge >= -60 && live.pps != null && live.poolBalance != null
+      const valid = Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && Number.isFinite(oracleValue) && oracleValue > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && Number.isFinite(oracleAt) && oracleAge <= 600 && oracleAge >= -60 && Number.isFinite(Number(live.pps)) && Number.isFinite(Number(live.poolBalance)) && live.reserve != null
       if (!valid) live = null
     }
     if (live) {
       const ov = Number(live.oraclePrice?.value ?? live.oraclePrice)
       const ot = Date.parse(live.oraclePrice?.timestamp || '')
       const age = Number.isFinite(ot) ? (now - ot) / 1000 : Infinity
-      if (!(Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && ov > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && age <= 600 && age >= -60 && live.pps != null && live.poolBalance != null)) live = null
+      if (!(Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && ov > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && age <= 600 && age >= -60 && Number.isFinite(Number(live.pps)) && Number.isFinite(Number(live.poolBalance)) && live.reserve != null)) live = null
     }
+    const sourceFinal = live ? 'live' : 'snapshot'
     const ref = live?.oraclePrice ? await referencePrice({ fetchImpl, cache, now, deadline }) : { value: null, reason: 'oracle-unavailable' }
     const oracle = live?.oraclePrice == null ? null : Number(live.oraclePrice?.value ?? live.oraclePrice)
     const divergence = oracleDivergenceBps(oracle, ref.value)
@@ -716,7 +717,7 @@ export async function handleRunnerObservation({
     const newsRisk = newsResult.news?.status === 'known' && newsResult.news.severity === 'high'
     const action = !valid || stale ? 'evidence_stale' : utilization >= 9500 || (divergence !== null && divergence >= 2500) ? 'exit_all' : newsRisk ? 'hold' : 'act'
     const status = stale ? 'HELD' : newsRisk ? 'HELD' : 'SHADOW_RECORDED'
-    return { status: 200, body: { rpcAvailable: Boolean(live), evidenceAvailable: valid && !stale, source, observedAt: effectiveObserved, evidenceAgeSeconds, utilizationBps: utilization, ppsChangeBps: live ? null : computePpsChangeBps(latest, prev), poolLiquidityUnits: live?.poolBalance ?? parseSafeNonNegativeInt(latest?.free_balance_units), oracleDivergenceBps: divergence, oracleReason: ref.reason, news: newsResult.news, newsReason: newsResult.reason || (newsResult.news?.status === 'unknown' ? 'news-unavailable' : null), action, status } }
+    return { status: 200, body: { rpcAvailable: Boolean(live), evidenceAvailable: valid && !stale, source: sourceFinal, observedAt: effectiveObserved, evidenceAgeSeconds, utilizationBps: utilization, ppsChangeBps: live ? null : computePpsChangeBps(latest, prev), poolLiquidityUnits: live?.poolBalance ?? parseSafeNonNegativeInt(latest?.free_balance_units), oracleDivergenceBps: divergence, oracleReason: ref.reason, news: newsResult.news, newsReason: newsResult.reason || (newsResult.news?.status === 'unknown' ? 'news-unavailable' : null), action, status } }
   } catch { return { status: 503, body: { error: 'Harness store unavailable' } } }
 }
 
