@@ -1280,8 +1280,10 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         env: baseEnv,
       })
       expect(negFloorRes.status).toBe(200)
-      expect(negFloorRes.json.rpcAvailable).toBe(true)
-      expect(negFloorRes.json.evidenceAvailable).toBe(true)
+      expect(negFloorRes.json.rpcAvailable).toBe(false)
+      expect(negFloorRes.json.evidenceAvailable).toBe(false)
+      expect(negFloorRes.json.source).toBe('snapshot')
+      expect(negFloorRes.json.action).toBe('evidence_stale')
       expect(negFloorRes.json.utilizationBps).toBe(5100)
       expect(negFloorRes.json.ppsChangeBps).toBe(-1)
       expect(negFloorRes.json.poolLiquidityUnits).toBeNull()
@@ -1296,8 +1298,8 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         evidenceAgeSeconds: negFloorRes.json.evidenceAgeSeconds,
         ppsChangeBps: -1,
         poolLiquidityUnits: null,
-        rpcAvailable: true,
-        evidenceAvailable: true,
+        rpcAvailable: false,
+        evidenceAvailable: false,
         observedAt: '2026-12-29T10:00:05.000Z',
         news: failClosedNews,
       })
@@ -1452,9 +1454,14 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         observedAt: '2026-12-29T11:15:05.000Z',
         evidenceAgeSeconds: 10,
         utilizationBps: null,
-        ppsChangeBps: null,
+        ppsChangeBps: 1,
         poolLiquidityUnits: 29_000_000,
         oracleDivergenceBps: null,
+        source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
+        action: 'evidence_stale',
+        status: 'SHADOW_RECORDED',
         news: failClosedNews,
       })
 
@@ -1482,10 +1489,15 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         evidenceAvailable: false,
         observedAt: 'not-a-timestamp',
         evidenceAgeSeconds: null,
-        utilizationBps: null,
+        utilizationBps: 5000,
         ppsChangeBps: null,
         poolLiquidityUnits: 100,
         oracleDivergenceBps: null,
+        source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
+        action: 'evidence_stale',
+        status: 'HELD',
         news: failClosedNews,
       })
     } finally {
