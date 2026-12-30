@@ -1,26 +1,29 @@
-# Root-context builds expose only the exact COPY inputs for runner and relayer.
-# Keep deployment secrets, local vars, dependencies, tests, and every unrelated tree denied.
+# Root context starts denied. Opened folders are immediately denied again so only explicit COPY inputs pass.
 *
 !relayer
+relayer/*
 !relayer/Dockerfile
 !relayer/package.json
 !relayer/package-lock.json
 !relayer/server-runner.mjs
 !relayer/src
-!relayer/src/**
 !deployments
+deployments/*
 !deployments/stellar-testnet.json
 !deployments/base-sepolia.json
 !runner
+runner/*
 !runner/Dockerfile
 !runner/package.json
 !runner/package-lock.json
 !runner/src
-!runner/src/**
 !frontend
+frontend/*
 !frontend/package.json
 !frontend/src
+frontend/src/*
 !frontend/src/strategy
+frontend/src/strategy/*
 !frontend/src/strategy/playbookCompiler.js
 !frontend/src/strategy/playbookDefaults.js
 !frontend/src/strategy/arena.js
