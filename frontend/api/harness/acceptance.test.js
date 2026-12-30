@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { handleRunnerObservation } from './shadowHandler.js'
 const snap=(age,util=9500)=>({observed_at:new Date(Date.now()-age*1000).toISOString(),utilization_bps:util,free_balance_units:'10',pps_units:'100',pps_decimals:0})
 const store=(row)=>({getLatestPoolSnapshots:vi.fn(async()=>row?[row]:[])})
-const chain=(ok=true,util=9500)=>vi.fn(async n=>{if(!ok) throw Error('network'); return n==='get_config'?{utilizationBps:util}:n==='oracleLastPrice'?1:{}})
+const chain=(ok=true,util=9500)=>vi.fn(async n=>{if(!ok) throw Error('network'); return n==='get_config'?{utilizationBps:util}:n==='oracleLastPrice'?{value:1,timestamp:new Date().toISOString()}:n==='oracleDecimals'?7:n==='price_per_share'?100:n==='poolBalance'?100:n==='get_reserve'?{total:100}:{}})
 const fetcher=(prices=[1,1,1],news=true)=>vi.fn(async url=>({ok:true,json:async()=>url.includes('tavily')?(news?{results:[{title:'markets calm'}]}:{}):url.includes('coingecko')?{usd:prices[0]}:url.includes('kraken')?{result:{USDCUSD:{c:[String(prices[1])]}}}:{data:{amount:String(prices[2])}}}))
 const run=(row,cr,fi=fetcher())=>handleRunnerObservation({secret:'s',providedSecret:'s',store:store(row),chainReader:cr,fetchImpl:fi,tavilyApiKey:'k',now:Date.now()})
 describe('observation acceptance A-I',()=>{

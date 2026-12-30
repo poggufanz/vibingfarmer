@@ -691,8 +691,15 @@ export async function handleRunnerObservation({
     const source = live ? 'live' : 'snapshot'
     const effectiveObserved = live ? observedAt : (latest?.observed_at || null)
     const evidenceAgeSeconds = live ? 0 : snapshotAge
+    if (live) {
+      const oracleValue = Number(live.oraclePrice?.value ?? live.oraclePrice)
+      const oracleAt = Date.parse(live.oraclePrice?.timestamp || live.oraclePrice?.updatedAt || '')
+      const oracleAge = Number.isFinite(oracleAt) ? (now - oracleAt) / 1000 : Infinity
+      const valid = Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && Number.isFinite(oracleValue) && oracleValue > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && Number.isFinite(oracleAt) && oracleAge <= 600 && oracleAge >= -60 && live.pps != null && live.poolBalance != null
+      if (!valid) live = null
+    }
     const ref = live?.oraclePrice ? await referencePrice({ fetchImpl, cache, now }) : { value: null, reason: 'oracle-unavailable' }
-    const oracle = live?.oraclePrice == null ? null : Number(live.oraclePrice)
+    const oracle = live?.oraclePrice == null ? null : Number(live.oraclePrice?.value ?? live.oraclePrice)
     const divergence = oracleDivergenceBps(oracle, ref.value)
     const newsResult = await fetchNews({ fetchImpl, cache, apiKey: tavilyApiKey, now })
     const valid = utilization !== null && effectiveObserved !== null
