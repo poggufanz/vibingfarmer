@@ -9,7 +9,22 @@ const NEWS_TTL = 7200
 const FAILURE_TTL = 600
 const positive = (n) => Number.isFinite(n) && n > 0
 
-// Scale the shortest round-tripping decimal representations to common integer units.
+// Provider strings never accept exponents. Only finite JS numbers and the
+// validated oracle can introduce exponents into units().
+function amount(s, limit = 96) {
+  return typeof s === 'string' && s.length <= limit && /^\d+(?:\.\d+)?$/.test(s) && /[1-9]/.test(s)
+    ? s
+    : null
+}
+
+function referenceAmount(value) {
+  if (positive(value)) return value
+  // Allow room for a numeric sample's fractional digits and the half-unit median.
+  return value && typeof value === 'object' && Object.keys(value).length === 1
+    ? amount(value.decimal, 430)
+    : null
+}
+
 function units(values) {
   const parts = values.map((value) => {
     const [base, exponent = '0'] = String(value).split('e')
@@ -22,8 +37,9 @@ function units(values) {
 
 export function computeDivergenceBps(oracle, referenceValue) {
   const { price, decimals, timestamp } = oracle ?? {}
+  const reference = referenceAmount(referenceValue)
   if (
-    !positive(referenceValue) ||
+    !reference ||
     typeof price !== 'string' ||
     !/^\d{1,39}$/.test(price) ||
     BigInt(price) === 0n ||
@@ -36,7 +52,7 @@ export function computeDivergenceBps(oracle, referenceValue) {
     return null
   const {
     atoms: [a, b],
-  } = units([price + 'e-' + decimals, referenceValue])
+  } = units([price + 'e-' + decimals, reference])
   const delta = a > b ? a - b : b - a
   const result = Number((delta * 10000n + b - 1n) / b)
   return Number.isSafeInteger(result) ? result : null
@@ -73,7 +89,7 @@ async function json(response, signal) {
       /* locked by json(); fetch signal cancels the reader */
     }
   }
-  if (signal.aborted || !response.ok || (response.status != null && response.status !== 200)) {
+  if (signal.aborted || !response.ok || response.status !== 200) {
     void cancel()
     return null
   }
@@ -104,7 +120,7 @@ async function json(response, signal) {
 
 function request({ fetchImpl = fetch, signal }, url, init = {}) {
   return bounded(signal, 1200, async (local) =>
-    json(await fetchImpl(url, { ...init, redirect: 'error', signal: local }), local)
+    json(await fetchImpl(url, { ...init, redirect: 'manual', signal: local }), local)
   )
 }
 
@@ -141,13 +157,13 @@ async function write(options, kind, ttl, data) {
   )
 }
 
-function amount(s) {
-  return typeof s === 'string' && /^\d+(?:\.\d+)?$/.test(s) ? Number(s) : null
-}
 const feeds = [
   [
     'https://api.coingecko.com/api/v3/simple/price?ids=usd-coin&vs_currencies=usd',
-    (d) => d?.['usd-coin']?.usd,
+    (d) => {
+      const usd = d?.['usd-coin']?.usd
+      return positive(usd) ? usd : null
+    },
   ],
   [
     'https://api.kraken.com/0/public/Ticker?pair=USDCUSD',
@@ -170,22 +186,30 @@ const feeds = [
 ]
 
 export async function getReferencePrice(options) {
-  const cached = await read(options, 'price')
-  if (cached?.ttl === PRICE_TTL && positive(cached.value))
+  const cached = await read(options, 'price-v2')
+  if (cached?.ttl === PRICE_TTL && referenceAmount(cached.value))
     return { value: cached.value, reason: null }
   const samples = await Promise.all(
     feeds.map(async ([url, parse]) => parse(await request(options, url)))
   )
-  const valid = samples.filter(positive).sort((a, b) => a - b)
+  const valid = samples.filter((sample) => sample !== null)
   if (valid.length < 2 || options.signal?.aborted)
     return { value: null, reason: 'reference-unavailable' }
   const { scale, atoms } = units(valid)
+  atoms.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
   const low = atoms[0],
     high = atoms.at(-1)
   const twiceMedian = atoms.length === 2 ? low + high : 2n * atoms[1]
   if ((high - low) * 200n > twiceMedian) return { value: null, reason: 'reference-disagreement' }
-  const value = Number(String(twiceMedian * 5n) + 'e-' + (scale + 1))
-  await write(options, 'price', PRICE_TTL, { value })
+  // Keep the numeric interface whenever its shortest decimal is exact.
+  const digits = String(twiceMedian * 5n).padStart(scale + 2, '0')
+  const decimal = digits.slice(0, -scale - 1) + '.' + digits.slice(-scale - 1)
+  const numeric = Number(decimal)
+  const {
+    atoms: [exact, roundTrip],
+  } = units([decimal, numeric])
+  const value = exact === roundTrip ? numeric : { decimal }
+  await write(options, 'price-v2', PRICE_TTL, { value })
   return { value, reason: null }
 }
 

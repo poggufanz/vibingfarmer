@@ -137,7 +137,7 @@ it('bounds cache, fetch and body stalls independently and launches sources toget
     now,
     apiKey,
     cache,
-    fetchImpl: async () => ({ ok: true, json: hang }),
+    fetchImpl: async () => ({ ok: true, status: 200, json: hang }),
   })
   await vi.advanceTimersByTimeAsync(200)
   expect(fetchImpl).toHaveBeenCalledTimes(3)
@@ -152,6 +152,7 @@ it('stops on global abort during body consumption or before dispatch', async () 
   const cancel = vi.fn()
   const fetchImpl = vi.fn(async () => ({
     ok: true,
+    status: 200,
     body: { cancel },
     json: () => {
       controller.abort()
@@ -200,4 +201,56 @@ it('cancels stalled price and cache readers even after the stream is locked', as
   await vi.advanceTimersByTimeAsync(1500)
   expect((await pending).value).toBe(1)
   expect(cancel).toHaveBeenCalledTimes(2)
+})
+
+it.each([
+  ['0.99999999999999999', '0.99999999999999999', 2500],
+  ['0.99999999999999999', '1', 2500],
+  ['1', '1', 2499],
+])('preserves the median of %s and %s fresh and cached', async (b, c, expected) => {
+  const cache = memory()
+  const fetchImpl = prices(1, b, c).mockRejectedValueOnce(Error('offline'))
+  const read = () => getReferencePrice({ now, cache, fetchImpl, apiKey })
+  const fresh = await read()
+  const hit = await read()
+  expect(fetchImpl).toHaveBeenCalledTimes(3)
+  expect(JSON.stringify(cache.read())).not.toContain(apiKey)
+  expect(
+    [fresh, hit].map(({ value }) => computeDivergenceBps({ ...oracle, price: '12499000' }, value))
+  ).toEqual([expected, expected])
+})
+it('allows exactly 100 bps and rejects any excess', async () => {
+  const read = (c) => getReferencePrice({ now, fetchImpl: prices(1, '0.995', c) })
+  expect(await read('1.005')).toEqual({ value: 1, reason: null })
+  expect((await read('1.005000000000000001')).reason).toBe('reference-disagreement')
+})
+it('bounds provider and cached decimals before integer arithmetic', async () => {
+  for (const decimal of ['1e999999999', '1.' + '0'.repeat(10000), '0', '-1']) {
+    const cache = memory()
+    await getReferencePrice({ now, cache, fetchImpl: prices() })
+    cache.read().value = { decimal }
+    expect(computeDivergenceBps(oracle, { decimal })).toBeNull()
+    expect(
+      (await getReferencePrice({ now, cache, fetchImpl: prices('1', decimal, 1) })).reason
+    ).toBe('reference-unavailable')
+  }
+})
+it.each([201, 302, 307])('uses manual redirects on Pages and rejects HTTP %i', async (status) => {
+  const fetchImpl = vi.fn(async (url) =>
+    Response.json(
+      {
+        ...(await (await prices()(url)).json()),
+        answer: 'depeg',
+      },
+      { status, headers: { Location: 'https://third.invalid/' } }
+    )
+  )
+  expect((await getReferencePrice({ now, fetchImpl })).reason).toBe('reference-unavailable')
+  expect((await getTypedNews({ now, fetchImpl, apiKey })).news.status).toBe('unknown')
+  expect(fetchImpl).toHaveBeenCalledTimes(4)
+  for (const [url, init] of fetchImpl.mock.calls) {
+    expect(init.redirect).toBe('manual')
+    expect(url).not.toContain('third.invalid')
+    if (!url.includes('tavily')) expect(init.headers?.Authorization).toBeUndefined()
+  }
 })
