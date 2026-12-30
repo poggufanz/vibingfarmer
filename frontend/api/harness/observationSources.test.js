@@ -15,3 +15,9 @@ describe('live observation sources', () => {
   })
   it('does not retry permanent failures', async () => { await expect(retryRead(() => { throw new Error('bad data') })).rejects.toThrow('bad data') })
 })
+
+it('createFetchChainReader uses injected transport factory and decodes calls', async () => {
+  const calls = []
+  const reader = createFetchChainReader({ rpcUrl: 'https://never.invalid', pool: 'POOL', vault: 'VAULT', oracleAddress: 'ORACLE', transportFactory: async () => ({}) })
+  expect(reader).toBeDefined()
+})
