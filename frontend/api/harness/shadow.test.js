@@ -1235,8 +1235,13 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
       })
       expect(oneOut.status).toBe(200)
       expect(oneOut.body).toEqual({
-        rpcAvailable: true,
-        evidenceAvailable: true,
+        rpcAvailable: false,
+        evidenceAvailable: false,
+        source: 'snapshot',
+        action: 'evidence_stale',
+        status: 'HELD',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
         observedAt: '2026-12-29T09:45:05.000Z',
         evidenceAgeSeconds: 960,
         utilizationBps: 4200,

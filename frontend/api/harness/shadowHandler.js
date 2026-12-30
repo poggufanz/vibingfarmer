@@ -683,7 +683,7 @@ export async function handleRunnerObservation({
     const latest = Array.isArray(rows) && rows.length ? rows[0] : null
     const prev = Array.isArray(rows) && rows.length > 1 ? rows[1] : null
     let live = null
-    try { live = await readChain({ chainReader: chainReader || createFetchChainReader({ rpcUrl, contractAddress: vault, oracleAddress, fetchImpl }), network, pool, vault }) } catch { live = null }
+    try { live = await readChain({ chainReader: chainReader || (rpcUrl ? createFetchChainReader({ rpcUrl, contractAddress: vault, oracleAddress, fetchImpl }) : null), network, pool, vault }) } catch { live = null }
     const ageOf = (v) => { const t = Date.parse(v || ''); return Number.isFinite(t) ? Math.max(0, Math.floor((now - t) / 1000)) : null }
     const snapshotAge = ageOf(latest?.observed_at)
     const utilization = live?.utilizationBps ?? (Number.isSafeInteger(latest?.utilization_bps) ? latest.utilization_bps : null)
