@@ -1,4 +1,5 @@
 import { typedNewsFromSearchData } from '../../src/strategy/newsSignal.js'
+import { readContract, rpcServer } from '../../src/stellar/client.js'
 
 export const OBSERVATION_TIMEOUT_MS = 2500
 export const OBSERVATION_RETRY_COUNT = 1
@@ -19,19 +20,20 @@ export async function retryRead(fn, retries = OBSERVATION_RETRY_COUNT) {
 }
 
 
-export function createFetchChainReader({ rpcUrl, contractAddress, oracleAddress, fetchImpl = fetch }) {
-  return async (name, { pool, vault }) => {
-    const url = rpcUrl || 'https://soroban-testnet.stellar.org'
-    const contract = name === 'oracleLastPrice' || name === 'oracleDecimals' ? oracleAddress : (name === 'poolBalance' ? pool : vault)
+export function createFetchChainReader({ rpcUrl, pool, vault, oracleAddress, fetchImpl = fetch }) {
+  let serverPromise
+  const server = async () => {
+    if (!serverPromise) serverPromise = rpcUrl ? import('@stellar/stellar-sdk').then(({ rpc }) => new rpc.Server(rpcUrl, { allowHttp: false })) : rpcServer()
+    return serverPromise
+  }
+  return async (name, addresses = {}) => {
+    const target = name === 'oracleLastPrice' || name === 'oracleDecimals' ? oracleAddress : (name === 'poolBalance' ? (addresses.pool || pool) : (addresses.vault || vault))
     const method = name === 'poolBalance' ? 'balance' : name
-    const response = await fetchImpl(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method: 'simulateTransaction', params: { contract, function: method } }) })
-    if (!response.ok) throw Error(`RPC ${response.status}`)
-    const payload = await response.json()
-    if (payload.error) throw Error('RPC error')
-    return payload.result?.retval ?? payload.result ?? null
+    if (!target) throw new Error('missing contract address')
+    const value = await readContract({ contract: target, method, args: [], server: await server() })
+    return value
   }
 }
-
 export async function readChain({ chainReader, network, pool, vault }) {
   if (!chainReader) throw new Error('chain reader unavailable')
   const calls = ['get_reserve', 'poolBalance', 'price_per_share', 'get_config', 'oracleLastPrice', 'oracleDecimals']
