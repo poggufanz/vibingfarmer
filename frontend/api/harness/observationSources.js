@@ -46,30 +46,30 @@ export async function readChain({ chainReader, network, pool, vault, deadlineMs 
 }
 
 export function median(values) { const a = [...values].sort((x, y) => x - y); return a[Math.floor(a.length / 2)] }
-export async function referencePrice({ fetchImpl = fetch, cache, now = Date.now() }) {
+export async function referencePrice({ fetchImpl = fetch, cache, now = Date.now(), deadline = Infinity }) {
   const cacheKey = typeof Request !== 'undefined' ? new Request('https://vf-cache.invalid/usdc-reference-v1') : null
-  if (cache?.match && cacheKey) { const hit = await cache.match(cacheKey); if (hit) return await hit.json() }
+  if (cache?.match && cacheKey) { const hit = await cache.match(cacheKey); if (hit) { const entry = await hit.json(); if (entry && Number.isFinite(entry.fetchedAt) && now - entry.fetchedAt <= PRICE_CACHE_TTL_SECONDS * 1000 && entry.ttl === PRICE_CACHE_TTL_SECONDS && 'value' in entry) return { value: entry.value, reason: entry.reason || null } } }
   const sources = [
     ['coingecko', 'https://api.coingecko.com/api/v3/simple/price?ids=usd-coin&vs_currencies=usd'],
     ['kraken', 'https://api.kraken.com/0/public/Ticker?pair=USDCUSD'],
     ['coinbase', 'https://api.coinbase.com/v2/prices/USDC-USD/spot'],
   ]
-  const vals = await Promise.all(sources.map(async ([name, url]) => { try {
+  const vals = await Promise.all(sources.map(async ([name, url]) => { try { if (Date.now() >= deadline) throw Error('deadline')
     const r = await withTimeout((signal) => fetchImpl(url, { signal }), 1200); if (!r.ok) throw Error(String(r.status)); const j = await r.json()
     const n = Number(j?.usd ?? j?.result?.USDCUSD?.c?.[0] ?? j?.data?.amount); return Number.isFinite(n) && n > 0 ? { name, value: n } : null
   } catch { return null } }))
   const valid = vals.filter(Boolean).map((x) => x.value); if (valid.length < 2) return { value: null, reason: 'insufficient-reference-sources' }
   const med = median(valid); const rangeBps = ((Math.max(...valid) - Math.min(...valid)) / med) * 10000
   const out = rangeBps <= 100 ? { value: med, reason: null } : { value: null, reason: 'reference-disagreement' }
-  if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify(out), { headers: { 'cache-control': `max-age=${PRICE_CACHE_TTL_SECONDS}` } }))
+  if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ...out, fetchedAt: now, ttl: PRICE_CACHE_TTL_SECONDS }), { headers: { 'cache-control': `max-age=${PRICE_CACHE_TTL_SECONDS}` } }))
   return out
 }
 export function oracleDivergenceBps(oracle, reference) { if (!(oracle > 0) || !(reference > 0)) return null; return Math.ceil(Math.abs(oracle - reference) / reference * 10000) }
 
-export async function fetchNews({ fetchImpl = fetch, cache, apiKey, now = Date.now() }) {
+export async function fetchNews({ fetchImpl = fetch, cache, apiKey, now = Date.now(), deadline = Infinity }) {
   const cacheKey = typeof Request !== 'undefined' ? new Request('https://vf-cache.invalid/news-risk-v1') : null
   if (cache?.match && cacheKey) { try { const hit = await cache.match(cacheKey); if (hit) { const entry = await hit.json(); const ttl = entry.ok ? NEWS_CACHE_TTL_SECONDS : NEWS_FAILURE_TTL_SECONDS; if (Number.isFinite(entry.at) && now - entry.at <= ttl * 1000) return entry.value } } catch {} }
   const unknown = { status: 'unknown', riskType: 'unknown', severity: 'unknown', turbulence: 'unknown', signals: ['news-unavailable'] }
   if (!apiKey) return { news: unknown, reason: 'news-unavailable' }
-  try { const r = await withTimeout((signal) => fetchImpl('https://api.tavily.com/search', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ api_key: apiKey, query: NEWS_QUERY }) }), 1500); if (!r.ok) throw Error(String(r.status)); const value = typedNewsFromSearchData(await r.json(), { now, source: 'tavily' }); if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: true, at: now, value }), { headers: { 'cache-control': `max-age=${NEWS_CACHE_TTL_SECONDS}` } })); return { news: value, reason: null } } catch { if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: false, at: now, value: unknown }), { headers: { 'cache-control': `max-age=${NEWS_FAILURE_TTL_SECONDS}` } })); return { news: unknown, reason: 'news-unavailable' } }
+  try { if (Date.now() >= deadline) throw Error('deadline'); const r = await withTimeout((signal) => fetchImpl('https://api.tavily.com/search', { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ api_key: apiKey, query: NEWS_QUERY }) }), 1500); if (!r.ok) throw Error(String(r.status)); const value = typedNewsFromSearchData(await r.json(), { now, source: 'tavily' }); if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: true, at: now, value }), { headers: { 'cache-control': `max-age=${NEWS_CACHE_TTL_SECONDS}` } })); return { news: value, reason: null } } catch { if (cache?.put && cacheKey) await cache.put(cacheKey, new Response(JSON.stringify({ ok: false, at: now, value: unknown }), { headers: { 'cache-control': `max-age=${NEWS_FAILURE_TTL_SECONDS}` } })); return { news: unknown, reason: 'news-unavailable' } }
 }

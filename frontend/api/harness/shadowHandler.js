@@ -678,6 +678,7 @@ export async function handleRunnerObservation({
   if (gate) return gate
   if (!store || typeof store.getLatestPoolSnapshots !== 'function') return { status: 503, body: { error: 'Harness store unavailable' } }
   const observedAt = new Date(now).toISOString()
+  const deadline = now + 2200
   try {
     const rows = await store.getLatestPoolSnapshots({ network, pool, vault, limit: 2 })
     const latest = Array.isArray(rows) && rows.length ? rows[0] : null
@@ -698,10 +699,10 @@ export async function handleRunnerObservation({
       const valid = Number.isInteger(live.utilizationBps) && live.utilizationBps >= 0 && live.utilizationBps <= 10000 && Number.isFinite(oracleValue) && oracleValue > 0 && Number.isInteger(live.oracleDecimals) && live.oracleDecimals >= 0 && Number.isFinite(oracleAt) && oracleAge <= 600 && oracleAge >= -60 && live.pps != null && live.poolBalance != null
       if (!valid) live = null
     }
-    const ref = live?.oraclePrice ? await referencePrice({ fetchImpl, cache, now }) : { value: null, reason: 'oracle-unavailable' }
+    const ref = live?.oraclePrice ? await referencePrice({ fetchImpl, cache, now, deadline }) : { value: null, reason: 'oracle-unavailable' }
     const oracle = live?.oraclePrice == null ? null : Number(live.oraclePrice?.value ?? live.oraclePrice)
     const divergence = oracleDivergenceBps(oracle, ref.value)
-    const newsResult = await fetchNews({ fetchImpl, cache, apiKey: tavilyApiKey, now })
+    const newsResult = await fetchNews({ fetchImpl, cache, apiKey: tavilyApiKey, now, deadline })
     const valid = utilization !== null && effectiveObserved !== null
     const snapshotMs = Date.parse(latest?.observed_at || '')
     const futureInvalid = !live && Number.isFinite(snapshotMs) && snapshotMs - now > 60_000
