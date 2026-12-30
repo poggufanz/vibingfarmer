@@ -96,6 +96,7 @@ export function toPagesFunction(handler) {
     // Pages bindings remain identical object references on the request; this is essential for
     // D1. URL is copied byte-for-byte, including encoded path/query spelling.
     const req = { method: request.method, headers, body, url: request.url, env }
+    if (typeof context.waitUntil === 'function') req.waitUntil = context.waitUntil.bind(context)
 
     let statusCode = 200
     const resHeaders = new Headers()

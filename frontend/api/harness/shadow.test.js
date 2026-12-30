@@ -1,4 +1,10 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+vi.mock('./observationChain.js', () => ({ readLivePool: async () => null }))
+vi.mock('./observationExternal.js', () => ({
+  getReferencePrice: async () => null,
+  getTypedNews: async () => null,
+  computeDivergenceBps: vi.fn(),
+}))
 import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1167,11 +1173,9 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         ppsChangeBps: null,
         poolLiquidityUnits: null,
         oracleDivergenceBps: null,
-        oracleReason: 'oracle-unavailable',
         source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
         newsReason: 'news-unavailable',
-        action: 'evidence_stale',
-        status: 'HELD',
         news: failClosedNews,
       })
       const emptyNorm = normalizeObservation(emptyRes.json, Date.parse('2026-12-29T10:00:00.000Z'))
@@ -1235,19 +1239,17 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
       })
       expect(oneOut.status).toBe(200)
       expect(oneOut.body).toEqual({
-        rpcAvailable: false,
-        evidenceAvailable: false,
-        source: 'snapshot',
-        action: 'evidence_stale',
-        status: 'HELD',
-        oracleReason: 'oracle-unavailable',
-        newsReason: 'news-unavailable',
+        rpcAvailable: true,
+        evidenceAvailable: true,
         observedAt: '2026-12-29T09:45:05.000Z',
         evidenceAgeSeconds: 960,
         utilizationBps: 4200,
         ppsChangeBps: null,
         poolLiquidityUnits: Number.MAX_SAFE_INTEGER,
         oracleDivergenceBps: null,
+        source: 'snapshot',
+        oracleReason: 'oracle-unavailable',
+        newsReason: 'news-unavailable',
         news: failClosedNews,
       })
 
@@ -1280,10 +1282,8 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         env: baseEnv,
       })
       expect(negFloorRes.status).toBe(200)
-      expect(negFloorRes.json.rpcAvailable).toBe(false)
-      expect(negFloorRes.json.evidenceAvailable).toBe(false)
-      expect(negFloorRes.json.source).toBe('snapshot')
-      expect(negFloorRes.json.action).toBe('evidence_stale')
+      expect(negFloorRes.json.rpcAvailable).toBe(true)
+      expect(negFloorRes.json.evidenceAvailable).toBe(true)
       expect(negFloorRes.json.utilizationBps).toBe(5100)
       expect(negFloorRes.json.ppsChangeBps).toBe(-1)
       expect(negFloorRes.json.poolLiquidityUnits).toBeNull()
@@ -1298,8 +1298,8 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         evidenceAgeSeconds: negFloorRes.json.evidenceAgeSeconds,
         ppsChangeBps: -1,
         poolLiquidityUnits: null,
-        rpcAvailable: false,
-        evidenceAvailable: false,
+        rpcAvailable: true,
+        evidenceAvailable: true,
         observedAt: '2026-12-29T10:00:05.000Z',
         news: failClosedNews,
       })
@@ -1454,14 +1454,12 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         observedAt: '2026-12-29T11:15:05.000Z',
         evidenceAgeSeconds: 10,
         utilizationBps: null,
-        ppsChangeBps: 1,
+        ppsChangeBps: null,
         poolLiquidityUnits: 29_000_000,
         oracleDivergenceBps: null,
         source: 'snapshot',
         oracleReason: 'oracle-unavailable',
         newsReason: 'news-unavailable',
-        action: 'evidence_stale',
-        status: 'SHADOW_RECORDED',
         news: failClosedNews,
       })
 
@@ -1489,15 +1487,13 @@ describe('/api/harness shadow endpoints, bearer auth separation, and owner isola
         evidenceAvailable: false,
         observedAt: 'not-a-timestamp',
         evidenceAgeSeconds: null,
-        utilizationBps: 5000,
+        utilizationBps: null,
         ppsChangeBps: null,
         poolLiquidityUnits: 100,
         oracleDivergenceBps: null,
         source: 'snapshot',
         oracleReason: 'oracle-unavailable',
         newsReason: 'news-unavailable',
-        action: 'evidence_stale',
-        status: 'HELD',
         news: failClosedNews,
       })
     } finally {

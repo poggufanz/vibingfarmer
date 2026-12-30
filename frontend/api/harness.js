@@ -135,9 +135,11 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
         secret: runnerSecret,
         providedSecret,
         store,
+        waitUntil: req.waitUntil,
         tavilyApiKey: req.env?.TAVILY_API_KEY,
-        rpcUrl: req.env?.SOROBAN_RPC_URL,
-        oracleAddress: req.env?.SOROBAN_ORACLE_ADDRESS,
+        rpcUrl:
+          req.env?.SOROBAN_RPC_URL ||
+          (target.network === 'stellar-testnet' ? 'https://soroban-testnet.stellar.org' : null),
         ...target,
       })
       return json(res, out.status, out.body)

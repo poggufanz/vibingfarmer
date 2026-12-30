@@ -1,28 +1,154 @@
-import { describe, expect, it, vi } from 'vitest'
-import { createFetchChainReader, oracleDivergenceBps, readChain, referencePrice, retryRead } from './observationSources.js'
+import { it, expect, vi } from 'vitest'
+import { handleRunnerObservation } from './shadowHandler.js'
+import { OBSERVATION_DEADLINE_MS as budget } from './observationSources.js'
 
-describe('live observation sources', () => {
-  it('retries transient reads once and runs chain calls in parallel', async () => {
-    let n = 0
-    const reader = vi.fn(async (name) => { if (name === 'get_reserve' && n++ === 0) throw new Error('network'); return name === 'get_config' ? { utilizationBps: 9500 } : {} })
-    const out = await readChain({ chainReader: reader, network: 'test', pool: 'p', vault: 'v' })
-    expect(out.utilizationBps).toBe(9500); expect(reader).toHaveBeenCalledTimes(7)
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const auth = { secret: 'test', providedSecret: 'test', tavilyApiKey: 'test-key' }
+const live = {
+  utilizationBps: 100,
+  freeBalanceUnits: '123',
+  ppsUnits: '1',
+  oracle: null,
+  oracleReason: 'unavailable',
+}
+
+it('shares one deadline across delayed store, pool, cache, fetch and parsing', async () => {
+  const completed = []
+  const aborted = []
+  const settled = []
+  const watch = (name, signal) => signal.addEventListener('abort', () => aborted.push(name))
+  const started = Date.now()
+  const row = {
+    observed_at: new Date(started - 600000).toISOString(),
+    utilization_bps: 9500,
+    free_balance_units: '22',
+  }
+  let observed, shared
+  const result = await handleRunnerObservation({
+    ...auth,
+    store: {
+      async getLatestPoolSnapshots({ signal, observedAt }) {
+        observed = Date.parse(observedAt)
+        shared = signal
+        watch('store', signal)
+        await delay(350)
+        return [row]
+      },
+    },
+    async readPool({ signal }) {
+      watch('pool', signal)
+      await delay(budget + 150)
+      settled.push('pool')
+      return live
+    },
+    cache: {
+      async match(key, { signal }) {
+        watch('match', signal)
+        await delay(75)
+        return null
+      },
+      async put(key, response, { signal }) {
+        watch('put', signal)
+        await delay(budget)
+        settled.push('put')
+      },
+    },
+    async fetchImpl(url, { signal }) {
+      const news = String(url).includes('tavily')
+      expect(signal.aborted).toBe(false)
+      completed.push(news ? 'news' : 'price')
+      await delay(75)
+      const data = news
+        ? { results: [{ title: 'calm' }] }
+        : {
+            'usd-coin': { usd: 1 },
+            error: [],
+            result: { USDCUSD: { c: ['1'] } },
+            data: { amount: '1', currency: 'USD', base: 'USDC' },
+          }
+      return new Response(
+        new ReadableStream({
+          async pull(controller) {
+            await delay(75)
+            completed.push('parse')
+            controller.enqueue(new TextEncoder().encode(JSON.stringify(data)))
+            controller.close()
+          },
+        })
+      )
+    },
   })
-  it('uses ceiling divergence and rejects disagreement', async () => {
-    expect(oracleDivergenceBps(1, 0.9997)).toBe(4)
-    const fetchImpl = vi.fn(async (url) => ({ ok: true, json: async () => url.includes('coingecko') ? { usd: 1 } : url.includes('kraken') ? { result: { USDCUSD: { c: ['1'] } } } : { data: { amount: '0.5' } } }))
-    expect((await referencePrice({ fetchImpl })).value).toBeNull()
+  const elapsed = Date.now() - started
+  expect(observed).toBeGreaterThanOrEqual(started)
+  expect(observed - started).toBeLessThan(50)
+  expect(shared.aborted).toBe(true)
+  expect(elapsed).toBeGreaterThanOrEqual(budget - 5)
+  expect(elapsed).toBeLessThan(budget + 150)
+  // Completed fetches release their abort listeners. Only outstanding work must abort.
+  expect(completed.sort()).toEqual(
+    ['news', 'price', 'price', 'price', 'parse', 'parse', 'parse', 'parse'].sort()
+  )
+  expect(aborted.sort()).toEqual(['store', 'pool', 'match', 'match', 'put', 'put'].sort())
+  expect(result.body).toMatchObject({
+    source: 'snapshot',
+    observedAt: row.observed_at,
+    evidenceAgeSeconds: 600 + Math.floor(budget / 1000),
+    evidenceAvailable: true,
+    utilizationBps: 9500,
+    poolLiquidityUnits: 22,
+    oracleDivergenceBps: null,
   })
-  it('does not retry permanent failures', async () => { await expect(retryRead(() => { throw new Error('bad data') })).rejects.toThrow('bad data') })
+  const before = JSON.stringify(result)
+  expect(settled).toHaveLength(0)
+  await delay(500)
+  expect(settled).toHaveLength(3)
+  expect(JSON.stringify(result)).toBe(before)
+}, 12000)
+it('does not wait for stalled news after the pool is ready', async () => {
+  const aborted = []
+  const fetchImpl = vi.fn(
+    (url, { signal }) =>
+      new Promise(() => {
+        signal.addEventListener('abort', () => aborted.push(url))
+      })
+  )
+  const started = Date.now()
+  const { body } = await handleRunnerObservation({
+    ...auth,
+    store: { getLatestPoolSnapshots: async () => [] },
+    readPool: async () => {
+      await delay(20)
+      return live
+    },
+    fetchImpl,
+  })
+  expect(Date.now() - started).toBeLessThan(500)
+  expect(aborted).toHaveLength(4)
+  expect(body.source).toBe('live')
+  expect(body.news.status).toBe('unknown')
+  expect(fetchImpl.mock.calls.some(([url]) => String(url).includes('tavily'))).toBe(true)
 })
-
-it('createFetchChainReader uses injected transport factory and decodes calls', async () => {
-  const calls = []
-  const transportFactory = vi.fn(async ({ rpcUrl, fetchImpl }) => { calls.push({ rpcUrl, fetchImpl }); return { simulateTransaction: vi.fn() } })
-  const reader = createFetchChainReader({ rpcUrl: 'https://never.invalid', pool: 'POOL', vault: 'VAULT', oracleAddress: 'ORACLE', fetchImpl: vi.fn(), transportFactory })
-  expect(reader).toBeDefined()
-  expect(transportFactory).not.toHaveBeenCalled()
-  await expect(reader('get_reserve', { pool: 'POOL', vault: 'VAULT' })).rejects.toThrow()
-  expect(transportFactory).toHaveBeenCalledTimes(1)
-  expect(calls[0].rpcUrl).toBe('https://never.invalid')
+it('lets Pages finish a bounded news refresh without changing the returned evidence', async () => {
+  let background
+  const writes = []
+  const result = await handleRunnerObservation({
+    ...auth,
+    waitUntil: (task) => {
+      background = task
+    },
+    store: { getLatestPoolSnapshots: async () => [] },
+    readPool: async () => live,
+    cache: { match: async () => null, put: async (key, res) => writes.push(await res.json()) },
+    fetchImpl: async (url) => {
+      if (!String(url).includes('tavily')) return Response.json({})
+      await delay(60)
+      return Response.json({ results: [{ title: 'calm' }] })
+    },
+  })
+  const before = JSON.stringify(result)
+  expect(result.body.news.status).toBe('unknown')
+  expect(background).toBeInstanceOf(Promise)
+  await background
+  expect(writes.some((entry) => entry.ttl === 7200)).toBe(true)
+  expect(JSON.stringify(result)).toBe(before)
 })

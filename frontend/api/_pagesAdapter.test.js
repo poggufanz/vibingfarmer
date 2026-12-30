@@ -251,3 +251,19 @@ describe('Cloudflare Pages Node-style adapter', () => {
     logged.mockRestore()
   })
 })
+
+it('binds optional waitUntil to the Pages request context', async () => {
+  const job = Promise.resolve()
+  const context = {
+    request: new Request('https://app.example/'),
+    waitUntil: vi.fn(function (task) {
+      expect(this).toBe(context)
+      expect(task).toBe(job)
+    }),
+  }
+  await toPagesFunction((req, res) => {
+    req.waitUntil(job)
+    res.end('{}')
+  })(context)
+  expect(context.waitUntil).toHaveBeenCalledOnce()
+})
