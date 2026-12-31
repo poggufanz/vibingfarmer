@@ -1,4 +1,5 @@
 import {
+  NO_RELEVANT_NEWS,
   typedNewsFromSearchData,
   unknownNewsRecord,
   sanitizeNewsSignals,
@@ -7,7 +8,7 @@ import {
 const PRICE_TTL = 60
 const NEWS_TTL = 7200
 const FAILURE_TTL = 3600
-const NEWS_KEY = 'news-v2'
+const NEWS_KEY = 'news-v3'
 // Per-isolate markers only. Never share request-bound I/O between Pages events.
 const refreshingNews = new Set()
 const positive = (n) => Number.isFinite(n) && n > 0
@@ -231,8 +232,10 @@ function cachedNews(entry) {
   if (!entry?.news) return null
   const { news, ttl, fetchedAt: now } = entry
   let expected
-  if (ttl === FAILURE_TTL) expected = unknownNewsRecord({ now })
-  else if (ttl === NEWS_TTL && Array.isArray(news.signals)) {
+  if (ttl === FAILURE_TTL) {
+    const reason = news.reasonCode === NO_RELEVANT_NEWS ? NO_RELEVANT_NEWS : undefined
+    expected = unknownNewsRecord({ now, reason })
+  } else if (ttl === NEWS_TTL && Array.isArray(news.signals)) {
     const signals = sanitizeNewsSignals(news.signals)
     expected = typedNewsFromSearchData({ answer: signals.join(' ') || 'quiet' }, { now })
   } else return null
@@ -275,11 +278,11 @@ async function refreshNews(options, unknown) {
     }),
   })
   // Require actual article text. A standalone generated answer is not evidence.
-  const typed = typedNewsFromSearchData({ results: data?.results }, { now })
-  const news =
-    typed.status === 'known' && !signal?.aborted
-      ? { ...typed, sources: [], sourceCount: 0 }
+  const typed =
+    Array.isArray(data?.results) && !signal?.aborted
+      ? typedNewsFromSearchData(data, { now, runnerRelevantOnly: true })
       : unknown
+  const news = { ...typed, sources: [], sourceCount: 0 }
   await write(options, NEWS_KEY, news.status === 'known' ? NEWS_TTL : FAILURE_TTL, { news })
   return newsResult(news)
 }
