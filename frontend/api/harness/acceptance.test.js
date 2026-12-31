@@ -28,13 +28,14 @@ async function observe({
   pool = live,
   prices = [1, 1, 1],
   failure = false,
+  results = [{ title: raw, content: 'Stellar markets calm' }],
   cache,
   ...overrides
 } = {}) {
   const fetchImpl = vi.fn(async (url) => {
     const u = String(url)
     if (u.includes('tavily'))
-      return Response.json(failure ? {} : { results: [{ title: raw, content: 'markets calm' }] }, {
+      return Response.json(failure ? {} : { results }, {
         status: failure ? 503 : 200,
       })
     if (u.includes('coingecko')) return Response.json({ 'usd-coin': { usd: prices[0] } })
@@ -147,6 +148,15 @@ it('G typed news gates entry independently of pool', async () => {
     reason_code: 'news_risk',
   })
 })
+it('holds entry on irrelevant reports and on attacks explicitly involving USDC', async () => {
+  const irrelevant = await observe({ results: [{ title: 'Drift publishes monthly report' }] })
+  expect(irrelevant.body.news).toMatchObject({ status: 'unknown', reasonCode: 'no-relevant-news' })
+  const attack = await observe({ results: [{ title: 'Attackers steal $20M in USDC from Drift' }] })
+  expect(attack.body.news).toMatchObject({ status: 'known', riskType: 'exploit', severity: 'high' })
+  for (const { body } of [irrelevant, attack]) {
+    expect(await decide(body, 'entry')).toMatchObject({ status: 'HELD', reason_code: 'news_risk' })
+  }
+})
 it('H auth precedes all reads', async () => {
   const spy = vi.fn()
   for (const [key, providedSecret, status] of [
@@ -171,17 +181,32 @@ it('H auth precedes all reads', async () => {
 })
 it('I credentials and raw news stay out of cache, logs and response', async () => {
   const entries = []
+  const reads = []
   const logs = ['log', 'warn', 'error'].map((name) =>
     vi.spyOn(console, name).mockImplementation(() => {})
   )
   try {
     const out = await observe({
+      results: [
+        { title: 'Drift hacked ' + raw },
+        {
+          title: 'Stellar update',
+          content: 'Market steady ' + raw,
+          url: 'https://example.org/' + raw,
+        },
+      ],
       cache: {
-        match: async () => null,
+        match: async (key) => {
+          reads.push(key.url)
+          return null
+        },
         put: async (key, response) => entries.push([key.url ?? key, await response.text()]),
       },
     })
     expect(entries.length).toBeGreaterThanOrEqual(2)
+    expect(reads.some((url) => url.endsWith('/news-v2'))).toBe(false)
+    expect(entries.some(([url]) => url.endsWith('/news-v3'))).toBe(true)
+    expect(out.body.news).toMatchObject({ status: 'known', turbulence: 'calm', sources: [] })
     const run = await decide(out.body, 'entry')
     expect(run.status).toBe('SHADOW_RECORDED')
     const data = JSON.stringify([entries, out, run, logs.map((l) => l.mock.calls)])
@@ -486,7 +511,7 @@ it('GET runs unsigned XDR simulations and preserves atomic PPS precision through
   const res = await p.response
   expect(res.status).toBe(200)
   expect(p.waitUntil).toHaveBeenCalledOnce()
-  news.resolve(Response.json({ results: [{ title: raw, content: 'markets calm' }] }))
+  news.resolve(Response.json({ results: [{ title: raw, content: 'Stellar markets calm' }] }))
   await Promise.all(p.tasks)
   expect(p.prepare).toHaveBeenCalledTimes(2)
   expect(p.entries.length).toBeGreaterThanOrEqual(2)
