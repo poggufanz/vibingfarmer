@@ -2,6 +2,7 @@
 // Every route requires a valid SEP-10 JWT (GET included); owner is always the
 // verified JWT subject. Only G-account SEP-10 is supported today; VF Wallet
 // C-account owners are explicitly unsupported until a C-account proof exists.
+import { liveHandler } from './harness/liveHandler.js'
 import { requireJwt } from './vf/_vfauth.js'
 import { durableRateLimit } from './durableRateLimit.js'
 import { createObservationDeadline } from './harness/observationSources.js'
@@ -144,7 +145,11 @@ async function observationRoute(req, res, rateLimitImpl) {
   return json(res, out.status, out.body)
 }
 
-export default async function harnessRoute(req, res, { rateLimitImpl = durableRateLimit } = {}) {
+export default async function harnessRoute(
+  req,
+  res,
+  { rateLimitImpl = durableRateLimit, verifier, fetchImpl } = {}
+) {
   res.setHeader('Access-Control-Allow-Origin', '*')
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS')
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization')
@@ -163,6 +168,11 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
   if (bodyTooLarge(req)) return json(res, 413, { error: 'Request body too large' })
 
   const store = req.env?.VF_DB ? createHarnessStore(req.env.VF_DB) : null
+
+  if (['/runner/grants', '/runner/live-ingest'].includes(sub)) {
+    const out = await liveHandler({ req, sub, store })
+    return json(res, out.status, out.body)
+  }
 
   // Runner endpoints use the dedicated HARNESS_RUNNER_INGEST_SECRET bearer
   // (completely separate from AGENT_INDEX_INGEST_SECRET and SEP-10 user JWTs).
@@ -198,6 +208,19 @@ export default async function harnessRoute(req, res, { rateLimitImpl = durableRa
   const owner = jwtPayload.sub
   if (typeof owner !== 'string' || !owner.startsWith('G')) {
     return json(res, 403, { error: 'Account type is not supported yet' })
+  }
+
+  if (/^\/(signers|grants(?:\/[^/]+(?:\/(?:sync-action|playbook-eligibility))?)?)$/.test(sub)) {
+    const out = await liveHandler({
+      req,
+      sub,
+      store,
+      owner,
+      verifier,
+      fetchImpl,
+      query: harnessQuery(req),
+    })
+    return json(res, out.status, out.body)
   }
 
   if (req.method === 'POST' && sub === '/playbooks/compile') {

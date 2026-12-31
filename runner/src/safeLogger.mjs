@@ -1,5 +1,5 @@
-// Operational logging boundary for the shadow runner. Mirrors relayer/src/safeLogger.mjs:
-// closed event codes, allow-listed metadata keys, never logs secrets, prompts, or raw web text.
+// Both runner modes log only approved event codes and metadata.
+// Secrets, prompts and raw web text stay out of operational logs.
 
 const CODE_RE = /^[A-Z][A-Z0-9]*(?:[._-][A-Z0-9]+)*$/
 const LOWER_CODE_RE = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/
@@ -29,14 +29,7 @@ const CLOSED_VALUES = Object.freeze({
   action: new Set(['act', 'exit_all', 'hold', 'start', 'stop']),
   component: new Set(['http', 'outbox', 'preflight', 'runner', 'sqlite']),
   mode: new Set(['rules-only', 'with-model']),
-  status: new Set([
-    'OBSERVING',
-    'PROPOSED',
-    'VALIDATED',
-    'SHADOW_RECORDED',
-    'HELD',
-    'FAILED',
-  ]),
+  status: new Set(['OBSERVING', 'PROPOSED', 'VALIDATED', 'SHADOW_RECORDED', 'HELD', 'FAILED']),
   tickKind: new Set(['entry', 'exit']),
 })
 
@@ -45,6 +38,7 @@ function safeCode(value, { lower = false } = {}) {
   return (
     typeof value === 'string' &&
     value.length <= MAX_CODE_LENGTH &&
+    !/^(?:S[A-Z2-7]{55}|[0-9a-f]{64})$/i.test(value) &&
     pattern.test(value) &&
     !SECRET_MARKER_RE.test(value)
   )
@@ -57,7 +51,11 @@ function stableCode(value) {
 function safeValue(key, value) {
   if (!SAFE_KEYS.has(key)) return undefined
   if (typeof value === 'boolean') return value
-  if (typeof value === 'number' && Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000_000) {
+  if (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    Math.abs(value) <= 1_000_000_000
+  ) {
     return value
   }
   if (typeof value !== 'string' || value.length > MAX_STRING || SECRET_MARKER_RE.test(value)) {

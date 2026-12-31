@@ -1,6 +1,9 @@
 import { onRequest } from '../../functions/api/harness/[[path]].js'
+import { createRequire } from 'node:module'
 import { afterEach, it, expect, vi } from 'vitest'
 import { createShadowEngine } from '../../../runner/src/engine.mjs'
+import { createLiveEngine } from '../../../runner/src/liveEngine.mjs'
+import { fetchLatestObservation } from '../../../runner/src/main.mjs'
 import { createShadowStore } from '../../../runner/src/store.mjs'
 import { normalizeObservation } from '../../../runner/src/decision.mjs'
 import { compilePlaybook } from '../../src/strategy/playbookCompiler.js'
@@ -69,20 +72,22 @@ async function observe({
   })
   return out
 }
+async function activePlaybook() {
+  const compiled = await compilePlaybook(DEFAULT_PLAYBOOK)
+  return {
+    owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
+    mode: 'rules-only',
+    status: 'active',
+    playbook: compiled.playbook,
+    playbook_digest: compiled.digest,
+  }
+}
 async function decide(body, tickKind = 'exit') {
   expect(body).not.toHaveProperty('action')
   expect(body).not.toHaveProperty('status')
   const store = createShadowStore(':memory:')
   try {
-    const compiled = await compilePlaybook(DEFAULT_PLAYBOOK)
-    const subscription = {
-      id: 'test',
-      owner: 'GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF',
-      mode: 'rules-only',
-      status: 'active',
-      playbook: compiled.playbook,
-      playbook_digest: compiled.digest,
-    }
+    const subscription = { id: 'test', ...(await activePlaybook()) }
     const { run } = await createShadowEngine({ store }).executeTick({
       subscription,
       tickKind,
@@ -278,6 +283,130 @@ afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
+
+async function decideLive(body, tickKind) {
+  const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite')
+  const db = new DatabaseSync(':memory:')
+  const chain = {
+    ledger: async () => 100,
+    snapshot: async () => ({
+      history: {},
+      remaining_in_level: 100000n,
+      remaining_in_mandate: 1000000n,
+      harness: { max_tranche: 100000n, min_tranche: 1n },
+    }),
+    balance: async () => 100n,
+    revalidate: async () => ({ safe: true, amount: 100n }),
+    prepare: async (_, { leg = 0 }) => ({ hash: (leg ? 'c' : 'b').repeat(64), leg }),
+    submit: vi.fn(async ({ hash }) => ({ hash })),
+    confirm: async () => 'SUCCESS',
+  }
+  try {
+    const grant = {
+      ...(await activePlaybook()),
+      permission_id: 'a'.repeat(64),
+      mandate_ceiling_units: '1000000',
+      initial_per_execution_max_units: '100000',
+    }
+    const engine = createLiveEngine({ db, chain })
+    const run = await engine.executeTick(grant, 'tick', tickKind, body)
+    return { run, submitted: chain.submit.mock.calls.map(([prepared]) => prepared.leg) }
+  } finally {
+    db.close()
+  }
+}
+
+it.each([
+  ['entry', 'calm', 'live', 'act'],
+  ['entry', 'unknown', 'live', 'hold'],
+  ['entry', 'high', 'live', 'hold'],
+  ['exit', 'unknown', 'live', 'exit_all'],
+  ['exit', 'high', 'live', 'exit_all'],
+  ['entry', 'calm', 'snapshot', 'hold'],
+])(
+  'Pages to live and shadow runners: %s with %s news and %s data',
+  async (kind, news, source, action) => {
+    const { createChainFixture, int } = await import('./observationChain.fixture.js')
+    vi.useFakeTimers({ now })
+    const pool = createChainFixture({
+      now,
+      overrides: { balance: int(500000000n), price_per_share: int(10000000n) },
+    })
+    // Low live utilization keeps the oracle as the only exit trigger.
+    const price = kind === 'exit' ? 0.8 : 0.9997
+    const apiUrl = 'https://app.example/api/harness'
+    const observation = fetchLatestObservation(apiUrl + '/runner/observation', {
+      apiUrl,
+      ingestSecret: secret,
+      fetchImpl: (_, init) =>
+        pages({
+          token: init.headers?.Authorization?.slice(7) ?? '',
+          rows: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 2100))
+            return [
+              {
+                observed_at: iso(1200),
+                utilization_bps: 9800,
+                pps_units: '10000000',
+                pps_decimals: 7,
+              },
+            ]
+          },
+          fetchImpl: async (url, request) => {
+            if (url === rpc)
+              return source === 'live'
+                ? pool.fetchImpl(url, request)
+                : new Response(null, { status: 400 })
+            if (url.includes('tavily')) {
+              if (news === 'unknown') return new Response(null, { status: 503 })
+              return Response.json({
+                results: [{ title: news === 'high' ? 'USDC depeg' : 'USDC markets calm' }],
+              })
+            }
+            return Response.json({
+              'usd-coin': { usd: price },
+              error: [],
+              result: { USDCUSD: { c: [String(price)] } },
+              data: { base: 'USDC', currency: 'USD', amount: String(price) },
+            })
+          },
+        }).response,
+    })
+    await vi.advanceTimersByTimeAsync(2100)
+    const body = await observation
+    const fresh = source === 'live'
+    const evidence = {
+      observedAt: iso(fresh ? 0 : 1200),
+      evidenceAgeSeconds: fresh ? 2 : 1202,
+      utilizationBps: fresh ? 4999 : 9800,
+      oracleDivergenceBps: !fresh ? null : kind === 'exit' ? 2500 : 4,
+    }
+    expect(body).toMatchObject({
+      ...evidence,
+      source,
+      oracleReason: fresh ? null : 'oracle-unavailable',
+      newsReason: news === 'unknown' ? 'news-unavailable' : null,
+      news:
+        news === 'unknown'
+          ? { status: 'unknown' }
+          : { status: 'known', severity: news === 'high' ? 'high' : 'none' },
+    })
+    const { run, submitted } = await decideLive(body, kind)
+    const shadow = await decide(body, kind)
+    if (action === 'hold') {
+      const held = { action, status: 'HELD', reason_code: fresh ? 'news_risk' : 'evidence_stale' }
+      expect(run).toMatchObject(held)
+      expect(shadow).toMatchObject(held)
+      expect(submitted).toEqual([])
+    } else {
+      expect(run).toMatchObject({ action, status: 'COMMITTED' })
+      expect(JSON.parse(run.evidence_summary_json)).toMatchObject(evidence)
+      expect(shadow).toMatchObject({ action, status: 'SHADOW_RECORDED' })
+      expect(submitted).toEqual(kind === 'exit' ? [0, 1] : [0])
+    }
+  }
+)
+
 it.each([
   ['', secret, 503],
   [secret, 'wrong', 401],

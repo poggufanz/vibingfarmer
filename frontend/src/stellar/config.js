@@ -197,3 +197,7 @@ export const RELAY_PROXY_URL = API_BASE
   ? `${API_BASE}/api/stellar-relay`
   : VF_RELAY || '/api/stellar-relay'
 export const FAUCET_PROXY_URL = API_BASE ? `${API_BASE}/api/faucet` : '/api/faucet'
+
+// Stage 3 is a separate deployment. Never fall back to the legacy funding router.
+export const HARNESS_ROUTER = env('VITE_HARNESS_ROUTER') || ''
+export const HARNESS_GUARD = env('VITE_HARNESS_GUARD') || ''

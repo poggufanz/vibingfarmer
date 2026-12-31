@@ -1,5 +1,4 @@
-// Shadow runner daemon entry point (opt-in compose profile: ["runner"]).
-// Fails fast if any Stellar signing secret env var is present.
+// Runner daemon starts in shadow mode unless testnet execution is explicitly enabled.
 import { createSafeLogger } from './safeLogger.mjs'
 import { runnerPreflight } from './preflight.mjs'
 import { createShadowStore } from './store.mjs'
@@ -105,7 +104,10 @@ export async function startRunner(env = process.env) {
   const exitIntervalMs = envInt('RUNNER_EXIT_INTERVAL_MS', DEFAULT_EXIT_INTERVAL_MS)
   const modelTimeoutMs = envInt('RUNNER_MODEL_TIMEOUT_MS', DEFAULT_MODEL_TIMEOUT_MS)
   const fetchTimeoutMs = envInt('RUNNER_FETCH_TIMEOUT_MS', DEFAULT_FETCH_TIMEOUT_MS)
-  const flushIntervalMs = envInt('RUNNER_OUTBOX_FLUSH_INTERVAL_MS', DEFAULT_OUTBOX_FLUSH_INTERVAL_MS)
+  const flushIntervalMs = envInt(
+    'RUNNER_OUTBOX_FLUSH_INTERVAL_MS',
+    DEFAULT_OUTBOX_FLUSH_INTERVAL_MS
+  )
   const dailyOwnerTokenQuota = envInt(
     'RUNNER_DAILY_OWNER_TOKEN_QUOTA',
     DEFAULT_DAILY_OWNER_TOKEN_QUOTA
@@ -121,6 +123,19 @@ export async function startRunner(env = process.env) {
     model: env.RUNNER_HOST_AI_MODEL || 'deepseek-v4-flash',
     timeoutMs: modelTimeoutMs,
   })
+
+  if (env.RUNNER_MODE === 'testnet') {
+    const { startLive } = await import('./liveRuntime.mjs')
+    return startLive({
+      env,
+      logger,
+      modelAdapter,
+      quota: dailyOwnerTokenQuota,
+      intervals: { entry: entryIntervalMs, exit: exitIntervalMs, flush: flushIntervalMs },
+      observe: () =>
+        fetchLatestObservation(observationUrl, { timeoutMs: fetchTimeoutMs, apiUrl, ingestSecret }),
+    })
+  }
 
   const store = createShadowStore(dbPath)
   const engine = createShadowEngine({
@@ -246,7 +261,9 @@ if (isDirect) {
       })
     },
     (err) => {
-      console.error(JSON.stringify({ level: 'error', code: err?.reasonCode || 'RUNNER_START_FAILED' }))
+      console.error(
+        JSON.stringify({ level: 'error', code: err?.reasonCode || 'RUNNER_START_FAILED' })
+      )
       process.exit(1)
     }
   )

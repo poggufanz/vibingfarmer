@@ -20,6 +20,11 @@
 //   { action: 'wallet' }            → { address }           (relayer pubkey — fund it)
 //   { action: 'submit', xdr }       → { hash, status }      (fee-bump + submit + poll)
 
+import {
+  runnerKeyValid,
+  runnerNetworkValid,
+  verifyRunnerSubmission,
+} from './stellar-runner-auth.js'
 import { applyCors, runtimeEnv, runtimeValue } from './_guard.js'
 import { durableRateLimit, RATE_LIMIT_UPSERT_SQL } from './durableRateLimit.js'
 import { StrKey } from '@stellar/stellar-sdk'
@@ -1062,7 +1067,19 @@ export default async function handler(req, res) {
     res.statusCode = 405
     return res.end(JSON.stringify({ error: 'Method not allowed' }))
   }
-  if (!applyCors(req, res)) return
+  const headers = req.headers ?? {}
+  const runner = !('origin' in headers) && !('referer' in headers) && 'x-vf-runner-key' in headers
+  const forbidden = () => {
+    res.statusCode = 403
+    return res.end(JSON.stringify({ error: 'Forbidden' }))
+  }
+  if (!runner && !applyCors(req, res)) return
+  if (
+    runner &&
+    (!runnerKeyValid(runtimeEnv(req), headers['x-vf-runner-key']) ||
+      !runnerNetworkValid(runtimeEnv(req)))
+  )
+    return forbidden()
   // ≤15/min/IP, durable across isolates (one D1 counter per IP — an isolate fan-out can
   // no longer multiply the allowance). See the fixed-window note above for the residual
   // ~2x boundary burst. This per-IP tier applies to ALL requests; the global daily sponsor
@@ -1118,6 +1135,7 @@ export default async function handler(req, res) {
       throw new RelayError('relayer secret disagrees with tracked deployment identity')
     }
 
+    if (runner && body.action !== 'submit') return forbidden()
     if (body.action === 'wallet') {
       return res.end(JSON.stringify({ address: relayerKeypair.publicKey() }))
     }
@@ -1128,6 +1146,20 @@ export default async function handler(req, res) {
     if (body.action === 'submit' || (!body.action && typeof body.xdr === 'string')) {
       if (typeof body.xdr !== 'string' || !body.xdr) return bad(res, 'Invalid xdr')
       const rpcServer = new mod.rpc.Server(relayConfig.rpcUrl)
+      if (runner) {
+        try {
+          await verifyRunnerSubmission({
+            sdk: mod,
+            env: runtimeEnv(req),
+            config: relayConfig,
+            source: relayerKeypair.publicKey(),
+            encoded: body.xdr,
+            server: rpcServer,
+          })
+        } catch {
+          return forbidden()
+        }
+      }
       // Contract-instance ledger read: instance → executable → wasm hash (hex), null for SACs.
       const getWasmHash = async (contractId) => {
         const entry = await rpcServer.getContractData(

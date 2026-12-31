@@ -1,11 +1,35 @@
 // Real-Chromium UI integration for /prove (Prove) with a mocked wallet, SEP-10 auth,
 // and harness API. It covers the verified G-account flow, C-account rejection, cleared
 // old output across account/error switches, stale in-flight responses, selected losing
-// cases with action mismatch/unassessed reason, and compact heldout output. No extension,
-// secret, provider call, or real network is used; the wallet stub lives only in this test.
+// cases with action mismatch/unassessed reason, and compact heldout output. Stage 4 signs
+// real testnet XDR with ephemeral keys confined to the Playwright process.
+import { Buffer } from 'node:buffer'
 import { test, expect } from '@playwright/test'
+import {
+  Address,
+  Keypair,
+  Networks,
+  SorobanDataBuilder,
+  StrKey,
+  TransactionBuilder,
+  WebAuth,
+  scValToNative,
+  xdr,
+} from '@stellar/stellar-sdk'
 import { HELDOUT_LIMITATION, computeVerdict, evaluateArena } from '../src/strategy/arena.js'
+import { compilePlaybook } from '../src/strategy/playbookCompiler.js'
 import { DEFAULT_PLAYBOOK } from '../src/strategy/playbookDefaults.js'
+
+// Later Playwright routes handle the API/RPC fixtures. Only local Vite assets may fall through.
+test.use({ serviceWorkers: 'block' })
+test.beforeEach(async ({ page, baseURL }) => {
+  const { origin } = new URL(baseURL)
+  await page.route(
+    (url) =>
+      url.origin !== origin || (url.pathname.startsWith('/api/') && !url.pathname.endsWith('.js')),
+    (route) => route.abort()
+  )
+})
 
 const clone = (value) => JSON.parse(JSON.stringify(value))
 const INDONESIAN_RESIDUE =
@@ -73,21 +97,22 @@ async function apiResponseFor(mode, arenaId) {
   }
 }
 
-async function installCommonRoutes(page, { getToken, getRules, getModel }) {
-  await page.addInitScript(() => {
+async function installCommonRoutes(page, { getToken, getRules, getModel, wallet = {} }) {
+  await page.exposeFunction('__proveSignTx', wallet.sign ?? ((raw) => raw + ':signed'))
+  await page.addInitScript((address) => {
     try {
       window.localStorage.setItem('yv_skip_landing', 'true')
       window.localStorage.setItem('yv_onboarded', 'true')
     } catch {}
-    window.__proveWalletAddress = 'GOWNER123'
-  })
+    window.__proveWalletAddress = address
+  }, wallet.address ?? 'GOWNER123')
   await page.route('**/src/stellar/walletKit.js*', (route) =>
     route.fulfill({
       contentType: 'application/javascript',
       body: `const address = () => window.__proveWalletAddress
       export async function connectWallet() { return address() }
       export async function getUserAddress() { return address() }
-      export async function signTxXdr(xdr) { return xdr + ':signed' }
+      export async function signTxXdr(xdr) { return window.__proveSignTx(xdr) }
       export function getActiveAccount() { return null }
       export function onActiveAccountChange() { return () => {} }
       export async function connectActiveAccount() { return address() }
@@ -97,27 +122,24 @@ async function installCommonRoutes(page, { getToken, getRules, getModel }) {
       export function subscribeActiveAccountChanges() { return () => {} }`,
     })
   )
-  await page.route('**/api/vf/auth/challenge*', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ transaction: 'CHAL' }),
-    })
-  )
-  await page.route('**/api/vf/auth/token', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify(getToken()),
-    })
-  )
-  await page.route('**/api/harness/playbooks/compile', (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ ok: true, digest: 'd'.repeat(64) }),
-    })
-  )
+  await page.route('**/api/vf/auth/challenge*', (route) => {
+    expect(route.request().method()).toBe('GET')
+    if (wallet.address)
+      expect(new URL(route.request().url()).searchParams.get('account')).toBe(wallet.address)
+    return route.fulfill({ json: { transaction: wallet.challenge ?? 'CHAL' } })
+  })
+  await page.route('**/api/vf/auth/token', (route) => {
+    expect(route.request().method()).toBe('POST')
+    return route.fulfill({ json: getToken(route.request().postDataJSON().transaction) })
+  })
+  await page.route('**/api/harness/playbooks/compile', async (route) => {
+    const { playbook } = route.request().postDataJSON()
+    return route.fulfill({ json: await compilePlaybook(playbook) })
+  })
+  await page.route('**/api/harness/grants', (route) => {
+    expect(route.request().method()).toBe('GET')
+    return route.fulfill({ json: { grants: [] } })
+  })
   await page.route('**/api/harness/playbooks/*/prove', async (route) => {
     const body = route.request().postDataJSON()
     return route.fulfill({
@@ -208,6 +230,12 @@ test('Prove renders in Chromium with verified G wallet, error clearing, and C re
   await page.getByRole('button', { name: 'Run proof' }).click()
   await expect(page.getByRole('heading', { name: 'Rules-only' })).toBeVisible()
   await expect(page.getByText(/^Signed in with SEP-10: GOWNER\.\.\.R123$/)).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Activate on testnet' })).toBeDisabled()
+  await expect(
+    page.getByText(
+      'Stage 3 harness router and pool guard contracts are not deployed on testnet yet'
+    )
+  ).toBeVisible()
   await expect(page.getByRole('heading', { name: 'With model (mock)' })).toBeVisible()
   await expect(
     page.getByText(
@@ -638,4 +666,350 @@ test('Shadow runs section renders cleanly at 320px and 1440px without horizontal
     )
     expect(overflow, `viewport ${viewport.width}px`).toBeLessThanOrEqual(0)
   }
+})
+
+const contract = (byte) => StrKey.encodeContract(Buffer.alloc(32, byte))
+const grantConfig = {
+  pinsVerified: true,
+  router: contract(1),
+  guard: contract(2),
+  vault: contract(3),
+  token: contract(4),
+}
+const latestLedger = 800_000
+
+// The SDK decodes both fields even when the caller only needs the ledger sequence.
+// An empty v0 LedgerCloseMeta occupies 412 zero bytes and includes its own header.
+function latestLedgerResult() {
+  const meta = xdr.LedgerCloseMeta.fromXDR(Buffer.alloc(412))
+  const header = meta.v0().ledgerHeader().header()
+  header.ledgerSeq(latestLedger)
+  return {
+    sequence: latestLedger,
+    headerXdr: header.toXDR('base64'),
+    metadataXdr: meta.toXDR('base64'),
+  }
+}
+
+function accountResult(owner, keys) {
+  const accountId = Keypair.fromPublicKey(owner).xdrPublicKey()
+  const key = xdr.LedgerKey.account(new xdr.LedgerKeyAccount({ accountId })).toXDR('base64')
+  expect(keys).toEqual([key])
+  const entry = new xdr.AccountEntry({
+    accountId,
+    balance: xdr.Int64.fromString('10000000'),
+    seqNum: xdr.Int64.fromString('42'),
+    numSubEntries: 0,
+    inflationDest: null,
+    flags: 0,
+    homeDomain: '',
+    thresholds: Buffer.from([1, 1, 1, 1]),
+    signers: [],
+    ext: new xdr.AccountEntryExt(0),
+  })
+  return {
+    latestLedger,
+    entries: [{ key, xdr: xdr.LedgerEntryData.account(entry).toXDR('base64') }],
+  }
+}
+
+function simulationResult(transaction) {
+  const tx = TransactionBuilder.fromXDR(transaction, Networks.TESTNET)
+  const invocation = tx.operations[0].func.invokeContract()
+  const auth = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(invocation),
+      subInvocations: [],
+    }),
+  })
+  return {
+    latestLedger,
+    minResourceFee: '500',
+    transactionData: new SorobanDataBuilder().setResourceFee(500).build().toXDR('base64'),
+    results: [{ auth: [auth.toXDR('base64')] }],
+  }
+}
+
+function confirmedResult(bump) {
+  const operation = xdr.OperationResultTr.invokeHostFunction(
+    xdr.InvokeHostFunctionResult.invokeHostFunctionSuccess(Buffer.alloc(32))
+  )
+  const pair = new xdr.InnerTransactionResultPair({
+    transactionHash: bump.innerTransaction.hash(),
+    result: new xdr.InnerTransactionResult({
+      feeCharged: xdr.Int64.fromString('0'),
+      result: xdr.InnerTransactionResultResult.txSuccess([xdr.OperationResult.opInner(operation)]),
+      ext: new xdr.InnerTransactionResultExt(0),
+    }),
+  })
+  const result = new xdr.TransactionResult({
+    feeCharged: xdr.Int64.fromString(bump.fee),
+    result: xdr.TransactionResultResult.txFeeBumpInnerSuccess(pair),
+    ext: new xdr.TransactionResultExt(0),
+  })
+  return {
+    status: 'SUCCESS',
+    ledger: latestLedger + 1,
+    feeBump: true,
+    envelopeXdr: bump.toXDR(),
+    resultXdr: result.toXDR('base64'),
+    resultMetaXdr: new xdr.TransactionMeta(0, []).toXDR('base64'),
+  }
+}
+
+function expectSignedGrant(tx, owner, digest, keys) {
+  expect(tx.source).toBe(owner)
+  expect(tx.sequence).toBe('43')
+  expect(tx.signatures).toHaveLength(1)
+  expect(Keypair.fromPublicKey(owner).verify(tx.hash(), tx.signatures[0].signature())).toBe(true)
+  expect(tx.operations).toHaveLength(1)
+  const [op] = tx.operations
+  expect(op.type).toBe('invokeHostFunction')
+  expect(op.source).toBeUndefined()
+  const call = op.func.invokeContract()
+  expect(Address.fromScAddress(call.contractAddress()).toString()).toBe(grantConfig.router)
+  expect(call.functionName().toString()).toBe('grant_h')
+  expect(op.auth).toHaveLength(1)
+  expect(op.auth[0].rootInvocation().function().contractFn().toXDR()).toEqual(call.toXDR())
+  const args = call.args().map((v) => scValToNative(v))
+  expect(args).toEqual([
+    owner,
+    grantConfig.token,
+    100000n,
+    latestLedger + 17280,
+    expect.objectContaining({
+      guardian: owner,
+      guard: grantConfig.guard,
+      playbook: Buffer.from(digest, 'hex'),
+      min_tranche: 100n,
+      max_tranche: 10000n,
+      min_interval_s: BigInt(DEFAULT_PLAYBOOK.limits.minIntervalSeconds),
+      max_util_bps: DEFAULT_PLAYBOOK.limits.maxPoolUtilizationBps,
+    }),
+    [
+      expect.objectContaining({
+        signer: Buffer.from(keys.entry_public_key_hex, 'hex'),
+        exit_signer: Buffer.from(keys.exit_public_key_hex, 'hex'),
+        target: grantConfig.vault,
+        token: grantConfig.token,
+        kind: 0,
+        cap: 100000n,
+        period_duration: 86400n,
+      }),
+    ],
+  ])
+}
+
+test('configured testnet grants sign one grant_h after SEP-10 and show confirmed activity', async ({
+  page,
+}) => {
+  const rules = await apiResponseFor('rules-only', 'arena-live')
+  const model = await apiResponseFor('with-model', 'arena-model')
+  const digest = rules.result.playbookDigest
+  const request = { playbook_digest: digest, mode: 'rules-only' }
+  const wallet = Keypair.random()
+  const owner = wallet.publicKey()
+  const authServer = Keypair.random()
+  const domain = 'prove.test'
+  const challenge = WebAuth.buildChallengeTx(
+    authServer,
+    owner,
+    domain,
+    300,
+    Networks.TESTNET,
+    domain
+  )
+  const keys = {
+    signer_set_id: crypto.randomUUID(),
+    entry_public_key_hex: Keypair.random().rawPublicKey().toString('hex'),
+    exit_public_key_hex: Keypair.random().rawPublicKey().toString('hex'),
+  }
+  const calls = []
+  let signedGrant
+  await installCommonRoutes(page, {
+    wallet: {
+      address: owner,
+      challenge,
+      sign(raw) {
+        const tx = TransactionBuilder.fromXDR(raw, Networks.TESTNET)
+        if (raw === challenge) {
+          calls.push('sign SEP-10')
+          tx.sign(wallet)
+          return tx.toXDR()
+        }
+        const action = tx.operations[0].func.invokeContract().functionName().toString()
+        calls.push('sign ' + action)
+        tx.sign(wallet)
+        signedGrant = tx.toXDR()
+        return signedGrant
+      },
+    },
+    getToken(signed) {
+      const verified = WebAuth.verifyChallengeTxSigners(
+        signed,
+        authServer.publicKey(),
+        Networks.TESTNET,
+        [owner],
+        domain,
+        domain
+      )
+      expect(verified).toEqual([owner])
+      calls.push('token')
+      return { token: 'JWT' }
+    },
+    getRules: () => rules,
+    getModel: () => model,
+  })
+  // Inject only the public config in the Vite response. Keep the production transaction path.
+  await page.route('/src/components/prove/LivePanel.jsx*', async (route) => {
+    const response = await route.fetch()
+    const source = await response.text()
+    expect(source).toContain('config = defaults')
+    const body = source.replace('config = defaults', `config = ${JSON.stringify(grantConfig)}`)
+    return route.fulfill({ response, body })
+  })
+  await page.route('**/api/harness/signers', (route) => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().headers().authorization).toBe('Bearer JWT')
+    expect(route.request().postDataJSON()).toEqual(request)
+    calls.push('issue signers')
+    return route.fulfill({ json: keys })
+  })
+  let bump
+  let receiptChecks = 0
+  let confirmedHash
+  await page.route('https://soroban-testnet.stellar.org/', (route) => {
+    expect(route.request().method()).toBe('POST')
+    const { id, method, params } = route.request().postDataJSON()
+    calls.push(method)
+    let result
+    switch (method) {
+      case 'getLatestLedger':
+        result = latestLedgerResult()
+        break
+      case 'getLedgerEntries':
+        result = accountResult(owner, params.keys)
+        break
+      case 'simulateTransaction':
+        result = simulationResult(params.transaction)
+        break
+      case 'getTransaction':
+        expect(params.hash).toBe(bump.hash().toString('hex'))
+        // The relay alone must not unlock registration. Let the RPC lag by one poll.
+        if (++receiptChecks === 1) {
+          result = { status: 'NOT_FOUND', latestLedger }
+          break
+        }
+        result = confirmedResult(bump)
+        confirmedHash = params.hash
+        break
+      default:
+        throw new Error(`Unexpected Stellar RPC method ${method}`)
+    }
+    return route.fulfill({ json: { jsonrpc: '2.0', id, result } })
+  })
+  await page.route('**/api/stellar-relay', (route) => {
+    expect(route.request().method()).toBe('POST')
+    const body = route.request().postDataJSON()
+    expect(body).toEqual({ action: 'submit', xdr: signedGrant })
+    const inner = TransactionBuilder.fromXDR(body.xdr, Networks.TESTNET)
+    expectSignedGrant(inner, owner, digest, keys)
+    const sponsor = Keypair.random()
+    bump = TransactionBuilder.buildFeeBumpTransaction(sponsor, '200', inner, Networks.TESTNET)
+    bump.sign(sponsor)
+    calls.push('relay')
+    return route.fulfill({ json: { hash: bump.hash().toString('hex'), status: 'SUCCESS' } })
+  })
+  const grant = {
+    ...request,
+    owner,
+    agent_address: contract(5),
+    permission_id: 'b'.repeat(64),
+    status: 'active',
+    mandate_ceiling_units: '100000',
+    initial_per_execution_max_units: '10000',
+    authority: {
+      level: 1,
+      remaining_in_level: '100',
+      remaining_in_mandate: '200',
+      next_enter_ts: 1,
+    },
+    runs: [
+      {
+        run_id: 'run',
+        status: 'COMMITTED',
+        decision_digest: 'c'.repeat(64),
+        tx_hash: 'd'.repeat(64),
+        events: [{ step: 0, status: 'SUBMITTED' }],
+      },
+    ],
+  }
+  let active = false
+  await page.route('**/api/harness/grants', (route) => {
+    expect(route.request().headers().authorization).toBe('Bearer JWT')
+    if (route.request().method() === 'POST') {
+      expect(confirmedHash).toBeDefined()
+      expect(route.request().postDataJSON()).toEqual({
+        ...request,
+        signer_set_id: keys.signer_set_id,
+        grant_tx_hash: confirmedHash,
+      })
+      calls.push('register grant')
+      active = true
+      return route.fulfill({ json: { permission_id: grant.permission_id } })
+    }
+    expect(route.request().method()).toBe('GET')
+    if (active) calls.push('refresh grants')
+    return route.fulfill({ json: { grants: active ? [grant] : [] } })
+  })
+
+  await page.goto('/prove')
+  await page.getByRole('button', { name: 'Run proof' }).click()
+  await expect(page.locator('.prove-digest')).toContainText(digest)
+  const panel = page.locator('.prove-live')
+  await panel.getByLabel('Mandate ceiling', { exact: true }).fill('100000')
+  await panel.getByLabel('Minimum tranche', { exact: true }).fill('100')
+  await panel.getByRole('button', { name: 'Activate on testnet' }).click()
+  await expect(panel.getByRole('status')).toHaveText('Transaction confirmed.')
+  expect(calls).toEqual([
+    'sign SEP-10',
+    'token',
+    'issue signers',
+    'getLatestLedger',
+    'getLedgerEntries',
+    'simulateTransaction',
+    'sign grant_h',
+    'relay',
+    'getTransaction',
+    'getTransaction',
+    'register grant',
+    'refresh grants',
+  ])
+  await expect(
+    panel.getByRole('heading', { name: `active · ${grant.permission_id}` })
+  ).toBeVisible()
+  await expect(
+    panel.getByText(/Authority level 1 · Remaining in level 100 · Remaining mandate 200/)
+  ).toBeVisible()
+  const [run] = grant.runs
+  const activity = panel.getByText(
+    `COMMITTED · Decision ${run.decision_digest} · Transaction ${run.tx_hash}`
+  )
+  await expect(activity).toBeVisible()
+  await expect(activity).toContainText('0 SUBMITTED')
+  for (const name of [
+    'Pause',
+    'Unpause',
+    'Lower level to 0',
+    'Update / Rollback playbook',
+    'Revoke',
+    'Emergency withdraw',
+  ])
+    await expect(panel.getByRole('button', { name, exact: true })).toBeVisible()
+  // The Playwright projects run this at 320, 360, 768 and 1440 px.
+  expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0)
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+  ).toBeLessThanOrEqual(0)
 })
